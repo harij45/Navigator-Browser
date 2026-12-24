@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
   <key>CFBundleDisplayName</key>
-  <string>Navigator</string>
+  <string>Navigator Browser</string>
   <key>CFBundleName</key>
   <string>Navigator</string>
   <key>CFBundleURLTypes</key>
