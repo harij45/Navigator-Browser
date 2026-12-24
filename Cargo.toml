@@ -1,0 +1,48 @@
+[package]
+name = "navigator"
+version = "0.1.0"
+description = "Navigator — standalone desktop web browser built with Rust and Tauri v2"
+edition = "2021"
+
+[lib]
+name = "navigator_lib"
+crate-type = ["rlib"]
+
+[[bin]]
+name = "navigator"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["unstable"] }
+tokio = { version = "1", features = ["full"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "gzip", "brotli", "deflate"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+url = "2"
+uuid = { version = "1", features = ["v4"] }
+base64 = "0.22"
+chrono = { version = "0.4", features = ["clock"] }
+percent-encoding = "2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+block2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSBundle", "NSDate", "NSDictionary", "NSError", "NSGeometry", "NSHTTPCookie", "NSKeyValueCoding", "NSNotification", "NSObject", "NSOperation", "NSProcessInfo", "NSSet", "NSString", "NSURL", "NSURLRequest", "NSURLResponse", "NSValue", "block2"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSAlert", "NSApplication", "NSButton", "NSColor", "NSControl", "NSEvent", "NSOpenPanel", "NSPanel", "NSResponder", "NSSavePanel", "NSTextField", "NSView", "NSWindow", "NSWorkspace", "block2", "objc2-core-graphics", "objc2-quartz-core"] }
+objc2-quartz-core = { version = "0.3", default-features = false, features = ["std", "CALayer", "CAAnimation", "CAMediaTiming", "CAMediaTimingFunction", "objc2-core-foundation", "objc2-core-graphics"] }
+objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "WKWebView", "WKUserContentController", "WKUserScript", "WKContentWorld", "WKContentRuleList", "WKContentRuleListStore", "WKPreferences", "WKWebViewConfiguration", "WKWebsiteDataStore", "WKWebsiteDataRecord", "WKHTTPCookieStore", "WKUIDelegate", "WKFrameInfo", "WKSecurityOrigin", "WKNavigation", "WKNavigationAction", "WKNavigationDelegate", "WKNavigationResponse", "WKDownload", "WKOpenPanelParameters", "WKWindowFeatures", "objc2-app-kit", "block2"] }
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 2
+debug = 0
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

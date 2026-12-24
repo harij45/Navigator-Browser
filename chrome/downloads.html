@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Downloads</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body class="dl-win-body">
+  <div class="dl-win-shell">
+    <header class="dl-win-header" id="dlWinHeader" data-tauri-drag-region>
+      <div class="dl-win-title-group" data-tauri-drag-region>
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+          <polyline points="7 10 12 15 17 10"></polyline>
+          <line x1="12" y1="15" x2="12" y2="3"></line>
+        </svg>
+        <h1 class="dl-win-title" data-tauri-drag-region>Downloads</h1>
+        <span class="dl-win-count" id="dlCountBadge">0</span>
+      </div>
+
+      <div class="dl-win-drag-gap" data-tauri-drag-region></div>
+
+      <div class="dl-win-tools">
+        <div class="dl-win-search-wrap">
+          <svg class="dl-win-search-icon" width="12.5" height="12.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
+            <circle cx="11" cy="11" r="8"></circle>
+            <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+          </svg>
+          <input type="search" id="dlSearchInput" class="dl-win-search" placeholder="Filter downloads…" spellcheck="false" autocomplete="off" aria-label="Filter downloads" />
+        </div>
+        <button type="button" class="dl-header-btn" id="dlOpenFolderBtn" title="Open Downloads folder in Finder">Open Folder</button>
+        <button type="button" class="dl-header-btn" id="dlClearBtn" title="Clear completed and failed downloads">Clear</button>
+      </div>
+    </header>
+
+    <div class="dl-win-subbar" id="dlSubbar">
+      <span class="dl-win-dir" id="dlFolderLabel">~/Downloads</span>
+      <span class="dl-win-shortcut">Shortcut: <kbd>⌘J</kbd></span>
+    </div>
+
+    <main class="dl-win-list" id="dlList">
+      <div class="dl-win-empty" id="dlEmptyState" hidden>
+        <div class="dl-win-empty-title">No downloads yet</div>
+        <div class="dl-win-empty-sub">Files you download in Navigator appear here.</div>
+      </div>
+    </main>
+  </div>
+  <script src="downloads.js"></script>
+</body>
+</html>

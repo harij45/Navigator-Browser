@@ -1,0 +1,13 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "image-viewer-capability",
+  "description": "Local-only permissions for built-in image viewer tabs",
+  "local": true,
+  "webviews": [
+    "tab-*"
+  ],
+  "permissions": [
+    "core:default",
+    "allow-image-viewer"
+  ]
+}

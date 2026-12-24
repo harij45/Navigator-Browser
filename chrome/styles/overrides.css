@@ -1,0 +1,360 @@
+/* ── Private Browsing Theme & New Tab Page ── */
+body[data-private="true"] {
+  --bg-shell: #161321;
+  --bg-base: #100e19;
+  --bg-surface: #181426;
+  --bg-card: #1d182d;
+  --bg-card-hover: #25203a;
+  --bg-elevated: #26203b;
+  --bg-input: #141120;
+  --border-subtle: rgba(196, 181, 253, 0.11);
+  --border-card: rgba(196, 181, 253, 0.13);
+  --border-strong: rgba(196, 181, 253, 0.30);
+  --border-hover: rgba(196, 181, 253, 0.28);
+  --border-active: rgba(196, 181, 253, 0.58);
+  --surface-selected: rgba(167, 139, 250, 0.16);
+  --surface-selected-border: rgba(167, 139, 250, 0.34);
+  color-scheme: dark;
+}
+
+body[data-private="true"].tab-popover-body,
+body[data-private="true"] .tab-popover-shell,
+body[data-private="true"].menu-popover-body,
+body[data-private="true"] .menu-popover-shell {
+  background: #171324;
+}
+
+.private-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 9px 0 7px;
+  margin-left: 2px;
+  border-radius: 999px;
+  background: rgba(167, 139, 250, 0.15);
+  border: 1px solid rgba(167, 139, 250, 0.34);
+  color: #ddd6fe;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  flex-shrink: 0;
+  white-space: nowrap;
+  cursor: default;
+}
+
+.private-badge[hidden] {
+  display: none;
+}
+
+.private-badge svg {
+  display: block;
+  color: #c4b5fd;
+  flex-shrink: 0;
+}
+
+.browser-bar.is-private .url-form {
+  background: rgba(167, 139, 250, 0.08);
+  border-color: rgba(196, 181, 253, 0.16);
+}
+
+.browser-bar.is-private .url-form:focus-within {
+  background: rgba(167, 139, 250, 0.12);
+  border-color: rgba(196, 181, 253, 0.44);
+}
+
+.launcher-body[data-private="true"] {
+  background: var(--bg-base);
+}
+
+.launcher-shell[hidden],
+.private-home-shell[hidden] {
+  display: none;
+}
+
+.private-home-shell {
+  position: relative;
+  z-index: 2;
+  min-height: 100%;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 36px 24px 64px;
+  overflow-y: auto;
+}
+
+.private-home-card {
+  width: 100%;
+  max-width: 620px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  animation: launcherFadeIn 0.35s var(--ease-smooth) both;
+}
+
+.private-home-emblem {
+  width: 56px;
+  height: 56px;
+  border-radius: 16px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(167, 139, 250, 0.14);
+  border: 1px solid rgba(196, 181, 253, 0.28);
+  color: #d8ccff;
+  margin-bottom: 18px;
+  box-shadow: 0 10px 30px -10px rgba(124, 58, 237, 0.35);
+}
+
+.private-home-title {
+  margin: 0 0 10px;
+  font-family: ui-serif, "New York", "Iowan Old Style", "Charter", Georgia, serif;
+  font-size: clamp(32px, 4vw, 44px);
+  font-weight: 400;
+  line-height: 1.12;
+  letter-spacing: -0.02em;
+  color: #f5f3ff;
+}
+
+.private-home-sub {
+  margin: 0 0 24px;
+  max-width: 500px;
+  font-size: 13px;
+  line-height: 1.55;
+  color: #b4acc9;
+}
+
+.private-search-form {
+  position: relative;
+  width: 100%;
+  max-width: 480px;
+  margin-bottom: 28px;
+}
+
+.private-search-icon {
+  position: absolute;
+  left: 14px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: #9e95b8;
+  pointer-events: none;
+}
+
+.private-search-input {
+  width: 100%;
+  height: 42px;
+  padding: 0 16px 0 40px;
+  border-radius: 10px;
+  border: 1px solid rgba(196, 181, 253, 0.2);
+  background: rgba(25, 20, 40, 0.85);
+  color: #f5f3ff;
+  font-family: inherit;
+  font-size: 13.5px;
+  outline: none;
+  user-select: text;
+  transition: border-color 150ms var(--ease-smooth), background 150ms var(--ease-smooth), box-shadow 150ms var(--ease-smooth);
+}
+
+.private-search-input::placeholder {
+  color: #847b9e;
+}
+
+.private-search-input:focus {
+  border-color: rgba(196, 181, 253, 0.5);
+  background: rgba(30, 24, 48, 0.96);
+  box-shadow: 0 0 0 3px rgba(167, 139, 250, 0.14);
+}
+
+.private-home-grid {
+  width: 100%;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  text-align: left;
+}
+
+@media (max-width: 560px) {
+  .private-home-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.private-info-card {
+  padding: 16px 18px;
+  border-radius: 10px;
+  background: rgba(29, 24, 45, 0.65);
+  border: 1px solid rgba(196, 181, 253, 0.12);
+}
+
+.private-info-heading {
+  margin: 0 0 10px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #e9e4f8;
+  letter-spacing: -0.01em;
+}
+
+.private-info-list {
+  margin: 0;
+  padding-left: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: #a9a1be;
+}
+
+/* ── Security Badge, Per-Site Zoom Pill & Pinned Tabs ── */
+
+.tab-security-badge[hidden],
+.tab-zoom-pill[hidden] {
+  display: none;
+}
+
+.tab-security-badge {
+  appearance: none;
+  border: 1px solid transparent;
+  background: transparent;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 19px;
+  padding: 0 5px;
+  border-radius: 5px;
+  font: inherit;
+  font-size: 10.5px;
+  font-weight: 500;
+  letter-spacing: -0.01em;
+  flex-shrink: 0;
+  pointer-events: auto;
+  cursor: pointer;
+  user-select: none;
+  transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.tab-security-badge.is-secure {
+  color: var(--text-muted, rgba(255, 255, 255, 0.5));
+  padding: 0 4px;
+}
+
+.tab-security-badge.is-secure:hover,
+.tab-security-badge.is-secure.popover-open {
+  color: var(--text-primary, #f1f3f7);
+  background: rgba(255, 255, 255, 0.11);
+  border-color: rgba(255, 255, 255, 0.14);
+}
+
+.tab-security-badge.is-insecure {
+  color: #f59e0b;
+  background: rgba(245, 158, 11, 0.14);
+  border: 1px solid rgba(245, 158, 11, 0.28);
+}
+
+.tab-security-badge.is-insecure:hover,
+.tab-security-badge.is-insecure.popover-open {
+  background: rgba(245, 158, 11, 0.24);
+  border-color: rgba(245, 158, 11, 0.48);
+}
+
+.tab-zoom-pill {
+  appearance: none;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text-primary, #f1f3f7);
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 5px;
+  font-size: 10.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 120ms ease, border-color 120ms ease;
+}
+
+.tab-zoom-pill:hover {
+  background: rgba(255, 255, 255, 0.16);
+  border-color: rgba(255, 255, 255, 0.26);
+}
+
+.tab-strip[data-density] .tab-pill.is-pinned,
+.tab-strip .tab-pill.is-pinned {
+  flex: 0 0 34px;
+  width: 34px;
+  min-width: 34px;
+  max-width: 34px;
+  padding: 0;
+  justify-content: center;
+  position: relative;
+}
+
+.tab-strip[data-density] .tab-pill.is-pinned .tab-pill-title,
+.tab-strip[data-density] .tab-pill.is-pinned .tab-close-btn,
+.tab-strip .tab-pill.is-pinned .tab-pill-title,
+.tab-strip .tab-pill.is-pinned .tab-close-btn {
+  display: none;
+}
+
+.tab-pill.is-pinned::after {
+  content: '';
+  position: absolute;
+  bottom: 2px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 4px;
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.35);
+  pointer-events: none;
+}
+
+.tab-active-wrap.is-pinned {
+  box-shadow: inset 0 -1.5px 0 rgba(96, 165, 250, 0.55);
+}
+
+.settings-switch-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* ── Sleeping Tab Visual Cue ── */
+.tab-pill.is-sleeping .tab-pill-icon {
+  filter: grayscale(100%);
+  opacity: 0.45;
+  transition: filter 150ms ease, opacity 150ms ease;
+}
+
+.tab-pill.is-sleeping .tab-pill-title {
+  opacity: 0.56;
+}
+
+.tab-pill.is-sleeping:hover .tab-pill-icon {
+  filter: grayscale(50%);
+  opacity: 0.78;
+}
+
+.tab-pill.is-sleeping:hover .tab-pill-title {
+  opacity: 0.85;
+}
+
+/* ── Drag-and-Drop Text Targets (URL bar, Tab bar, New Tab button) ── */
+.url-form.is-text-drop-target {
+  border-color: rgba(96, 165, 250, 0.72) !important;
+  box-shadow: 0 0 0 2px rgba(96, 165, 250, 0.24);
+  background: rgba(96, 165, 250, 0.12) !important;
+}
+
+.tab-strip.is-text-drop-target {
+  box-shadow: inset 0 0 0 1.5px rgba(96, 165, 250, 0.58);
+  border-radius: 8px;
+  background: rgba(96, 165, 250, 0.08);
+}
+
+.new-tab-btn.is-text-drop-target {
+  color: #93c5fd !important;
+  background: rgba(96, 165, 250, 0.18) !important;
+  box-shadow: 0 0 0 1.5px rgba(96, 165, 250, 0.58);
+}

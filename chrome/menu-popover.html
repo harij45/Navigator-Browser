@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Menu</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body class="menu-popover-body">
+  <div class="menu-popover-shell" id="menuPopoverShell" role="menu" aria-label="Browser menu">
+    <button type="button" class="menu-item" data-action="new-tab" role="menuitem">
+      <span class="menu-item-icon" aria-hidden="true">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
+      </span>
+      <span class="menu-item-label">New Tab</span>
+      <kbd class="menu-item-kbd">⌘T</kbd>
+    </button>
+
+    <button type="button" class="menu-item" data-action="new-window" role="menuitem">
+      <span class="menu-item-icon" aria-hidden="true">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2.5"></rect><line x1="3" y1="9" x2="21" y2="9"></line></svg>
+      </span>
+      <span class="menu-item-label">New Window</span>
+      <kbd class="menu-item-kbd">⌘N</kbd>
+    </button>
+
+    <button type="button" class="menu-item" data-action="new-private-window" role="menuitem">
+      <span class="menu-item-icon" aria-hidden="true">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12h20"></path><path d="M5 12l2-7h10l2 7"></path><circle cx="8" cy="16.5" r="2.5"></circle><circle cx="16" cy="16.5" r="2.5"></circle><path d="M10.5 16.5h3"></path></svg>
+      </span>
+      <span class="menu-item-label">New Private Window</span>
+      <kbd class="menu-item-kbd">⇧⌘N</kbd>
+    </button>
+
+    <button type="button" class="menu-item" id="menuReopenTab" data-action="reopen-tab" role="menuitem">
+      <span class="menu-item-icon" aria-hidden="true">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 14 4 9 9 4"></polyline><path d="M20 20v-7a4 4 0 0 0-4-4H4"></path></svg>
+      </span>
+      <span class="menu-item-label">Reopen Closed Tab</span>
+      <kbd class="menu-item-kbd">⇧⌘T</kbd>
+    </button>
+
+    <button type="button" class="menu-item" id="menuSearchTabs" data-action="search-tabs" role="menuitem">
+      <span class="menu-item-icon" aria-hidden="true">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7.5"></circle><line x1="20" y1="20" x2="16.4" y2="16.4"></line></svg>
+      </span>
+      <span class="menu-item-label">Search Tabs…</span>
+      <kbd class="menu-item-kbd">⇧⌘A</kbd>
+    </button>
+
+    <div class="menu-divider" role="separator"></div>
+
+    <button type="button" class="menu-item" data-action="history" role="menuitem">
+      <span class="menu-item-icon" aria-hidden="true">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"></circle><polyline points="12 7 12 12 15.5 14"></polyline></svg>
+      </span>
+      <span class="menu-item-label">History</span>
+      <kbd class="menu-item-kbd">⌘Y</kbd>
+    </button>
+
+    <button type="button" class="menu-item" data-action="bookmarks" role="menuitem">
+      <span class="menu-item-icon" aria-hidden="true">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path></svg>
+      </span>
+      <span class="menu-item-label">Bookmarks</span>
+      <kbd class="menu-item-kbd">⌥⌘B</kbd>
+    </button>
+
+    <button type="button" class="menu-item" id="menuToggleBookmarksBar" data-action="toggle-bookmarks-bar" role="menuitem">
+      <span class="menu-item-icon" aria-hidden="true">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2.5"></rect><line x1="3" y1="10" x2="21" y2="10"></line></svg>
+      </span>
+      <span class="menu-item-label" id="menuBookmarksBarLabel">Show Bookmarks Bar</span>
+      <kbd class="menu-item-kbd">⇧⌘B</kbd>
+    </button>
+
+    <button type="button" class="menu-item" data-action="downloads" role="menuitem">
+      <span class="menu-item-icon" aria-hidden="true">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
+      </span>
+      <span class="menu-item-label">Downloads</span>
+      <kbd class="menu-item-kbd">⌘J</kbd>
+    </button>
+
+    <button type="button" class="menu-item" data-action="performance" role="menuitem">
+      <span class="menu-item-icon" aria-hidden="true">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"></polyline></svg>
+      </span>
+      <span class="menu-item-label">Performance Monitor</span>
+      <kbd class="menu-item-kbd">⇧⌘P</kbd>
+    </button>
+
+    <button type="button" class="menu-item" data-action="extensions" role="menuitem">
+      <span class="menu-item-icon" aria-hidden="true">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M19.439 7.85c-.049.322.059.648.289.878l1.568 1.568c.47.47.706 1.087.706 1.704s-.235 1.233-.706 1.704l-1.611 1.611a.98.98 0 0 1-.837.276c-.47-.07-.802-.48-.968-.925a2.501 2.501 0 1 0-3.214 3.214c.446.166.855.497.925.968a.979.979 0 0 1-.276.837l-1.61 1.61a2.404 2.404 0 0 1-1.705.707 2.402 2.402 0 0 1-1.704-.706l-1.568-1.568a1.026 1.026 0 0 0-.877-.29c-.493.074-.84.504-1.02.968a2.5 2.5 0 1 1-3.237-3.237c.464-.18.894-.527.967-1.02a1.026 1.026 0 0 0-.289-.877l-1.568-1.568A2.402 2.402 0 0 1 1.998 12c0-.617.236-1.234.706-1.704L4.23 8.77c.24-.24.581-.353.917-.303.515.077.877.528 1.073 1.01a2.5 2.5 0 1 0 3.259-3.259c-.482-.196-.933-.558-1.01-1.073-.05-.336.062-.676.303-.917l1.525-1.525A2.402 2.402 0 0 1 12 1.998c.617 0 1.234.236 1.704.706l1.568 1.568c.23.23.556.338.877.29.493-.074.84-.504 1.02-.968a2.5 2.5 0 1 1 3.237 3.237c-.464.18-.894.527-.967 1.02z"></path></svg>
+      </span>
+      <span class="menu-item-label">Extensions</span>
+      <kbd class="menu-item-kbd">⌥⌘E</kbd>
+    </button>
+
+    <div class="menu-divider" role="separator"></div>
+
+    <button type="button" class="menu-item" id="menuFind" data-action="find" role="menuitem">
+      <span class="menu-item-icon" aria-hidden="true">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7.5"></circle><line x1="20" y1="20" x2="16.4" y2="16.4"></line></svg>
+      </span>
+      <span class="menu-item-label">Find in Page…</span>
+      <kbd class="menu-item-kbd">⌘F</kbd>
+    </button>
+
+    <button type="button" class="menu-item" id="menuToggleBookmark" data-action="toggle-bookmark" role="menuitem">
+      <span class="menu-item-icon" aria-hidden="true">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path></svg>
+      </span>
+      <span class="menu-item-label" id="menuBookmarkLabel">Bookmark This Page</span>
+      <kbd class="menu-item-kbd">⌘D</kbd>
+    </button>
+
+    <button type="button" class="menu-item" id="menuReaderMode" data-action="reader-mode" role="menuitem">
+      <span class="menu-item-icon" aria-hidden="true">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"></path><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"></path></svg>
+      </span>
+      <span class="menu-item-label" id="menuReaderLabel">Reader Mode</span>
+      <kbd class="menu-item-kbd">⇧⌘R</kbd>
+    </button>
+
+    <button type="button" class="menu-item" id="menuDevTools" data-action="devtools" role="menuitem">
+      <span class="menu-item-icon" aria-hidden="true">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"></polyline><polyline points="8 6 2 12 8 18"></polyline></svg>
+      </span>
+      <span class="menu-item-label">Developer Tools</span>
+      <kbd class="menu-item-kbd">⌥⌘I</kbd>
+    </button>
+
+    <div class="menu-extensions-section" id="menuExtensionsSection" hidden>
+      <div class="menu-divider" role="separator"></div>
+      <div class="menu-section-label">Extensions</div>
+      <div class="menu-extensions-list" id="menuExtensionsList"></div>
+    </div>
+
+    <div class="menu-divider" role="separator"></div>
+
+    <button type="button" class="menu-item" data-action="settings" role="menuitem">
+      <span class="menu-item-icon" aria-hidden="true">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg>
+      </span>
+      <span class="menu-item-label">Settings</span>
+      <kbd class="menu-item-kbd">⌘,</kbd>
+    </button>
+  </div>
+  <script src="menu-popover.js"></script>
+</body>
+</html>

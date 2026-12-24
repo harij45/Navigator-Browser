@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Navigator Home</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body class="launcher-body">
+  <div class="launcher-newtab-wash" id="launcherNewTabWash" aria-hidden="true" hidden>
+    <div class="launcher-newtab-wash-mesh"></div>
+    <div class="launcher-newtab-wash-detail"></div>
+  </div>
+  <img class="launcher-bg-img" id="launcherBgImg" alt="" aria-hidden="true" hidden />
+  <div class="launcher-bg-scrim" id="launcherBgScrim" aria-hidden="true" hidden></div>
+  <main class="launcher-shell" id="launcherShell">
+    <h1 class="launcher-greeting" id="launcherGreeting">Hello</h1>
+  </main>
+
+  <main class="private-home-shell" id="privateHomeShell" hidden>
+    <div class="private-home-card">
+      <div class="private-home-emblem" aria-hidden="true">
+        <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M2 12h20"></path>
+          <path d="M5 12l2-7h10l2 7"></path>
+          <circle cx="8" cy="16.5" r="2.5"></circle>
+          <circle cx="16" cy="16.5" r="2.5"></circle>
+          <path d="M10.5 16.5h3"></path>
+        </svg>
+      </div>
+      <h1 class="private-home-title">Private Browsing</h1>
+      <p class="private-home-sub">
+        Browse without leaving traces on this device. All tabs in this window share an isolated temporary session that clears when you close the window.
+      </p>
+
+      <form class="private-search-form" id="privateSearchForm">
+        <svg class="private-search-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="11" cy="11" r="7.5"></circle>
+          <line x1="20" y1="20" x2="16.4" y2="16.4"></line>
+        </svg>
+        <input
+          type="text"
+          id="privateSearchInput"
+          class="private-search-input"
+          placeholder="Search privately or enter URL"
+          spellcheck="false"
+          autocomplete="off"
+          autocapitalize="none"
+          aria-label="Search privately or enter URL"
+        />
+      </form>
+
+      <div class="private-home-grid">
+        <section class="private-info-card">
+          <h2 class="private-info-heading">Navigator won’t save</h2>
+          <ul class="private-info-list">
+            <li>Browsing history and search queries</li>
+            <li>Cookies, cache, and site storage</li>
+            <li>Open tabs, closed tabs, and download history</li>
+            <li>Site permissions granted in this window</li>
+          </ul>
+        </section>
+
+        <section class="private-info-card">
+          <h2 class="private-info-heading">Activity may still be visible to</h2>
+          <ul class="private-info-list">
+            <li>Websites you visit and sign into</li>
+            <li>Your employer, school, or internet provider</li>
+            <li>Bookmarks you create and files you download</li>
+          </ul>
+        </section>
+      </div>
+    </div>
+  </main>
+
+  <script src="browser-home.js"></script>
+</body>
+</html>

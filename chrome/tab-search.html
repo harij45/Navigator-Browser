@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Search Tabs</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body class="tab-search-body">
+  <div class="tab-search-shell" id="tabSearchShell" role="dialog" aria-label="Search Tabs">
+    <div class="tab-search-input-row">
+      <svg class="tab-search-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <circle cx="11" cy="11" r="7.5"></circle>
+        <line x1="20" y1="20" x2="16.4" y2="16.4"></line>
+      </svg>
+      <input
+        type="text"
+        id="tabSearchInput"
+        class="tab-search-input"
+        placeholder="Search open &amp; recently closed tabs…"
+        spellcheck="false"
+        autocomplete="off"
+        autocapitalize="none"
+        aria-label="Search tabs"
+      />
+      <kbd class="tab-search-kbd">Esc</kbd>
+    </div>
+
+    <div class="tab-search-list" id="tabSearchList" role="listbox" aria-label="Matching tabs"></div>
+
+    <div class="tab-search-footer">
+      <span><kbd>↑</kbd><kbd>↓</kbd> Navigate</span>
+      <span><kbd>↵</kbd> Switch / Reopen</span>
+      <span><kbd>⌘⌫</kbd> Close tab</span>
+    </div>
+  </div>
+  <script src="tab-search.js"></script>
+</body>
+</html>

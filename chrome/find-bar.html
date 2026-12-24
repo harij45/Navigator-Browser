@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Find in Page</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body class="find-bar-body">
+  <div class="find-bar-shell" id="findBarShell">
+    <svg class="find-bar-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <circle cx="11" cy="11" r="7.5"></circle>
+      <line x1="20" y1="20" x2="16.4" y2="16.4"></line>
+    </svg>
+    <input
+      type="text"
+      id="findInput"
+      class="find-bar-input"
+      placeholder="Find in page…"
+      spellcheck="false"
+      autocomplete="off"
+      aria-label="Find in page"
+    />
+    <span class="find-bar-count" id="findCount" aria-live="polite"></span>
+    <div class="find-bar-divider" aria-hidden="true"></div>
+    <button type="button" class="find-bar-btn" id="findPrevBtn" title="Previous match (⇧⌘G)" aria-label="Previous match">
+      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="18 15 12 9 6 15"></polyline></svg>
+    </button>
+    <button type="button" class="find-bar-btn" id="findNextBtn" title="Next match (⌘G)" aria-label="Next match">
+      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"></polyline></svg>
+    </button>
+    <button type="button" class="find-bar-btn" id="findCloseBtn" title="Close (Esc)" aria-label="Close find bar">
+      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+    </button>
+  </div>
+  <script src="find-bar.js"></script>
+</body>
+</html>

@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Open Tabs</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body class="tab-popover-body">
+  <div class="tab-popover-shell" id="tabPopoverShell">
+    <div class="tab-popover-head">
+      <div class="tab-popover-title-wrap">
+        <span class="tab-popover-heading">Open Tabs</span>
+        <span class="tab-popover-count" id="tabPopoverCount">1</span>
+      </div>
+      <button type="button" class="tab-popover-kill-all" id="tabPopoverKillAll" title="Close all tabs and return to Home" hidden>
+        Close all
+      </button>
+    </div>
+    <div class="tab-popover-list" id="tabPopoverList" role="menu" aria-label="Active browser tabs"></div>
+  </div>
+  <script src="lib/wb-utils.js"></script>
+  <script src="tab-popover.js"></script>
+</body>
+</html>

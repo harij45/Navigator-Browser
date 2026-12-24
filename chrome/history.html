@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>History</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body class="internal-page-body">
+  <div class="internal-page-shell">
+    <header class="internal-page-header">
+      <div class="internal-header-inner">
+        <div class="internal-title-group">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="9"></circle>
+            <polyline points="12 7 12 12 15.5 14"></polyline>
+          </svg>
+          <h1 class="internal-page-title">History</h1>
+          <span class="settings-toast-pill" id="historyToast" hidden></span>
+        </div>
+
+        <div class="internal-header-tools">
+          <div class="dl-win-search-wrap">
+            <svg class="dl-win-search-icon" width="12.5" height="12.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
+              <circle cx="11" cy="11" r="8"></circle>
+              <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+            </svg>
+            <input type="search" id="historySearchInput" class="dl-win-search" placeholder="Search history…" spellcheck="false" autocomplete="off" aria-label="Search history" />
+          </div>
+          <select class="settings-select internal-compact-select" id="historyClearRange" aria-label="Clear history range">
+            <option value="hour">Last hour</option>
+            <option value="day">Last 24 hours</option>
+            <option value="week">Last 7 days</option>
+            <option value="all" selected>All time</option>
+          </select>
+          <button type="button" class="dl-win-btn danger" id="clearHistoryBtn">Clear</button>
+        </div>
+      </div>
+    </header>
+
+    <main class="internal-page-scroll">
+      <div class="internal-page-content" id="historyContent">
+        <div id="historyGroups" class="history-groups"></div>
+        <div class="dl-win-empty" id="historyEmpty" hidden>
+          <div class="dl-win-empty-title" id="historyEmptyTitle">No browsing history yet</div>
+          <div class="dl-win-empty-sub" id="historyEmptySub">Pages you visit will appear here grouped by day.</div>
+        </div>
+      </div>
+    </main>
+  </div>
+  <script src="history.js"></script>
+</body>
+</html>

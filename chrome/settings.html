@@ -1,0 +1,463 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Settings</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body class="internal-page-body">
+  <div class="internal-page-shell">
+    <header class="internal-page-header" id="settingsHeader">
+      <div class="internal-header-inner">
+        <div class="internal-title-group">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="3"></circle>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+          </svg>
+          <h1 class="internal-page-title">Settings</h1>
+          <span class="settings-toast-pill" id="settingsToast" hidden></span>
+        </div>
+
+        <div class="internal-header-tools">
+          <div class="dl-win-search-wrap">
+            <svg class="dl-win-search-icon" width="12.5" height="12.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
+              <circle cx="11" cy="11" r="8"></circle>
+              <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+            </svg>
+            <input type="search" id="settingsSearchInput" class="dl-win-search" placeholder="Search settings…" spellcheck="false" autocomplete="off" aria-label="Search settings" />
+          </div>
+        </div>
+      </div>
+    </header>
+
+    <main class="internal-page-scroll">
+      <div class="internal-page-content" id="settingsBody">
+      <!-- APPEARANCE -->
+      <section class="settings-group" data-search="appearance home page homepage background wallpaper picture image photo custom fill color contrast">
+        <div class="settings-group-label">Appearance</div>
+        <div class="settings-card">
+          <div class="settings-row" data-search="home page homepage background wallpaper picture image photo choose remove">
+            <div class="settings-bg-meta">
+              <div class="settings-bg-preview" id="homeBgPreview" aria-hidden="true">
+                <img class="settings-bg-thumb" id="homeBgThumb" alt="" hidden />
+                <span class="settings-bg-placeholder" id="homeBgPlaceholder">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                    <rect x="3" y="3" width="18" height="18" rx="3"></rect>
+                    <circle cx="8.5" cy="8.5" r="1.5"></circle>
+                    <polyline points="21 15 16 10 5 21"></polyline>
+                  </svg>
+                </span>
+              </div>
+              <div class="settings-row-copy">
+                <div class="settings-row-title">Home page background</div>
+                <div class="settings-row-desc settings-path-desc is-wrap" id="homeBgDesc">No image selected. Greeting text adjusts automatically for contrast.</div>
+              </div>
+            </div>
+            <div class="settings-row-actions">
+              <button type="button" class="dl-win-btn" id="pickHomeBgBtn">Choose image…</button>
+              <button type="button" class="dl-win-btn danger" id="clearHomeBgBtn" hidden>Remove</button>
+            </div>
+          </div>
+
+          <div class="settings-row settings-row-switch" data-search="bookmarks bar toolbar favorites show hide shortcut shift cmd b">
+            <div class="settings-row-copy">
+              <div class="settings-row-title" id="lblBookmarksBar">Show bookmarks bar</div>
+              <div class="settings-row-desc">Display a quick-access strip of your bookmarks beneath the address bar (⇧⌘B).</div>
+            </div>
+            <button type="button" class="settings-switch-btn" role="switch" aria-checked="false" aria-labelledby="lblBookmarksBar" data-setting-switch="showBookmarksBar"></button>
+          </div>
+        </div>
+      </section>
+
+      <!-- 1. BROWSER -->
+      <section class="settings-group" data-search="browser search engine suggestions autocomplete duckduckgo google brave bing kagi user agent safari custom zoom picture in picture pip fullscreen restore session startup default browser permissions camera mic microphone location notifications">
+        <div class="settings-group-label">Browser</div>
+        <div class="settings-card">
+          <div class="settings-row" data-search="default browser http https url scheme system">
+            <div class="settings-row-copy">
+              <div class="settings-row-title">Default web browser</div>
+              <div class="settings-row-desc" id="defaultBrowserDesc">Checking macOS default browser status…</div>
+            </div>
+            <button type="button" class="dl-win-btn" id="setDefaultBrowserBtn">Set as default</button>
+          </div>
+
+          <div class="settings-row settings-row-switch" data-search="restore session startup reopen tabs previous">
+            <div class="settings-row-copy">
+              <div class="settings-row-title" id="lblRestoreSession">Restore previous session on startup</div>
+              <div class="settings-row-desc">Reopen your tabs from the last browsing session when launching Navigator.</div>
+            </div>
+            <button type="button" class="settings-switch-btn" role="switch" aria-checked="true" aria-labelledby="lblRestoreSession" data-setting-switch="restoreSession"></button>
+          </div>
+          <div class="settings-row" data-search="search engine duckduckgo google brave bing kagi address bar url query">
+            <div class="settings-row-copy">
+              <div class="settings-row-title" id="lblSearchEngine">Search engine</div>
+              <div class="settings-row-desc">Used when you type a search query instead of a URL in the address bar.</div>
+            </div>
+            <select class="settings-select" id="setSearchEngine" aria-labelledby="lblSearchEngine">
+              <option value="duckduckgo">DuckDuckGo</option>
+              <option value="google">Google</option>
+              <option value="brave">Brave Search</option>
+              <option value="bing">Bing</option>
+              <option value="kagi">Kagi</option>
+            </select>
+          </div>
+
+          <div class="settings-row settings-row-switch" data-search="search suggestions autocomplete duckduckgo remote address bar privacy">
+            <div class="settings-row-copy">
+              <div class="settings-row-title" id="lblSearchSuggestions">Search suggestions</div>
+              <div class="settings-row-desc">Show live search suggestions from your selected search engine as you type. URLs and private windows are never sent.</div>
+            </div>
+            <button type="button" class="settings-switch-btn" role="switch" aria-checked="true" aria-labelledby="lblSearchSuggestions" data-setting-switch="searchSuggestions"></button>
+          </div>
+
+          <div class="settings-row settings-row-block" data-search="user agent mode safari custom string">
+            <div class="settings-row-head">
+              <div class="settings-row-copy">
+                <div class="settings-row-title" id="lblUaMode">User agent</div>
+                <div class="settings-row-desc">Use the built-in macOS Safari identity or supply a custom user-agent string for new tabs.</div>
+              </div>
+              <div class="settings-seg" role="radiogroup" aria-labelledby="lblUaMode" data-setting-radio="userAgentMode">
+                <button type="button" class="settings-seg-btn" role="radio" aria-checked="true" data-val="safari">Safari</button>
+                <button type="button" class="settings-seg-btn" role="radio" aria-checked="false" data-val="custom">Custom</button>
+              </div>
+            </div>
+            <div id="customUaWrap" class="settings-ua-wrap" hidden>
+              <input type="text" id="setCustomUa" class="settings-text-input" placeholder="Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15…" spellcheck="false" autocomplete="off" aria-label="Custom user agent string" />
+            </div>
+          </div>
+
+          <div class="settings-row" data-search="default page zoom scale text size">
+            <div class="settings-row-copy">
+              <div class="settings-row-title" id="lblZoom">Default page zoom</div>
+              <div class="settings-row-desc">Scaling level applied to open and newly created browser tabs.</div>
+            </div>
+            <select class="settings-select" id="setDefaultZoom" aria-labelledby="lblZoom">
+              <option value="0.75">75%</option>
+              <option value="0.85">85%</option>
+              <option value="0.9">90%</option>
+              <option value="1">100%</option>
+              <option value="1.1">110%</option>
+              <option value="1.25">125%</option>
+              <option value="1.5">150%</option>
+            </select>
+          </div>
+
+          <div class="settings-row settings-row-switch" data-search="picture in picture pip fullscreen video player">
+            <div class="settings-row-copy">
+              <div class="settings-row-title" id="lblPipFs">Picture-in-picture &amp; fullscreen</div>
+              <div class="settings-row-desc">Allow websites to enter element fullscreen and macOS Picture-in-Picture.</div>
+            </div>
+            <button type="button" class="settings-switch-btn" role="switch" aria-checked="true" aria-labelledby="lblPipFs" data-setting-switch="allowPipAndFullscreen"></button>
+          </div>
+
+          <div class="settings-row settings-row-block" data-search="permissions camera mic microphone location geolocation notifications deny ask privacy">
+            <div class="settings-row-copy">
+              <div class="settings-row-title">Site permissions</div>
+              <div class="settings-row-desc">Default policy for device and browser permission prompts (defaults to Deny).</div>
+            </div>
+            <div class="settings-perm-grid">
+              <div class="settings-perm-item">
+                <span class="settings-perm-name">Camera</span>
+                <div class="settings-seg" role="radiogroup" aria-label="Camera permission" data-setting-radio="permissions.camera">
+                  <button type="button" class="settings-seg-btn" role="radio" aria-checked="true" data-val="deny">Deny</button>
+                  <button type="button" class="settings-seg-btn" role="radio" aria-checked="false" data-val="ask">Ask</button>
+                </div>
+              </div>
+              <div class="settings-perm-item">
+                <span class="settings-perm-name">Microphone</span>
+                <div class="settings-seg" role="radiogroup" aria-label="Microphone permission" data-setting-radio="permissions.microphone">
+                  <button type="button" class="settings-seg-btn" role="radio" aria-checked="true" data-val="deny">Deny</button>
+                  <button type="button" class="settings-seg-btn" role="radio" aria-checked="false" data-val="ask">Ask</button>
+                </div>
+              </div>
+              <div class="settings-perm-item">
+                <span class="settings-perm-name">Location</span>
+                <div class="settings-seg" role="radiogroup" aria-label="Location permission" data-setting-radio="permissions.location">
+                  <button type="button" class="settings-seg-btn" role="radio" aria-checked="true" data-val="deny">Deny</button>
+                  <button type="button" class="settings-seg-btn" role="radio" aria-checked="false" data-val="ask">Ask</button>
+                </div>
+              </div>
+              <div class="settings-perm-item">
+                <span class="settings-perm-name">Notifications</span>
+                <div class="settings-seg" role="radiogroup" aria-label="Notifications permission" data-setting-radio="permissions.notifications">
+                  <button type="button" class="settings-seg-btn" role="radio" aria-checked="true" data-val="deny">Deny</button>
+                  <button type="button" class="settings-seg-btn" role="radio" aria-checked="false" data-val="ask">Ask</button>
+                </div>
+              </div>
+            </div>
+            <div class="settings-saved-perms" id="savedPermissionsWrap" hidden>
+              <div class="settings-sub-label">Saved site permissions</div>
+              <div class="settings-sessions-list" id="savedPermissionsList"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 2. EXTENSIONS & PRIVACY -->
+      <section class="settings-group" id="extensionsSection" data-search="extensions privacy webextension wkwebextension chrome web store mv3 mv2 cookies cache site data domain">
+        <div class="settings-group-label">
+          <span>Extensions &amp; privacy</span>
+        </div>
+
+        <!-- WEBEXTENSIONS SUB-CARD -->
+        <div class="settings-card">
+          <div class="settings-row settings-row-switch" data-search="webextensions experimental wkwebextension mv3 declarativeNetRequest macos 15.4">
+            <div class="settings-row-copy">
+              <div class="settings-row-title-row">
+                <span class="settings-row-title" id="lblWebExt">WebExtensions (WKWebExtension)</span>
+                <span class="settings-tag-badge">Experimental</span>
+              </div>
+              <div class="settings-row-desc" id="webExtCompatDesc">Checking macOS WKWebExtension compatibility…</div>
+            </div>
+            <button type="button" class="settings-switch-btn" role="switch" aria-checked="false" aria-labelledby="lblWebExt" data-setting-switch="extensions.experimentalWebExtensions" id="webExtMasterSwitch"></button>
+          </div>
+
+          <div class="settings-row settings-row-block" id="webExtBodyRow" data-search="install add webextension zip crx folder chrome web store mv3 mv2">
+            <div class="settings-row-head">
+              <div class="settings-row-copy">
+                <div class="settings-row-title">Chrome Extensions</div>
+                <div class="settings-row-desc">Install directly from the Chrome Web Store (1-click in-store banner or paste a URL/ID below), or load a local folder, <code>.crx</code>, or <code>.zip</code>. Manifests are auto-normalized for <code>WKWebExtension</code>.</div>
+              </div>
+              <button type="button" class="dl-win-btn" id="installWebExtBtn">Add file / folder…</button>
+            </div>
+            <div class="settings-domain-bar">
+              <input type="text" id="webExtStoreUrlInput" class="settings-text-input settings-domain-input" placeholder="Paste Chrome Web Store URL, Extension ID, or .crx/.zip link" spellcheck="false" autocomplete="off" aria-label="Extension store URL or ID" />
+              <button type="button" class="dl-win-btn" id="installWebExtUrlBtn">Install</button>
+            </div>
+            <div class="settings-ext-store-links">
+              <button type="button" class="dl-win-btn" id="openExtensionsPageBtn">Manage Extensions Page</button>
+              <button type="button" class="dl-win-btn" id="openChromeStoreBtn">Browse Chrome Web Store</button>
+            </div>
+            <div class="settings-sessions-list" id="webExtensionsList"></div>
+          </div>
+        </div>
+
+        <!-- COOKIES & SITE DATA SUB-CARD -->
+        <div class="settings-card">
+          <div class="settings-row settings-row-block" data-search="clear cookies cache site storage privacy domain">
+            <div class="settings-row-copy">
+              <div class="settings-row-title" id="lblClearSite">Clear cookies &amp; site data</div>
+              <div class="settings-row-desc">Remove cookies, local storage, and cached assets for a specific domain or all websites.</div>
+            </div>
+            <div class="settings-domain-bar">
+              <input type="text" id="clearSiteInput" class="settings-text-input settings-domain-input" placeholder="Enter domain (e.g. example.com)" spellcheck="false" autocomplete="off" aria-labelledby="lblClearSite" />
+              <button type="button" class="dl-win-btn" id="clearSiteBtn">Clear site</button>
+              <button type="button" class="dl-win-btn" id="clearAllSitesBtn">Clear all</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 3. ACCOUNTS & SESSIONS -->
+      <section class="settings-group" data-search="accounts sessions stored website data cookies sign out clear site data keep me signed in persistent data store separate profiles">
+        <div class="settings-group-label">
+          <span>Accounts &amp; sessions</span>
+          <button type="button" class="dl-win-btn settings-group-btn" id="refreshSessionsBtn">Refresh</button>
+        </div>
+        <div class="settings-card">
+          <div class="settings-row settings-row-block" data-search="stored website data domains cookies storage sign out">
+            <div class="settings-row-copy">
+              <div class="settings-row-title">Stored website data</div>
+              <div class="settings-row-desc">Websites currently storing cookies or local data in WebKit. Clearing a site signs you out there.</div>
+            </div>
+            <div class="settings-sessions-list" id="siteDataList"></div>
+          </div>
+
+          <div class="settings-row settings-row-switch" data-search="keep me signed in persistent data store cookies">
+            <div class="settings-row-copy">
+              <div class="settings-row-title" id="lblKeepSignedIn">Keep me signed in</div>
+              <div class="settings-row-desc">Use WebKit’s persistent data store so website logins survive restarts.</div>
+            </div>
+            <button type="button" class="settings-switch-btn" role="switch" aria-checked="true" aria-labelledby="lblKeepSignedIn" data-setting-switch="keepSignedIn"></button>
+          </div>
+
+          <div class="settings-row settings-row-switch" data-search="separate profiles multiple accounts coming soon">
+            <div class="settings-row-copy">
+              <div class="settings-row-title-row">
+                <span class="settings-row-title" id="lblSeparateProfiles">Separate profiles</span>
+                <span class="settings-tag-badge">Coming soon</span>
+              </div>
+              <div class="settings-row-desc">Multi-profile containers are planned for a future update. Use Private Windows (⇧⌘N) for isolated sessions today.</div>
+            </div>
+            <button type="button" class="settings-switch-btn" role="switch" aria-checked="false" aria-labelledby="lblSeparateProfiles" data-setting-switch="separateProfiles" disabled></button>
+          </div>
+        </div>
+      </section>
+
+      <!-- 4. PERFORMANCE -->
+      <section class="settings-group" data-search="performance monitor task manager ram memory cpu network keep webviews alive suspend hidden tabs pause media focus blur cache size limit clear cache">
+        <div class="settings-group-label">Performance</div>
+        <div class="settings-card">
+          <div class="settings-row" data-search="performance monitor task manager live ram memory cpu network disk tabs processes infographic window">
+            <div class="settings-row-copy">
+              <div class="settings-row-title">Performance Monitor</div>
+              <div class="settings-row-desc">Inspect live RAM, CPU, network, and disk consumption per tab and browser subsystem in a dedicated infographic window.</div>
+            </div>
+            <div class="settings-row-actions">
+              <kbd class="settings-kbd">⇧⌘P</kbd>
+              <button type="button" class="dl-win-btn primary" id="openPerfWinBtn">Open Monitor</button>
+            </div>
+          </div>
+
+          <div class="settings-row" data-search="keep tab webviews alive memory limit">
+            <div class="settings-row-copy">
+              <div class="settings-row-title" id="lblMaxAlive">Keep tabs alive in memory</div>
+              <div class="settings-row-desc">Maximum live tab webviews kept resident (older background tabs reload on click).</div>
+            </div>
+            <div class="settings-seg" role="radiogroup" aria-labelledby="lblMaxAlive" data-setting-radio="maxAliveWebviews">
+              <button type="button" class="settings-seg-btn" role="radio" aria-checked="false" data-val="2">2</button>
+              <button type="button" class="settings-seg-btn" role="radio" aria-checked="false" data-val="3">3</button>
+              <button type="button" class="settings-seg-btn" role="radio" aria-checked="true" data-val="5">5</button>
+              <button type="button" class="settings-seg-btn" role="radio" aria-checked="false" data-val="10">10</button>
+              <button type="button" class="settings-seg-btn" role="radio" aria-checked="false" data-val="0">All</button>
+            </div>
+          </div>
+
+          <div class="settings-row" data-search="sleep inactive tabs memory saver discard suspend ram battery">
+            <div class="settings-row-copy">
+              <div class="settings-row-title" id="lblTabSleep">Sleep inactive tabs</div>
+              <div class="settings-row-desc">Automatically unload idle background tabs after a period of inactivity to save memory (pinned, audible, and video tabs stay awake).</div>
+            </div>
+            <select class="settings-select" id="setTabSleepMinutes" aria-labelledby="lblTabSleep">
+              <option value="0">Off</option>
+              <option value="15">After 15 minutes</option>
+              <option value="30">After 30 minutes</option>
+              <option value="60">After 1 hour</option>
+              <option value="120">After 2 hours</option>
+            </select>
+          </div>
+
+          <div class="settings-row settings-row-switch" data-search="suspend hidden tabs background throttle battery">
+            <div class="settings-row-copy">
+              <div class="settings-row-title" id="lblSuspendHidden">Throttle background tabs</div>
+              <div class="settings-row-desc">Reduce background tab CPU usage while keeping live streams, chats, and WebSockets connected.</div>
+            </div>
+            <button type="button" class="settings-switch-btn" role="switch" aria-checked="true" aria-labelledby="lblSuspendHidden" data-setting-switch="suspendHiddenBrowser"></button>
+          </div>
+
+          <div class="settings-row settings-row-switch" data-search="pause media loses focus blur hide window">
+            <div class="settings-row-copy">
+              <div class="settings-row-title" id="lblPauseBlur">Pause media when app loses focus</div>
+              <div class="settings-row-desc">Automatically pause playing audio and video when switching away or hiding the app.</div>
+            </div>
+            <button type="button" class="settings-switch-btn" role="switch" aria-checked="true" aria-labelledby="lblPauseBlur" data-setting-switch="pauseMediaOnBlur"></button>
+          </div>
+
+          <div class="settings-row" data-search="cache size limit clear browser cache disk memory">
+            <div class="settings-row-copy">
+              <div class="settings-row-title" id="lblCacheLimit">Browser cache limit</div>
+              <div class="settings-row-desc">Target cap for WebKit caches, or clear disk and memory caches now.</div>
+            </div>
+            <div class="settings-row-actions">
+              <select class="settings-select" id="setCacheLimit" aria-labelledby="lblCacheLimit">
+                <option value="250">250 MB</option>
+                <option value="500">500 MB</option>
+                <option value="1024">1 GB</option>
+                <option value="2048">2 GB</option>
+                <option value="0">Unlimited</option>
+              </select>
+              <button type="button" class="dl-win-btn" id="clearCacheBtn">Clear cache</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 5. DOWNLOADS -->
+      <section class="settings-group" data-search="downloads folder location ask where to save toast notification auto hide shortcut cmd+j">
+        <div class="settings-group-label">Downloads</div>
+        <div class="settings-card">
+          <div class="settings-row" data-search="download location folder path change reveal finder">
+            <div class="settings-row-copy">
+              <div class="settings-row-title">Download location</div>
+              <div class="settings-row-desc settings-path-desc" id="downloadDirDesc">~/Downloads</div>
+            </div>
+            <div class="settings-row-actions">
+              <button type="button" class="dl-win-btn" id="pickDownloadDirBtn">Change…</button>
+              <button type="button" class="dl-win-btn" id="revealDownloadsDirBtn">Reveal</button>
+            </div>
+          </div>
+
+          <div class="settings-row settings-row-switch" data-search="ask where to save each file prompt dialog">
+            <div class="settings-row-copy">
+              <div class="settings-row-title" id="lblAskSave">Ask where to save each file</div>
+              <div class="settings-row-desc">Show a macOS Save dialog before starting browser downloads.</div>
+            </div>
+            <button type="button" class="settings-switch-btn" role="switch" aria-checked="false" aria-labelledby="lblAskSave" data-setting-switch="downloads.askWhereToSave"></button>
+          </div>
+
+          <div class="settings-row settings-row-switch" data-search="show download notification toast progress popup top right">
+            <div class="settings-row-copy">
+              <div class="settings-row-title" id="lblShowDlToast">Show download notification</div>
+              <div class="settings-row-desc">Display the compact top-right progress card with ETA when downloading a file.</div>
+            </div>
+            <button type="button" class="settings-switch-btn" role="switch" aria-checked="true" aria-labelledby="lblShowDlToast" data-setting-switch="downloads.showDownloadToast"></button>
+          </div>
+
+          <div class="settings-row" data-search="auto-hide download notification duration seconds stay open">
+            <div class="settings-row-copy">
+              <div class="settings-row-title" id="lblToastHide">Auto-hide notification</div>
+              <div class="settings-row-desc">How long the progress card stays visible after a download completes.</div>
+            </div>
+            <select class="settings-select" id="setToastAutoHide" aria-labelledby="lblToastHide">
+              <option value="3">3 seconds</option>
+              <option value="5">5 seconds</option>
+              <option value="8">8 seconds</option>
+              <option value="0">Stay open</option>
+            </select>
+          </div>
+
+          <div class="settings-row" data-search="downloads window history shortcut cmd+j open">
+            <div class="settings-row-copy">
+              <div class="settings-row-title">Downloads window</div>
+              <div class="settings-row-desc">View active downloads and history in a separate window.</div>
+            </div>
+            <div class="settings-row-actions">
+              <kbd class="settings-kbd">⌘J</kbd>
+              <button type="button" class="dl-win-btn" id="openDownloadsWinBtn">Open Downloads</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 6. DATA & RESET -->
+      <section class="settings-group" data-search="data folder finder reset settings defaults browser data wipe cookies clear all">
+        <div class="settings-group-label">Data &amp; Reset</div>
+        <div class="settings-card">
+          <div class="settings-row" data-search="data folder reveal finder storage">
+            <div class="settings-row-copy">
+              <div class="settings-row-title">Browser data folder</div>
+              <div class="settings-row-desc settings-path-desc" id="dataDirDesc">Application Support</div>
+            </div>
+            <button type="button" class="dl-win-btn" id="revealDataDirBtn">Reveal in Finder</button>
+          </div>
+
+          <div class="settings-row" data-search="reset settings defaults restore">
+            <div class="settings-row-copy">
+              <div class="settings-row-title">Reset settings to defaults</div>
+              <div class="settings-row-desc">Restore all browser preferences to their default values.</div>
+            </div>
+            <button type="button" class="dl-win-btn" id="resetSettingsBtn">Reset settings</button>
+          </div>
+
+          <div class="settings-row" data-search="reset browser data clear cookies storage sign out all">
+            <div class="settings-row-copy">
+              <div class="settings-row-title">Reset browser data</div>
+              <div class="settings-row-desc">Clear all WebKit cookies, site storage, and caches, and close all open tabs.</div>
+            </div>
+            <button type="button" class="dl-win-btn danger" id="resetBrowserDataBtn">Reset browser data</button>
+          </div>
+        </div>
+      </section>
+
+      <div class="dl-win-empty" id="settingsEmptyState" hidden>
+        <div class="dl-win-empty-title">No matching settings</div>
+        <div class="dl-win-empty-sub">Try a different search term or clear the filter.</div>
+      </div>
+      </div>
+    </main>
+  </div>
+
+  <script src="settings.js"></script>
+</body>
+</html>

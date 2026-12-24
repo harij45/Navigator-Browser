@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Navigator</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body class="bar-body">
+  <header class="browser-bar" id="browserBar" data-tauri-drag-region="deep">
+    <div class="bar-traffic-spacer"></div>
+
+    <div class="bar-browser-controls" id="browserControls">
+      <div class="nav-buttons" id="navButtons">
+        <button type="button" class="icon-btn ghost-btn" id="homeBtn" title="Home" aria-label="Home">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M3 10.5L12 3l9 7.5"></path>
+            <path d="M5 9.5V20a1 1 0 0 0 1 1h4v-6h4v6h4a1 1 0 0 0 1-1V9.5"></path>
+          </svg>
+        </button>
+        <div class="site-nav-group" id="siteNavGroup" aria-hidden="true" inert>
+          <div class="site-nav-inner">
+            <button type="button" class="icon-btn ghost-btn" id="backBtn" title="Back (⌘[)" aria-label="Back">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"></polyline></svg>
+            </button>
+            <button type="button" class="icon-btn ghost-btn" id="forwardBtn" title="Forward (⌘])" aria-label="Forward">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"></polyline></svg>
+            </button>
+            <button type="button" class="icon-btn ghost-btn" id="reloadBtn" title="Reload (⌘R)" aria-label="Reload">
+              <svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"></polyline><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path></svg>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <div class="tab-strip" id="tabStrip" role="tablist" aria-label="Browser tabs" data-density="single">
+        <div class="tab-active-wrap" id="activeTabWrap" role="tab" aria-selected="true">
+          <form class="url-form" id="urlForm">
+            <span class="tab-active-icon" id="activeTabIcon" hidden aria-hidden="true"></span>
+            <span class="loading-dot" id="loadingDot" hidden></span>
+            <input
+              type="text"
+              id="urlInput"
+              class="url-input"
+              placeholder="Search or enter URL"
+              spellcheck="false"
+              autocomplete="off"
+              autocapitalize="none"
+              aria-label="Address bar"
+            />
+            <div class="url-window-drag-zone" id="urlWindowDragZone" hidden aria-hidden="true"></div>
+            <div class="tab-active-actions" id="activeTabActions" hidden>
+              <button
+                type="button"
+                class="tab-security-badge"
+                id="activeTabSecurity"
+                title="Site information and security"
+                aria-label="Site information and security"
+                aria-haspopup="dialog"
+                aria-expanded="false"
+                hidden
+              ></button>
+              <button
+                type="button"
+                class="tab-zoom-pill"
+                id="activeTabZoom"
+                title="Page zoom — click to reset (⌘0)"
+                aria-label="Reset page zoom"
+                hidden
+              >100%</button>
+              <button
+                type="button"
+                class="tab-bookmark-btn active-tab-bookmark"
+                id="activeTabBookmark"
+                title="Bookmark this page (⌘D)"
+                aria-label="Bookmark this page"
+                aria-pressed="false"
+                hidden
+              >
+                <svg width="12.5" height="12.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path>
+                </svg>
+              </button>
+              <button
+                type="button"
+                class="tab-audio-btn active-tab-audio"
+                id="activeTabAudio"
+                title="Mute tab"
+                aria-label="Mute tab"
+                hidden
+              ></button>
+              <button
+                type="button"
+                class="tab-close-btn active-tab-close"
+                id="activeTabClose"
+                title="Close Tab (⌘W)"
+                aria-label="Close Tab"
+                hidden
+              >
+                <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true">
+                  <line x1="18" y1="6" x2="6" y2="18"></line>
+                  <line x1="6" y1="6" x2="18" y2="18"></line>
+                </svg>
+              </button>
+            </div>
+            <span class="url-load-progress" id="urlLoadProgress" aria-hidden="true"></span>
+          </form>
+        </div>
+      </div>
+
+      <div class="action-controls" id="actionControls">
+        <button type="button" class="icon-btn ghost-btn new-tab-btn" id="newTabBtn" title="New Tab (⌘T)" aria-label="New Tab">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" aria-hidden="true">
+            <line x1="12" y1="4.5" x2="12" y2="19.5"></line>
+            <line x1="4.5" y1="12" x2="19.5" y2="12"></line>
+          </svg>
+        </button>
+
+        <button type="button" class="icon-btn ghost-btn bar-downloads-btn" id="downloadsBtn" title="Downloads (⌘J)" aria-label="Downloads" hidden>
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.95" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+            <polyline points="7 10 12 15 17 10"></polyline>
+            <line x1="12" y1="15" x2="12" y2="3"></line>
+          </svg>
+          <span class="bar-downloads-dot" id="downloadsActiveDot" hidden aria-hidden="true"></span>
+        </button>
+
+        <div class="bar-extensions-strip" id="barExtensionsStrip" aria-label="Extensions" hidden></div>
+
+        <div class="private-badge" id="privateBadge" title="Private Browsing — history, cookies, and site data are not saved" hidden>
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M2 12h20"></path>
+            <path d="M5 12l2-7h10l2 7"></path>
+            <circle cx="8" cy="16.5" r="2.5"></circle>
+            <circle cx="16" cy="16.5" r="2.5"></circle>
+            <path d="M10.5 16.5h3"></path>
+          </svg>
+          <span>Private</span>
+        </div>
+
+        <button type="button" class="icon-btn ghost-btn" id="menuBtn" title="Menu" aria-label="Menu" aria-haspopup="menu" aria-expanded="false">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <circle cx="12" cy="5.5" r="1.65"></circle>
+            <circle cx="12" cy="12" r="1.65"></circle>
+            <circle cx="12" cy="18.5" r="1.65"></circle>
+          </svg>
+        </button>
+      </div>
+    </div>
+    <div class="tab-detach-hint" id="tabDetachHint" hidden aria-hidden="true">
+      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <rect x="3" y="4" width="18" height="16" rx="2.5"></rect>
+        <line x1="3" y1="9" x2="21" y2="9"></line>
+      </svg>
+      <span id="tabDetachHintText">Release to open in new window</span>
+    </div>
+    <div class="tab-merge-hint" id="tabMergeHint" hidden aria-hidden="true">
+      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <line x1="12" y1="5" x2="12" y2="19"></line>
+        <line x1="5" y1="12" x2="19" y2="12"></line>
+      </svg>
+      <span>Drop tab here to merge</span>
+    </div>
+  </header>
+
+  <nav class="bookmarks-bar" id="bookmarksBar" aria-label="Bookmarks bar" hidden></nav>
+
+  <script src="lib/wb-utils.js"></script>
+  <script src="browser-bar.js"></script>
+</body>
+</html>

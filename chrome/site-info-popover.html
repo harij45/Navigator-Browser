@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Site Information</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body class="site-info-body">
+  <div class="site-info-shell" id="siteInfoShell" role="dialog" aria-label="Site information and security">
+    <div class="site-info-header">
+      <div class="site-info-status-icon" id="siteStatusIcon" aria-hidden="true"></div>
+      <div class="site-info-header-copy">
+        <div class="site-info-host" id="siteHost">Loading…</div>
+        <div class="site-info-status-text" id="siteStatusText">Checking connection…</div>
+      </div>
+    </div>
+
+    <div class="site-info-section" id="certSection">
+      <div class="site-info-section-title">Certificate</div>
+      <div class="site-info-cert-card">
+        <div class="site-info-cert-meta">
+          <div class="site-info-cert-subject" id="certSubject">Not available</div>
+          <div class="site-info-cert-issuer" id="certIssuer"></div>
+        </div>
+        <button type="button" class="site-info-pill-btn" id="viewCertBtn" hidden>View…</button>
+      </div>
+    </div>
+
+    <div class="site-info-section" id="permsSection">
+      <div class="site-info-section-title">Permissions</div>
+      <div class="site-info-perms" id="sitePermsList"></div>
+    </div>
+
+    <div class="site-info-section" id="cookiesSection">
+      <div class="site-info-section-title">Cookies &amp; Site Data</div>
+      <div class="site-info-row-inline">
+        <span class="site-info-cookie-count" id="cookieCountText">0 cookies in use</span>
+      </div>
+    </div>
+
+    <div class="site-info-section" id="passwordsSection" hidden>
+      <div class="site-info-section-title">Saved Passwords</div>
+      <div class="site-info-creds" id="siteCredsList"></div>
+    </div>
+
+    <div class="site-info-footer">
+      <button type="button" class="site-info-forget-btn" id="forgetSiteBtn">
+        Forget This Site
+      </button>
+    </div>
+  </div>
+  <script src="site-info-popover.js"></script>
+</body>
+</html>

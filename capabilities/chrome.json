@@ -1,0 +1,31 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "chrome-capability",
+  "description": "Permissions for the browser toolbar, home page, internal pages, popovers, and downloads webviews",
+  "local": true,
+  "webviews": [
+    "browser-bar*",
+    "browser-home*",
+    "browser-history*",
+    "browser-bookmarks*",
+    "browser-extensions*",
+    "browser-settings*",
+    "tab-popover*",
+    "menu-popover*",
+    "omnibox-popover*",
+    "find-bar*",
+    "download-toast*",
+    "tab-search*",
+    "site-info-popover*",
+    "downloads",
+    "performance",
+    "settings"
+  ],
+  "permissions": [
+    "core:default",
+    "core:event:default",
+    "core:window:allow-start-dragging",
+    "core:window:allow-toggle-maximize",
+    "allow-chrome-commands"
+  ]
+}

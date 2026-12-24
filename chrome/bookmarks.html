@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Bookmarks</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body class="internal-page-body">
+  <div class="internal-page-shell">
+    <header class="internal-page-header">
+      <div class="internal-header-inner">
+        <div class="internal-title-group">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path>
+          </svg>
+          <h1 class="internal-page-title">Bookmarks</h1>
+          <span class="settings-toast-pill" id="bookmarksToast" hidden></span>
+        </div>
+
+        <div class="internal-header-tools">
+          <div class="dl-win-search-wrap">
+            <svg class="dl-win-search-icon" width="12.5" height="12.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
+              <circle cx="11" cy="11" r="8"></circle>
+              <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+            </svg>
+            <input type="search" id="bookmarksSearchInput" class="dl-win-search" placeholder="Search bookmarks…" spellcheck="false" autocomplete="off" aria-label="Search bookmarks" />
+          </div>
+          <button type="button" class="dl-win-btn" id="importBookmarksBtn">Import…</button>
+          <button type="button" class="dl-win-btn" id="exportBookmarksBtn">Export…</button>
+          <button type="button" class="dl-win-btn primary" id="toggleAddBookmarkBtn">Add bookmark</button>
+        </div>
+      </div>
+    </header>
+
+    <main class="internal-page-scroll">
+      <div class="internal-page-content">
+        <form class="bookmark-editor-card" id="bookmarkForm" hidden>
+          <div class="bookmark-editor-head">
+            <span class="bookmark-editor-title" id="bookmarkFormTitle">Add bookmark</span>
+          </div>
+          <div class="bookmark-editor-grid">
+            <input type="text" id="bmTitleInput" class="settings-text-input" placeholder="Title" autocomplete="off" />
+            <input type="text" id="bmUrlInput" class="settings-text-input" placeholder="https://example.com" spellcheck="false" autocomplete="off" required />
+            <input type="text" id="bmFolderInput" class="settings-text-input" placeholder="Folder (e.g. Bookmarks)" autocomplete="off" />
+          </div>
+          <div class="bookmark-editor-actions">
+            <button type="button" class="dl-win-btn" id="bmCancelBtn">Cancel</button>
+            <button type="submit" class="dl-win-btn primary" id="bmSaveBtn">Save</button>
+          </div>
+        </form>
+
+        <div class="bookmark-folder-bar" id="bookmarkFolders" hidden></div>
+
+        <div class="settings-card" id="bookmarksCard" hidden>
+          <div id="bookmarksList"></div>
+        </div>
+
+        <div class="dl-win-empty" id="bookmarksEmpty" hidden>
+          <div class="dl-win-empty-title" id="bookmarksEmptyTitle">No bookmarks saved yet</div>
+          <div class="dl-win-empty-sub" id="bookmarksEmptySub">Click the bookmark icon in the address bar or press ⌘D on any page to bookmark it.</div>
+        </div>
+      </div>
+    </main>
+  </div>
+  <script src="bookmarks.js"></script>
+</body>
+</html>
