@@ -2910,16 +2910,20 @@ pub fn run() {
                     "Navigator",
                     true,
                     &[
-                        &PredefinedMenuItem::about(handle, None, Some(about_metadata.clone()))?,
+                        &PredefinedMenuItem::about(
+                            handle,
+                            Some("About Navigator"),
+                            Some(about_metadata.clone()),
+                        )?,
                         &PredefinedMenuItem::separator(handle)?,
                         &settings_item,
                         &PredefinedMenuItem::separator(handle)?,
                         &PredefinedMenuItem::services(handle, None)?,
                         &PredefinedMenuItem::separator(handle)?,
-                        &PredefinedMenuItem::hide(handle, None)?,
+                        &PredefinedMenuItem::hide(handle, Some("Hide Navigator"))?,
                         &PredefinedMenuItem::hide_others(handle, None)?,
                         &PredefinedMenuItem::separator(handle)?,
-                        &PredefinedMenuItem::quit(handle, None)?,
+                        &PredefinedMenuItem::quit(handle, Some("Quit Navigator"))?,
                     ],
                 )?;
 
