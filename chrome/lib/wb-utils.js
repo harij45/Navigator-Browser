@@ -7,8 +7,10 @@
     const clean = String(rawUrl || '').trim().replace(/\/+$/, '').toLowerCase();
     if (clean === 'navigator://history') return 'history';
     if (clean === 'navigator://bookmarks') return 'bookmarks';
+    if (clean === 'navigator://passwords') return 'passwords';
     if (clean === 'navigator://extensions') return 'extensions';
     if (clean === 'navigator://settings') return 'settings';
+    if (clean === 'navigator://about') return 'about';
     return '';
   }
 
@@ -91,6 +93,7 @@
     const internal = internalKindFromUrl(tab.url);
     if (internal === 'history') return 'History';
     if (internal === 'bookmarks') return 'Bookmarks';
+    if (internal === 'passwords') return 'Passwords';
     if (internal === 'settings') return 'Settings';
     const title = String(tab.title || '').trim().replace(/^\(\d+\+?\)\s*/, '').trim();
     if (title && title !== 'New Tab') return title;

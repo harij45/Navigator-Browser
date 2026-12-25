@@ -35,6 +35,25 @@
   const activeTabBookmark = document.getElementById('activeTabBookmark');
   const activeTabAudio = document.getElementById('activeTabAudio');
   const activeTabClose = document.getElementById('activeTabClose');
+  let selectedTabIds = new Set();
+  let selectionAnchorId = null;
+
+  function syncTabSelectionClasses() {
+    if (activeTabWrap) {
+      activeTabWrap.classList.toggle(
+        'is-multi-selected',
+        selectedTabIds.size > 1 && selectedTabIds.has(activeTabWrap.dataset.tabId || '')
+      );
+    }
+    if (tabStrip) {
+      for (const pill of tabStrip.querySelectorAll('.tab-pill[data-tab-id]')) {
+        pill.classList.toggle(
+          'is-multi-selected',
+          selectedTabIds.size > 1 && selectedTabIds.has(pill.dataset.tabId || '')
+        );
+      }
+    }
+  }
   const newTabBtn = document.getElementById('newTabBtn');
   const downloadsBtn = document.getElementById('downloadsBtn');
   const downloadsActiveDot = document.getElementById('downloadsActiveDot');
@@ -307,15 +326,17 @@
     private: '<svg width="11.5" height="11.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12h20"></path><path d="M5 12l2-7h10l2 7"></path><circle cx="8" cy="16.5" r="2.5"></circle><circle cx="16" cy="16.5" r="2.5"></circle><path d="M10.5 16.5h3"></path></svg>',
     history: '<svg width="11.5" height="11.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"></circle><polyline points="12 7 12 12 15.5 14"></polyline></svg>',
     bookmarks: '<svg width="11.5" height="11.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path></svg>',
+    passwords: '<svg width="11.5" height="11.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"></rect><path d="M7 11V7a5 5 0 0 1 10 0v4"></path></svg>',
     extensions: '<svg width="11.5" height="11.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19.439 7.85c-.049.322.059.648.289.878l1.568 1.568c.47.47.706 1.087.706 1.704s-.235 1.233-.706 1.704l-1.611 1.611a.98.98 0 0 1-.837.276c-.47-.07-.802-.48-.968-.925a2.501 2.501 0 1 0-3.214 3.214c.446.166.855.497.925.968a.979.979 0 0 1-.276.837l-1.61 1.61a2.404 2.404 0 0 1-1.705.707 2.402 2.402 0 0 1-1.704-.706l-1.568-1.568a1.026 1.026 0 0 0-.877-.29c-.493.074-.84.504-1.02.968a2.5 2.5 0 1 1-3.237-3.237c.464-.18.894-.527.967-1.02a1.026 1.026 0 0 0-.289-.877l-1.568-1.568A2.402 2.402 0 0 1 1.998 12c0-.617.236-1.234.706-1.704L4.23 8.77c.24-.24.581-.353.917-.303.515.077.877.528 1.073 1.01a2.5 2.5 0 1 0 3.259-3.259c-.482-.196-.933-.558-1.01-1.073-.05-.336.062-.676.303-.917l1.525-1.525A2.402 2.402 0 0 1 12 1.998c.617 0 1.234.236 1.704.706l1.568 1.568c.23.23.556.338.877.29.493-.074.84-.504 1.02-.968a2.5 2.5 0 1 1 3.237 3.237c-.464.18-.894.527-.967 1.02z"></path></svg>',
     settings: '<svg width="11.5" height="11.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg>',
+    about: '<svg width="11.5" height="11.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9.5"></circle><line x1="12" y1="16" x2="12" y2="12"></line><circle cx="12" cy="8.2" r="0.6" fill="currentColor"></circle></svg>',
     web: '<svg width="11.5" height="11.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9.5"></circle><line x1="2.5" y1="12" x2="21.5" y2="12"></line><path d="M12 2.5a14.5 14.5 0 0 1 0 19 14.5 14.5 0 0 1 0-19z"></path></svg>',
   };
 
   const RELOAD_SVG = '<svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"></polyline><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path></svg>';
   const STOP_SVG = '<svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>';
   const CLOSE_SVG = '<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>';
-  const AUDIO_ON_SVG = '<svg width="11.5" height="11.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon><path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path><path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path></svg>';
+  const AUDIO_ON_SVG = '<svg width="11.5" height="11.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon><path class="audio-wave-inner" d="M15.54 8.46a5 5 0 0 1 0 7.07"></path><path class="audio-wave-outer" d="M19.07 4.93a10 10 0 0 1 0 14.14"></path></svg>';
   const AUDIO_MUTED_SVG = '<svg width="11.5" height="11.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon><line x1="23" y1="9" x2="17" y2="15"></line><line x1="17" y1="9" x2="23" y2="15"></line></svg>';
 
   function renderTabIconContent(container, tab, loading, isPrivate) {
@@ -410,11 +431,13 @@
     btn.hidden = !show;
     if (!show) return false;
     const muted = Boolean(tab?.muted);
+    const playing = Boolean(tab?.audible) && !muted;
     const stateKey = muted ? 'muted' : 'on';
     btn.classList.toggle('is-muted', muted);
-    const label = muted ? 'Unmute tab' : 'Mute tab';
+    btn.classList.toggle('is-playing', playing);
+    const label = muted ? 'Muted — Click to unmute' : 'Playing audio — Click to mute';
     if (btn.title !== label) btn.title = label;
-    btn.setAttribute('aria-label', label);
+    btn.setAttribute('aria-label', muted ? 'Unmute tab' : 'Mute tab');
     btn.setAttribute('aria-pressed', String(muted));
     if (btn.dataset.audioState !== stateKey) {
       btn.innerHTML = muted ? AUDIO_MUTED_SVG : AUDIO_ON_SVG;
@@ -900,6 +923,13 @@
         titleSpan.textContent = titleText;
       }
     });
+
+    // Prune closed tabs from multi-selection and sync highlight classes
+    for (const id of Array.from(selectedTabIds)) {
+      if (!allTabIds.has(id)) selectedTabIds.delete(id);
+    }
+    if (selectedTabIds.size <= 1) selectedTabIds.clear();
+    syncTabSelectionClasses();
 
     // Detect whether this is a 1-tab reset (closing the sole tab replaces it with a fresh home tab)
     const isSingleTabReset = Boolean(
@@ -1470,6 +1500,16 @@
       siteNavGroup.inert = !showSiteControls;
       siteNavGroup.setAttribute('aria-hidden', String(!showSiteControls));
     }
+    const canBack = showSiteControls && Boolean(tab?.canGoBack);
+    const canForward = showSiteControls && Boolean(tab?.canGoForward);
+    if (backBtn) {
+      backBtn.classList.toggle('is-disabled', !canBack);
+      backBtn.setAttribute('aria-disabled', String(!canBack));
+    }
+    if (forwardBtn) {
+      forwardBtn.classList.toggle('is-disabled', !canForward);
+      forwardBtn.setAttribute('aria-disabled', String(!canForward));
+    }
     syncReloadStopButton(showSiteControls && tab.loading);
     updateLoadProgressBar(tab.progress || 0, showSiteControls && tab.loading);
     lastShowSiteControls = showSiteControls;
@@ -1520,12 +1560,51 @@
     void invoke('chrome_hide_tab_popover').catch(() => {});
     void invoke('chrome_show_browser_home').then(renderState).catch(err => console.error(err));
   });
-  backBtn.addEventListener('click', () => {
-    void invoke('chrome_go_back').catch(err => console.error(err));
-  });
-  forwardBtn.addEventListener('click', () => {
-    void invoke('chrome_go_forward').catch(err => console.error(err));
-  });
+  function attachNavHistoryMenu(btn, direction, onClickCmd) {
+    if (!btn) return;
+    let holdTimer = null;
+    let suppressNextClick = false;
+    const clearHold = () => {
+      if (holdTimer !== null) {
+        clearTimeout(holdTimer);
+        holdTimer = null;
+      }
+    };
+    btn.addEventListener('mousedown', e => {
+      if (e.button !== 0 || btn.classList.contains('is-disabled')) return;
+      suppressNextClick = false;
+      clearHold();
+      holdTimer = setTimeout(() => {
+        holdTimer = null;
+        suppressNextClick = true;
+        void invoke('chrome_show_nav_history_menu', { direction }).catch(err =>
+          console.error(err)
+        );
+      }, 380);
+    });
+    btn.addEventListener('mouseup', clearHold);
+    btn.addEventListener('mouseleave', clearHold);
+    btn.addEventListener('contextmenu', e => {
+      e.preventDefault();
+      e.stopPropagation();
+      clearHold();
+      if (btn.classList.contains('is-disabled')) return;
+      void invoke('chrome_show_nav_history_menu', { direction }).catch(err =>
+        console.error(err)
+      );
+    });
+    btn.addEventListener('click', () => {
+      clearHold();
+      if (suppressNextClick) {
+        suppressNextClick = false;
+        return;
+      }
+      if (btn.classList.contains('is-disabled')) return;
+      void invoke(onClickCmd).catch(err => console.error(err));
+    });
+  }
+  attachNavHistoryMenu(backBtn, 'back', 'chrome_go_back');
+  attachNavHistoryMenu(forwardBtn, 'forward', 'chrome_go_forward');
   reloadBtn.addEventListener('click', () => {
     if (activeIsLoading) {
       void invoke('chrome_stop_loading').then(renderState).catch(err => console.error(err));
@@ -1572,15 +1651,31 @@
 
   tabStrip?.addEventListener('contextmenu', e => {
     const tabEl = e.target?.closest?.('.tab-pill[data-tab-id], .tab-active-wrap[data-tab-id]');
-    if (!tabEl) return;
+    if (!tabEl) {
+      e.preventDefault();
+      e.stopPropagation();
+      void invoke('chrome_show_closed_tabs_menu')
+        .then(renderState)
+        .catch(err => console.error(err));
+      return;
+    }
     // Allow normal text editing context menu when right-clicking inside the focused URL input
     if (e.target === urlInput && editingUrl) return;
     const tabId = tabEl.dataset.tabId;
     if (!tabId) return;
     e.preventDefault();
     e.stopPropagation();
-    void invoke('chrome_show_tab_context_menu', { tabId })
-      .then(renderState)
+    const multiIds = selectedTabIds.size > 1 && selectedTabIds.has(tabId)
+      ? Array.from(selectedTabIds)
+      : null;
+    void invoke('chrome_show_tab_context_menu', { tabId, selectedTabIds: multiIds })
+      .then(snap => {
+        if (multiIds) {
+          selectedTabIds.clear();
+          syncTabSelectionClasses();
+        }
+        renderState(snap);
+      })
       .catch(err => console.error(err));
   });
 
@@ -1594,14 +1689,51 @@
     void invoke('chrome_toggle_active_bookmark').catch(err => console.error(err));
   });
 
-  newTabBtn?.addEventListener('click', () => {
-    void invoke('chrome_new_tab')
-      .then(snap => {
-        renderState(snap);
-        focusUrlInputExplicit({ skipEmptySuggestions: true });
-      })
-      .catch(err => console.error(err));
-  });
+  if (newTabBtn) {
+    let newTabHoldTimer = null;
+    let suppressNewTabClick = false;
+    const clearNewTabHold = () => {
+      if (newTabHoldTimer !== null) {
+        clearTimeout(newTabHoldTimer);
+        newTabHoldTimer = null;
+      }
+    };
+    newTabBtn.addEventListener('mousedown', e => {
+      if (e.button !== 0) return;
+      suppressNewTabClick = false;
+      clearNewTabHold();
+      newTabHoldTimer = setTimeout(() => {
+        newTabHoldTimer = null;
+        suppressNewTabClick = true;
+        void invoke('chrome_show_closed_tabs_menu')
+          .then(renderState)
+          .catch(err => console.error(err));
+      }, 380);
+    });
+    newTabBtn.addEventListener('mouseup', clearNewTabHold);
+    newTabBtn.addEventListener('mouseleave', clearNewTabHold);
+    newTabBtn.addEventListener('contextmenu', e => {
+      e.preventDefault();
+      e.stopPropagation();
+      clearNewTabHold();
+      void invoke('chrome_show_closed_tabs_menu')
+        .then(renderState)
+        .catch(err => console.error(err));
+    });
+    newTabBtn.addEventListener('click', () => {
+      clearNewTabHold();
+      if (suppressNewTabClick) {
+        suppressNewTabClick = false;
+        return;
+      }
+      void invoke('chrome_new_tab')
+        .then(snap => {
+          renderState(snap);
+          focusUrlInputExplicit({ skipEmptySuggestions: true });
+        })
+        .catch(err => console.error(err));
+    });
+  }
 
   activeTabAudio?.addEventListener('mousedown', e => {
     e.preventDefault();
@@ -1664,9 +1796,41 @@
     const pill = e.target?.closest?.('.tab-pill[data-tab-id]');
     if (pill) {
       const tabId = pill.dataset.tabId;
-      if (tabId) {
-        void invoke('chrome_switch_tab', { tabId }).then(renderState).catch(err => console.error(err));
+      if (!tabId) return;
+      const tabs = Array.isArray(currentState?.tabs) ? currentState.tabs : [];
+      if (e.metaKey && !e.ctrlKey && !e.altKey) {
+        e.preventDefault();
+        if (selectedTabIds.size === 0 && currentState?.activeTabId) {
+          selectedTabIds.add(currentState.activeTabId);
+        }
+        if (selectedTabIds.has(tabId)) {
+          selectedTabIds.delete(tabId);
+        } else {
+          selectedTabIds.add(tabId);
+        }
+        if (selectedTabIds.size <= 1) selectedTabIds.clear();
+        selectionAnchorId = tabId;
+        syncTabSelectionClasses();
+        return;
       }
+      if (e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        e.preventDefault();
+        const anchor = selectionAnchorId || currentState?.activeTabId || tabId;
+        const aIdx = tabs.findIndex(t => t.id === anchor);
+        const bIdx = tabs.findIndex(t => t.id === tabId);
+        if (aIdx !== -1 && bIdx !== -1) {
+          selectedTabIds.clear();
+          const [lo, hi] = aIdx <= bIdx ? [aIdx, bIdx] : [bIdx, aIdx];
+          for (let i = lo; i <= hi; i++) selectedTabIds.add(tabs[i].id);
+          if (selectedTabIds.size <= 1) selectedTabIds.clear();
+          syncTabSelectionClasses();
+          return;
+        }
+      }
+      selectedTabIds.clear();
+      selectionAnchorId = tabId;
+      syncTabSelectionClasses();
+      void invoke('chrome_switch_tab', { tabId }).then(renderState).catch(err => console.error(err));
     }
   });
 
@@ -2258,6 +2422,12 @@
       finishTabDrag(null, true);
       return;
     }
+    if (e.key === 'Escape' && selectedTabIds.size > 0 && !editingUrl) {
+      e.preventDefault();
+      selectedTabIds.clear();
+      syncTabSelectionClasses();
+      return;
+    }
     if (e.ctrlKey && !e.metaKey && !e.altKey && e.key === 'Tab') {
       e.preventDefault();
       void invoke('chrome_cycle_tab', { delta: e.shiftKey ? -1 : 1 })
@@ -2462,6 +2632,23 @@
     justFocusedUrl = false;
     if (e.isComposing || omniboxIsComposing) return;
     if (
+      e.key === 'Tab' &&
+      !e.shiftKey &&
+      !e.metaKey &&
+      !e.ctrlKey &&
+      !e.altKey &&
+      urlInput.selectionStart !== null &&
+      urlInput.selectionEnd !== null &&
+      urlInput.selectionStart < urlInput.selectionEnd &&
+      urlInput.selectionEnd === urlInput.value.length
+    ) {
+      e.preventDefault();
+      const end = urlInput.value.length;
+      urlInput.setSelectionRange(end, end);
+      omniboxUserTyped = urlInput.value;
+      return;
+    }
+    if (
       e.key === 'ArrowLeft' ||
       e.code === 'ArrowLeft' ||
       e.key === '\uF702' ||
@@ -2544,10 +2731,24 @@
     editingUrl = false;
     urlInput.blur();
     if (picked) {
+      if (!picked.url && typeof picked.displayUrl === 'string' && picked.displayUrl.startsWith('@')) {
+        editingUrl = true;
+        urlInput.value = picked.displayUrl;
+        omniboxUserTyped = picked.displayUrl;
+        urlInput.focus();
+        const end = picked.displayUrl.length;
+        urlInput.setSelectionRange(end, end);
+        requestOmniboxSuggestions(picked.displayUrl, { allowInline: false, caretAtEnd: true });
+        return;
+      }
       if (picked.kind === 'tab' && picked.tabId) {
         void invoke('chrome_switch_tab', { tabId: picked.tabId }).then(renderState).catch(err => console.error(err));
       } else if (picked.kind === 'search') {
-        void invoke('chrome_navigate_search', { query: picked.text || rawInput }).then(renderState).catch(err => console.error(err));
+        if (picked.url) {
+          void invoke('chrome_navigate', { input: picked.url }).then(renderState).catch(err => console.error(err));
+        } else {
+          void invoke('chrome_navigate_search', { query: picked.text || rawInput }).then(renderState).catch(err => console.error(err));
+        }
       } else {
         void invoke('chrome_navigate', { input: picked.url || picked.text || rawInput }).then(renderState).catch(err => console.error(err));
       }
@@ -2581,6 +2782,17 @@
       omniboxOpen = false;
       omniboxSelectedIndex = -1;
     }
+  });
+  void listen('omnibox-fill', event => {
+    const text = event?.payload?.text;
+    if (typeof text !== 'string' || !text) return;
+    editingUrl = true;
+    urlInput.value = text;
+    omniboxUserTyped = text;
+    urlInput.focus();
+    const end = text.length;
+    urlInput.setSelectionRange(end, end);
+    requestOmniboxSuggestions(text, { allowInline: false, caretAtEnd: true });
   });
   void listen('omnibox-picked', () => {
     closeOmnibox(false);
@@ -2878,6 +3090,20 @@
   wireNewTabTextDropZone(newTabBtn);
   window.addEventListener('dragend', clearTextDropTargets);
   window.addEventListener('blur', clearTextDropTargets);
+
+  const menuUpdateDot = document.getElementById('menuUpdateDot');
+  function syncMenuUpdateDot(snap) {
+    if (!menuUpdateDot) return;
+    const hasUpdate = snap?.status === 'available';
+    menuUpdateDot.hidden = !hasUpdate;
+    if (menuBtn) {
+      menuBtn.title = hasUpdate
+        ? `Menu — Update v${snap.latestVersion || ''} available`
+        : 'Menu';
+    }
+  }
+  void listen('updater-state-changed', event => syncMenuUpdateDot(event.payload));
+  void invoke('chrome_get_updater_state').then(syncMenuUpdateDot).catch(() => {});
 
   void document.fonts?.ready?.then(() => updateUrlWindowDragZone()).catch(() => {});
   void listen('menu-extensions', event => renderToolbarExtensions(event.payload));

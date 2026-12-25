@@ -115,4 +115,9 @@
     const delta = Number(event.payload) < 0 ? -1 : 1;
     void step(delta);
   });
+
+  if (findInput) {
+    findInput.focus();
+    findInput.select();
+  }
 })();

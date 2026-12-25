@@ -126,9 +126,13 @@
   let lastHomeTabId = null;
   let hasInitializedHomeTab = false;
 
+  function isLightThemeActive() {
+    return document.documentElement.dataset.theme === 'light' && !isPrivateMode;
+  }
+
   function washPresets() {
     if (isPrivateMode) return WASH_PRESETS_PRIVATE;
-    return lightSchemeMq.matches ? WASH_PRESETS_LIGHT : WASH_PRESETS_DARK;
+    return isLightThemeActive() ? WASH_PRESETS_LIGHT : WASH_PRESETS_DARK;
   }
 
   function clearNewTabWash() {
@@ -274,7 +278,7 @@
       overallCanvas.height = 32;
     }
 
-    const fallbackHex = lightSchemeMq.matches ? '#ffffff' : '#090a0f';
+    const fallbackHex = isLightThemeActive() ? '#fffdfc' : '#090a0f';
     const region = sampleLuminances(regionCanvas, bgImg, sx, sy, sw, sh, fallbackHex);
     const overall = sampleLuminances(overallCanvas, bgImg, srcX, srcY, srcW, srcH, fallbackHex);
     if (!region || !overall) return;

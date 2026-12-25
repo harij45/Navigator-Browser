@@ -4,7 +4,12 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Settings</title>
-  <link rel="stylesheet" href="style.css" />
+  <link rel="stylesheet" href="styles/tokens.css" />
+  <link rel="stylesheet" href="styles/popovers.css" />
+  <link rel="stylesheet" href="styles/pages.css" />
+  <link rel="stylesheet" href="styles/overrides.css" />
+  <link rel="stylesheet" href="styles/light-theme.css" />
+  <script src="lib/theme.js"></script>
 </head>
 <body class="internal-page-body">
   <div class="internal-page-shell">
@@ -34,9 +39,21 @@
     <main class="internal-page-scroll">
       <div class="internal-page-content" id="settingsBody">
       <!-- APPEARANCE -->
-      <section class="settings-group" data-search="appearance home page homepage background wallpaper picture image photo custom fill color contrast">
+      <section class="settings-group" data-search="appearance theme light dark mode color pink white home page homepage background wallpaper picture image photo custom fill contrast">
         <div class="settings-group-label">Appearance</div>
         <div class="settings-card">
+          <div class="settings-row" data-search="theme light dark mode appearance color pink white">
+            <div class="settings-row-copy">
+              <div class="settings-row-title" id="lblTheme">Theme</div>
+              <div class="settings-row-desc">Choose between Dark mode and Light mode. Private windows always stay dark.</div>
+            </div>
+            <div class="settings-seg" role="radiogroup" aria-labelledby="lblTheme" data-setting-radio="theme">
+              <button type="button" class="settings-seg-btn" role="radio" aria-checked="false" data-val="system">System</button>
+              <button type="button" class="settings-seg-btn" role="radio" aria-checked="true" data-val="dark">Dark</button>
+              <button type="button" class="settings-seg-btn" role="radio" aria-checked="false" data-val="light">Light</button>
+            </div>
+          </div>
+
           <div class="settings-row" data-search="home page homepage background wallpaper picture image photo choose remove">
             <div class="settings-bg-meta">
               <div class="settings-bg-preview" id="homeBgPreview" aria-hidden="true">
@@ -195,9 +212,32 @@
       </section>
 
       <!-- 2. EXTENSIONS & PRIVACY -->
-      <section class="settings-group" id="extensionsSection" data-search="extensions privacy webextension wkwebextension chrome web store mv3 mv2 cookies cache site data domain">
+      <section class="settings-group" id="extensionsSection" data-search="extensions privacy webextension wkwebextension chrome web store firefox add-ons addons xpi mv3 mv2 cookies cache site data domain">
         <div class="settings-group-label">
           <span>Extensions &amp; privacy</span>
+        </div>
+
+        <!-- BUILT-IN PRIVACY & SECURITY SUB-CARD -->
+        <div class="settings-card">
+          <div class="settings-row settings-row-switch" data-search="ad blocker tracker native webkit content rule list privacy shields">
+            <div class="settings-row-copy">
+              <div class="settings-row-title" id="lblContentBlocker">Built-in Ad &amp; Tracker Blocker</div>
+              <div class="settings-row-desc">Blocks third-party ads and trackers natively inside WebKit with near-zero memory and CPU cost.</div>
+            </div>
+            <button type="button" class="settings-switch-btn" role="switch" aria-checked="true" aria-labelledby="lblContentBlocker" data-setting-switch="contentBlockerEnabled"></button>
+          </div>
+          <div class="settings-row settings-row-block" id="contentBlockerAllowlistWrap" hidden>
+            <div class="settings-sub-label">Sites with blocking paused</div>
+            <div class="settings-sessions-list" id="contentBlockerAllowlist"></div>
+          </div>
+
+          <div class="settings-row settings-row-switch" data-search="https only mode upgrade insecure http security encryption">
+            <div class="settings-row-copy">
+              <div class="settings-row-title" id="lblHttpsOnly">HTTPS-Only Mode</div>
+              <div class="settings-row-desc">Automatically upgrade HTTP websites to HTTPS and warn before loading unencrypted pages (local dev hosts excluded).</div>
+            </div>
+            <button type="button" class="settings-switch-btn" role="switch" aria-checked="false" aria-labelledby="lblHttpsOnly" data-setting-switch="httpsOnlyMode"></button>
+          </div>
         </div>
 
         <!-- WEBEXTENSIONS SUB-CARD -->
@@ -213,21 +253,22 @@
             <button type="button" class="settings-switch-btn" role="switch" aria-checked="false" aria-labelledby="lblWebExt" data-setting-switch="extensions.experimentalWebExtensions" id="webExtMasterSwitch"></button>
           </div>
 
-          <div class="settings-row settings-row-block" id="webExtBodyRow" data-search="install add webextension zip crx folder chrome web store mv3 mv2">
+          <div class="settings-row settings-row-block" id="webExtBodyRow" data-search="install add webextension zip crx xpi folder chrome web store firefox add-ons addons mv3 mv2">
             <div class="settings-row-head">
               <div class="settings-row-copy">
-                <div class="settings-row-title">Chrome Extensions</div>
-                <div class="settings-row-desc">Install directly from the Chrome Web Store (1-click in-store banner or paste a URL/ID below), or load a local folder, <code>.crx</code>, or <code>.zip</code>. Manifests are auto-normalized for <code>WKWebExtension</code>.</div>
+                <div class="settings-row-title">Chrome &amp; Firefox Extensions</div>
+                <div class="settings-row-desc">Install directly from the Chrome Web Store or Firefox Add-ons (1-click in-store banner or paste a URL/ID below), or load a local folder, <code>.crx</code>, <code>.xpi</code>, or <code>.zip</code>. Manifests are auto-normalized for <code>WKWebExtension</code>.</div>
               </div>
               <button type="button" class="dl-win-btn" id="installWebExtBtn">Add file / folder…</button>
             </div>
             <div class="settings-domain-bar">
-              <input type="text" id="webExtStoreUrlInput" class="settings-text-input settings-domain-input" placeholder="Paste Chrome Web Store URL, Extension ID, or .crx/.zip link" spellcheck="false" autocomplete="off" aria-label="Extension store URL or ID" />
+              <input type="text" id="webExtStoreUrlInput" class="settings-text-input settings-domain-input" placeholder="Paste Chrome Web Store or Firefox Add-ons URL, Extension ID, or .crx/.xpi/.zip link" spellcheck="false" autocomplete="off" aria-label="Extension store URL or ID" />
               <button type="button" class="dl-win-btn" id="installWebExtUrlBtn">Install</button>
             </div>
             <div class="settings-ext-store-links">
               <button type="button" class="dl-win-btn" id="openExtensionsPageBtn">Manage Extensions Page</button>
               <button type="button" class="dl-win-btn" id="openChromeStoreBtn">Browse Chrome Web Store</button>
+              <button type="button" class="dl-win-btn" id="openFirefoxStoreBtn">Browse Firefox Add-ons</button>
             </div>
             <div class="settings-sessions-list" id="webExtensionsList"></div>
           </div>
@@ -262,6 +303,14 @@
               <div class="settings-row-desc">Websites currently storing cookies or local data in WebKit. Clearing a site signs you out there.</div>
             </div>
             <div class="settings-sessions-list" id="siteDataList"></div>
+          </div>
+
+          <div class="settings-row" data-search="passwords keychain logins saved credentials manager">
+            <div class="settings-row-copy">
+              <div class="settings-row-title">Saved passwords</div>
+              <div class="settings-row-desc">View, search, copy, edit, add, or generate passwords stored in macOS Keychain.</div>
+            </div>
+            <button type="button" class="dl-win-btn" id="openPasswordsPageBtn">Manage Passwords</button>
           </div>
 
           <div class="settings-row settings-row-switch" data-search="keep me signed in persistent data store cookies">
@@ -421,9 +470,27 @@
       </section>
 
       <!-- 6. DATA & RESET -->
-      <section class="settings-group" data-search="data folder finder reset settings defaults browser data wipe cookies clear all">
+      <section class="settings-group" data-search="data folder finder reset settings defaults browser data wipe cookies clear all import migrate safari chrome brave arc bookmarks history">
         <div class="settings-group-label">Data &amp; Reset</div>
         <div class="settings-card">
+          <div class="settings-row settings-row-block" data-search="import migrate safari chrome brave arc bookmarks history">
+            <div class="settings-row-copy">
+              <div class="settings-row-title">Import from another browser</div>
+              <div class="settings-row-desc">Bring bookmarks and browsing history from Safari, Chrome, Brave, or Arc.</div>
+            </div>
+            <div class="settings-domain-bar" style="flex-wrap:wrap;gap:8px;align-items:center;">
+              <select class="settings-select" id="importBrowserSel" aria-label="Browser to import from"></select>
+              <label style="display:inline-flex;align-items:center;gap:5px;font-size:12px;">
+                <input type="checkbox" id="importBmChk" checked /> Bookmarks
+              </label>
+              <label style="display:inline-flex;align-items:center;gap:5px;font-size:12px;">
+                <input type="checkbox" id="importHistChk" checked /> History
+              </label>
+              <button type="button" class="dl-win-btn primary" id="importBrowserBtn">Import</button>
+            </div>
+            <div class="settings-row-desc" id="importBrowserNote" hidden></div>
+          </div>
+
           <div class="settings-row" data-search="data folder reveal finder storage">
             <div class="settings-row-copy">
               <div class="settings-row-title">Browser data folder</div>
@@ -448,6 +515,24 @@
             <button type="button" class="dl-win-btn danger" id="resetBrowserDataBtn">Reset browser data</button>
           </div>
         </div>
+      </section>
+
+      <!-- 7. ABOUT & UPDATES -->
+      <section class="settings-group" data-search="about navigator version software update check updates changelog app info engine">
+        <div class="settings-group-label">About</div>
+        <button type="button" class="settings-about-link-card" id="openAboutPageBtn">
+          <img src="assets/app-icon.png" alt="" class="settings-about-icon" width="38" height="38" aria-hidden="true" />
+          <div class="settings-about-copy">
+            <div class="settings-about-title-row">
+              <span class="settings-row-title">About Navigator</span>
+              <span class="settings-update-pill" id="settingsAboutUpdatePill">Check for updates</span>
+            </div>
+            <div class="settings-row-desc" id="settingsAboutDesc">Version 0.1.0 · App info &amp; software updates</div>
+          </div>
+          <svg class="settings-about-chevron" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polyline points="9 18 15 12 9 6"></polyline>
+          </svg>
+        </button>
       </section>
 
       <div class="dl-win-empty" id="settingsEmptyState" hidden>

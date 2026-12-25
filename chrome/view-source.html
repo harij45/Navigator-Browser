@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Page Source</title>
+  <link rel="stylesheet" href="styles/tokens.css" />
+  <link rel="stylesheet" href="styles/pages.css" />
+  <link rel="stylesheet" href="styles/overrides.css" />
+  <link rel="stylesheet" href="styles/light-theme.css" />
+  <script src="lib/theme.js"></script>
+  <style>
+    .vs-url {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11.5px;
+      color: var(--text-dim);
+      max-width: 52vw;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .vs-code-wrap {
+      padding: 12px 0 40px;
+      overflow: auto;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 12px;
+      line-height: 1.55;
+      color: var(--text-primary);
+    }
+    .vs-table {
+      width: 100%;
+      border-collapse: collapse;
+      table-layout: fixed;
+    }
+    .vs-table td {
+      vertical-align: top;
+      padding: 0 12px;
+    }
+    .vs-ln {
+      width: 54px;
+      text-align: right;
+      color: var(--text-dim);
+      user-select: none;
+      opacity: 0.65;
+      padding-right: 14px !important;
+      border-right: 1px solid var(--border-subtle);
+    }
+    .vs-line {
+      white-space: pre;
+      tab-size: 2;
+      padding-left: 14px !important;
+    }
+    .vs-wrap .vs-line {
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }
+    .vs-empty {
+      padding: 40px 24px;
+      text-align: center;
+      color: var(--text-dim);
+      font-size: 13px;
+    }
+  </style>
+</head>
+<body class="internal-page-body">
+  <div class="internal-page-shell">
+    <header class="internal-page-header">
+      <div class="internal-header-inner">
+        <div class="internal-title-group">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polyline points="16 18 22 12 16 6"></polyline>
+            <polyline points="8 6 2 12 8 18"></polyline>
+          </svg>
+          <h1 class="internal-page-title">Page Source</h1>
+          <span class="vs-url" id="vsUrl"></span>
+          <span class="settings-toast-pill" id="vsToast" hidden></span>
+        </div>
+
+        <div class="internal-header-tools">
+          <label class="dl-win-btn" style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;">
+            <input type="checkbox" id="vsWrapToggle" />
+            <span>Wrap lines</span>
+          </label>
+          <button type="button" class="dl-win-btn primary" id="vsCopyBtn">Copy source</button>
+        </div>
+      </div>
+    </header>
+
+    <main class="internal-page-scroll">
+      <div class="vs-code-wrap" id="vsCodeWrap">
+        <div class="vs-empty" id="vsEmpty">Loading page source…</div>
+        <table class="vs-table" id="vsTable" hidden>
+          <tbody id="vsBody"></tbody>
+        </table>
+      </div>
+    </main>
+  </div>
+  <script src="view-source.js"></script>
+</body>
+</html>

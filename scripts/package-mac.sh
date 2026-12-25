@@ -68,8 +68,8 @@ rm -rf "$APP_BUNDLE" "$DMG_PATH" "$ZIP_PATH" "$CHECKSUMS_PATH"
 mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources"
 
 # Executable & PkgInfo
-cp "$BIN_PATH" "$APP_BUNDLE/Contents/MacOS/navigator"
-chmod +x "$APP_BUNDLE/Contents/MacOS/navigator"
+cp "$BIN_PATH" "$APP_BUNDLE/Contents/MacOS/${PRODUCT_NAME}"
+chmod +x "$APP_BUNDLE/Contents/MacOS/${PRODUCT_NAME}"
 printf 'APPL????' > "$APP_BUNDLE/Contents/PkgInfo"
 
 # App Icon
@@ -86,9 +86,9 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<EOF
   <key>CFBundleDevelopmentRegion</key>
   <string>en</string>
   <key>CFBundleDisplayName</key>
-  <string>${PRODUCT_NAME}</string>
+  <string>Navigator Browser</string>
   <key>CFBundleExecutable</key>
-  <string>navigator</string>
+  <string>${PRODUCT_NAME}</string>
   <key>CFBundleIconFile</key>
   <string>icon.icns</string>
   <key>CFBundleIdentifier</key>
@@ -202,8 +202,21 @@ tell application "Finder"
     set icon size of viewOptions to 128
     set text size of viewOptions to 13
     set background picture of viewOptions to file ".background:background.tiff"
-    set position of item "${PRODUCT_NAME}.app" of container window to {180, 218}
-    set position of item "Applications" of container window to {480, 218}
+    set position of item "${PRODUCT_NAME}.app" of container window to {180, 215}
+    set position of item "Applications" of container window to {480, 215}
+    -- Park hidden dotfiles off-canvas so they never cover the title even if Show Hidden Files (Cmd+Shift+.) is on
+    try
+      set position of item ".background" of container window to {180, 900}
+    end try
+    try
+      set position of item ".fseventsd" of container window to {330, 900}
+    end try
+    try
+      set position of item ".VolumeIcon.icns" of container window to {480, 900}
+    end try
+    try
+      set position of item ".Trashes" of container window to {630, 900}
+    end try
     close
     open
     update without registering applications
@@ -216,6 +229,7 @@ APPLESCRIPT
 # Ensure volume icon and kHasCustomIcon flag are set after Finder finishes writing .DS_Store
 sleep 1
 cp -f "$ICON_ICNS" "$MOUNT_DIR/.VolumeIcon.icns"
+chflags hidden "$MOUNT_DIR/.background" "$MOUNT_DIR/.VolumeIcon.icns" 2>/dev/null || true
 xattr -wx com.apple.FinderInfo 0000000000000000040000000000000000000000000000000000000000000000 "$MOUNT_DIR"
 if command -v SetFile >/dev/null 2>&1; then
   SetFile -a C "$MOUNT_DIR" || true

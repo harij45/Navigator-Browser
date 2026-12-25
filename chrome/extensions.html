@@ -4,7 +4,11 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Extensions</title>
-  <link rel="stylesheet" href="style.css" />
+  <link rel="stylesheet" href="styles/tokens.css" />
+  <link rel="stylesheet" href="styles/pages.css" />
+  <link rel="stylesheet" href="styles/overrides.css" />
+  <link rel="stylesheet" href="styles/light-theme.css" />
+  <script src="lib/theme.js"></script>
 </head>
 <body class="internal-page-body">
   <div class="internal-page-shell">
@@ -42,10 +46,11 @@
             </div>
             <div class="ext-store-btns">
               <button type="button" class="dl-win-btn" id="extOpenChromeStoreBtn">Browse Chrome Web Store</button>
+              <button type="button" class="dl-win-btn" id="extOpenFirefoxStoreBtn">Browse Firefox Add-ons</button>
             </div>
           </div>
           <div class="ext-install-bar">
-            <input type="text" id="extStoreUrlInput" class="settings-text-input settings-domain-input" placeholder="Paste Chrome Web Store URL, Extension ID, or .crx / .zip link" spellcheck="false" autocomplete="off" aria-label="Extension store URL or ID" />
+            <input type="text" id="extStoreUrlInput" class="settings-text-input settings-domain-input" placeholder="Paste Chrome Web Store or Firefox Add-ons URL, Extension ID, or .crx / .xpi / .zip link" spellcheck="false" autocomplete="off" aria-label="Extension store URL or ID" />
             <button type="button" class="dl-win-btn" id="extInstallUrlBtn">Install</button>
           </div>
         </section>
@@ -59,7 +64,7 @@
 
         <div class="dl-win-empty" id="extEmptyState" hidden>
           <div class="dl-win-empty-title" id="extEmptyTitle">No extensions installed yet</div>
-          <div class="dl-win-empty-sub" id="extEmptySub">Browse the Chrome Web Store, paste a store URL above, or load a local .crx, .zip, or unpacked folder.</div>
+          <div class="dl-win-empty-sub" id="extEmptySub">Browse the Chrome Web Store or Firefox Add-ons, paste a store URL above, or load a local .crx, .xpi, .zip, or unpacked folder.</div>
         </div>
       </div>
     </main>

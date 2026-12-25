@@ -65,7 +65,7 @@
       folderLabelEl.title = snap.downloadDir;
     }
     if (clearBtn) {
-      clearBtn.disabled = !allItems.some(i => i.state !== 'downloading');
+      clearBtn.disabled = !allItems.some(i => i.state !== 'downloading' && i.state !== 'paused');
     }
 
     const existingCards = new Map();
@@ -113,6 +113,12 @@
           const etaStr = formatEta(item.etaSeconds);
           subText = [sizeStr, speedStr, etaStr, item.host].filter(Boolean).join(' · ');
         }
+      } else if (item.state === 'paused') {
+        const downloadedNum = Number(item.downloadedBytes || 0);
+        const sizeStr = hasTotal
+          ? `${formatBytes(downloadedNum)} / ${formatBytes(item.totalBytes)} (${Math.round(pct)}%)`
+          : formatBytes(downloadedNum);
+        subText = ['Paused', sizeStr, item.host].filter(Boolean).join(' · ');
       } else if (item.state === 'completed') {
         const sizeStr = formatBytes(item.totalBytes || item.downloadedBytes);
         subText = [sizeStr, item.host, formatWhen(item.finishedAt || item.startedAt)].filter(Boolean).join(' · ');
@@ -163,18 +169,20 @@
           badge.className = `dl-win-state-badge state-${item.state}`;
           badge.textContent = item.state === 'downloading'
             ? 'Downloading'
-            : item.state === 'canceled'
-              ? 'Canceled'
-              : 'Failed';
+            : item.state === 'paused'
+              ? 'Paused'
+              : item.state === 'canceled'
+                ? 'Canceled'
+                : 'Failed';
           head.appendChild(badge);
         }
         main.appendChild(head);
 
-        if (item.state === 'downloading') {
+        if (item.state === 'downloading' || item.state === 'paused') {
           const track = document.createElement('div');
           track.className = 'dl-progress-track';
           const fill = document.createElement('div');
-          const indeterminate = !hasTotal;
+          const indeterminate = item.state === 'downloading' && !hasTotal;
           fill.className = `dl-progress-fill${indeterminate ? ' is-indeterminate' : ''}`;
           if (!indeterminate) fill.style.width = `${pct.toFixed(1)}%`;
           track.appendChild(fill);
@@ -190,6 +198,30 @@
         actions.className = 'dl-win-card-actions';
 
         if (item.state === 'downloading') {
+          const pauseBtn = document.createElement('button');
+          pauseBtn.type = 'button';
+          pauseBtn.className = 'dl-win-btn';
+          pauseBtn.textContent = 'Pause';
+          pauseBtn.dataset.dlAction = 'pause';
+          pauseBtn.dataset.dlId = item.id;
+          actions.appendChild(pauseBtn);
+
+          const cancelBtn = document.createElement('button');
+          cancelBtn.type = 'button';
+          cancelBtn.className = 'dl-win-btn danger';
+          cancelBtn.textContent = 'Cancel';
+          cancelBtn.dataset.dlAction = 'cancel';
+          cancelBtn.dataset.dlId = item.id;
+          actions.appendChild(cancelBtn);
+        } else if (item.state === 'paused') {
+          const resumeBtn = document.createElement('button');
+          resumeBtn.type = 'button';
+          resumeBtn.className = 'dl-win-btn primary';
+          resumeBtn.textContent = 'Resume';
+          resumeBtn.dataset.dlAction = 'resume';
+          resumeBtn.dataset.dlId = item.id;
+          actions.appendChild(resumeBtn);
+
           const cancelBtn = document.createElement('button');
           cancelBtn.type = 'button';
           cancelBtn.className = 'dl-win-btn danger';
@@ -277,7 +309,11 @@
     const action = btn.dataset.dlAction;
     const id = btn.dataset.dlId;
     if (!id) return;
-    if (action === 'cancel') {
+    if (action === 'pause') {
+      void invoke('chrome_pause_download', { id }).catch(() => {});
+    } else if (action === 'resume') {
+      void invoke('chrome_resume_download', { id }).catch(() => {});
+    } else if (action === 'cancel') {
       void invoke('chrome_cancel_download', { id }).catch(() => {});
     } else if (action === 'open') {
       void invoke('chrome_open_downloaded_file', { id }).catch(() => {});

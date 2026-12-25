@@ -4,7 +4,11 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Navigator</title>
-  <link rel="stylesheet" href="style.css" />
+  <link rel="stylesheet" href="styles/tokens.css" />
+  <link rel="stylesheet" href="styles/chrome-bar.css" />
+  <link rel="stylesheet" href="styles/overrides.css" />
+  <link rel="stylesheet" href="styles/light-theme.css" />
+  <script src="lib/theme.js"></script>
 </head>
 <body class="bar-body">
   <header class="browser-bar" id="browserBar" data-tauri-drag-region="deep">
@@ -109,7 +113,7 @@
       </div>
 
       <div class="action-controls" id="actionControls">
-        <button type="button" class="icon-btn ghost-btn new-tab-btn" id="newTabBtn" title="New Tab (⌘T)" aria-label="New Tab">
+        <button type="button" class="icon-btn ghost-btn new-tab-btn" id="newTabBtn" title="New Tab (⌘T) — Right-click for recently closed tabs" aria-label="New Tab">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" aria-hidden="true">
             <line x1="12" y1="4.5" x2="12" y2="19.5"></line>
             <line x1="4.5" y1="12" x2="19.5" y2="12"></line>
@@ -138,12 +142,13 @@
           <span>Private</span>
         </div>
 
-        <button type="button" class="icon-btn ghost-btn" id="menuBtn" title="Menu" aria-label="Menu" aria-haspopup="menu" aria-expanded="false">
+        <button type="button" class="icon-btn ghost-btn bar-menu-btn" id="menuBtn" title="Menu" aria-label="Menu" aria-haspopup="menu" aria-expanded="false">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
             <circle cx="12" cy="5.5" r="1.65"></circle>
             <circle cx="12" cy="12" r="1.65"></circle>
             <circle cx="12" cy="18.5" r="1.65"></circle>
           </svg>
+          <span class="bar-menu-update-dot" id="menuUpdateDot" hidden aria-hidden="true"></span>
         </button>
       </div>
     </div>

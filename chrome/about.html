@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>About Navigator</title>
+  <link rel="stylesheet" href="styles/tokens.css" />
+  <link rel="stylesheet" href="styles/popovers.css" />
+  <link rel="stylesheet" href="styles/pages.css" />
+  <link rel="stylesheet" href="styles/overrides.css" />
+  <link rel="stylesheet" href="styles/light-theme.css" />
+  <script src="lib/theme.js"></script>
+</head>
+<body class="internal-page-body">
+  <div class="internal-page-shell">
+    <header class="internal-page-header">
+      <div class="internal-header-inner">
+        <div class="internal-title-group">
+          <button type="button" class="dl-win-btn" id="aboutBackToSettingsBtn" title="Back to Settings" aria-label="Back to Settings">
+            ← Settings
+          </button>
+          <h1 class="internal-page-title">About Navigator</h1>
+          <span class="settings-toast-pill" id="aboutToast" hidden></span>
+        </div>
+      </div>
+    </header>
+
+    <main class="internal-page-scroll">
+      <div class="internal-page-content settings-content about-content">
+        <!-- HERO CARD -->
+        <section class="about-hero-card">
+          <img src="assets/app-icon.png" alt="Navigator" class="about-hero-icon" width="64" height="64" />
+          <div class="about-hero-copy">
+            <div class="about-hero-title-row">
+              <h2 class="about-hero-name">Navigator</h2>
+              <span class="about-version-pill" id="aboutVersionBadge">Version 0.1.0</span>
+            </div>
+            <p class="about-hero-tagline">Fast, lightweight native macOS desktop browser powered by Rust, Tauri, and WebKit.</p>
+          </div>
+        </section>
+
+        <!-- SOFTWARE UPDATE -->
+        <section class="settings-group">
+          <div class="settings-group-label">Software Update</div>
+          <div class="settings-card">
+            <div class="settings-row settings-row-block">
+              <div class="about-update-head">
+                <div class="about-update-copy">
+                  <div class="about-update-title-row">
+                    <span class="about-update-dot" id="aboutUpdateDot" aria-hidden="true"></span>
+                    <span class="settings-row-title" id="aboutUpdateTitle">Check for updates</span>
+                  </div>
+                  <div class="settings-row-desc" id="aboutUpdateDesc">Keep Navigator up to date with the latest features and fixes.</div>
+                </div>
+                <div class="settings-row-actions">
+                  <button type="button" class="dl-win-btn primary" id="aboutInstallBtn" hidden>Download &amp; Install</button>
+                  <button type="button" class="dl-win-btn primary" id="aboutCheckBtn">Check for Updates</button>
+                </div>
+              </div>
+
+              <div class="about-progress-wrap" id="aboutProgressWrap" hidden>
+                <div class="about-progress-track">
+                  <div class="about-progress-fill" id="aboutProgressFill"></div>
+                </div>
+                <div class="about-progress-meta" id="aboutProgressMeta">Downloading…</div>
+              </div>
+
+              <div class="about-release-notes" id="aboutReleaseNotes" hidden>
+                <div class="about-release-notes-label">What's new</div>
+                <pre class="about-release-notes-body" id="aboutReleaseNotesBody"></pre>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- APP & SYSTEM INFO -->
+        <section class="settings-group">
+          <div class="settings-group-label">Application Info</div>
+          <div class="settings-card">
+            <div class="settings-row">
+              <div class="settings-row-copy">
+                <div class="settings-row-title">Version</div>
+              </div>
+              <div class="about-info-val" id="aboutInfoVersion">0.1.0</div>
+            </div>
+
+            <div class="settings-row">
+              <div class="settings-row-copy">
+                <div class="settings-row-title">Architecture</div>
+              </div>
+              <div class="about-info-val" id="aboutInfoArch">—</div>
+            </div>
+
+            <div class="settings-row">
+              <div class="settings-row-copy">
+                <div class="settings-row-title">Operating System</div>
+              </div>
+              <div class="about-info-val" id="aboutInfoOs">—</div>
+            </div>
+
+            <div class="settings-row">
+              <div class="settings-row-copy">
+                <div class="settings-row-title">Browser Engine</div>
+              </div>
+              <div class="about-info-val" id="aboutInfoEngine">WebKit</div>
+            </div>
+
+            <div class="settings-row">
+              <div class="settings-row-copy">
+                <div class="settings-row-title">Build Type</div>
+              </div>
+              <div class="about-info-val" id="aboutInfoBundle">—</div>
+            </div>
+
+            <div class="settings-row">
+              <div class="settings-row-copy">
+                <div class="settings-row-title">Data Folder</div>
+                <div class="settings-row-desc settings-path-desc" id="aboutInfoDataDir">—</div>
+              </div>
+              <button type="button" class="dl-win-btn" id="aboutRevealDataBtn">Reveal in Finder</button>
+            </div>
+
+            <div class="settings-row">
+              <div class="settings-row-copy">
+                <div class="settings-row-title">Copyright</div>
+              </div>
+              <div class="about-info-val">Copyright © 2026 Navigator</div>
+            </div>
+          </div>
+        </section>
+      </div>
+    </main>
+  </div>
+  <script src="about.js"></script>
+</body>
+</html>

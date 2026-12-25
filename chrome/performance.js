@@ -272,7 +272,12 @@
       track.setAttribute('cy', '80');
       track.setAttribute('r', '58');
       track.setAttribute('fill', 'none');
-      track.setAttribute('stroke', 'rgba(255,255,255,0.06)');
+      track.setAttribute(
+        'stroke',
+        document.documentElement.dataset.theme === 'light'
+          ? 'rgba(210,134,128,0.18)'
+          : 'rgba(255,255,255,0.06)'
+      );
       track.setAttribute('stroke-width', '18');
       donutSvg.appendChild(track);
 

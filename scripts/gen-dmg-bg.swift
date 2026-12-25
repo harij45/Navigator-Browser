@@ -102,14 +102,14 @@ func render(scale: CGFloat, to path: String) {
     )
     // Gentle cool studio halo behind left icon
     drawGlow(
-        center: CGPoint(x: 180, y: 218),
+        center: CGPoint(x: 180, y: 215),
         radius: 150,
         inner: color(140, 162, 224, 0.14),
         outer: color(140, 162, 224, 0.0)
     )
     // Gentle cool blue halo behind Applications folder
     drawGlow(
-        center: CGPoint(x: 480, y: 218),
+        center: CGPoint(x: 480, y: 215),
         radius: 150,
         inner: color(76, 158, 255, 0.12),
         outer: color(76, 158, 255, 0.0)
@@ -129,7 +129,7 @@ func render(scale: CGFloat, to path: String) {
     }
 
     // 4. Sleek center drag-to-install arrow pill (centered between x=180 and x=480)
-    let arrowY: CGFloat = 214
+    let arrowY: CGFloat = 215
     let arrowStartX: CGFloat = 306
     let arrowEndX: CGFloat = 354
 

@@ -18,6 +18,10 @@
   const passwordsSection = document.getElementById('passwordsSection');
   const siteCredsList = document.getElementById('siteCredsList');
   const forgetSiteBtn = document.getElementById('forgetSiteBtn');
+  const shieldSection = document.getElementById('shieldSection');
+  const shieldStatusText = document.getElementById('shieldStatusText');
+  const shieldToggleBtn = document.getElementById('shieldToggleBtn');
+  const managePasswordsBtn = document.getElementById('managePasswordsBtn');
 
   const LOCK_SVG =
     '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"></rect><path d="M7 11V7a5 5 0 0 1 10 0v4"></path></svg>';
@@ -121,6 +125,7 @@
         siteStatusIcon.innerHTML = LOCK_SVG;
       }
       if (certSection) certSection.hidden = true;
+      if (shieldSection) shieldSection.hidden = true;
       if (permsSection) permsSection.hidden = true;
       if (passwordsSection) passwordsSection.hidden = true;
       if (forgetSiteBtn) forgetSiteBtn.disabled = true;
@@ -129,7 +134,24 @@
 
     document.body.dataset.private = info.isPrivate ? 'true' : 'false';
     if (certSection) certSection.hidden = false;
+    if (shieldSection) shieldSection.hidden = false;
     if (permsSection) permsSection.hidden = false;
+    if (shieldStatusText && shieldToggleBtn) {
+      const globalOn = Boolean(info.contentBlockerEnabled);
+      const sitePaused = Boolean(info.contentBlockerPaused);
+      if (!globalOn) {
+        shieldStatusText.textContent = 'Turned off in Settings';
+        shieldToggleBtn.hidden = true;
+      } else if (sitePaused) {
+        shieldStatusText.textContent = 'Paused for this site';
+        shieldToggleBtn.hidden = false;
+        shieldToggleBtn.textContent = 'Resume blocking';
+      } else {
+        shieldStatusText.textContent = 'Blocking ads & trackers';
+        shieldToggleBtn.hidden = false;
+        shieldToggleBtn.textContent = 'Pause on this site';
+      }
+    }
     if (forgetSiteBtn) forgetSiteBtn.disabled = false;
 
     const isSecure = Boolean(info.isSecure);
@@ -177,6 +199,21 @@
       .then(renderSiteInfo)
       .catch(err => console.error(err));
   }
+
+  shieldToggleBtn?.addEventListener('click', () => {
+    const host = currentInfo?.host;
+    if (!host) return;
+    shieldToggleBtn.disabled = true;
+    void invoke('chrome_toggle_site_content_blocker', { host })
+      .then(() => refreshSiteInfo())
+      .catch(err => console.error(err))
+      .finally(() => { shieldToggleBtn.disabled = false; });
+  });
+
+  managePasswordsBtn?.addEventListener('click', () => {
+    void invoke('chrome_hide_site_info_popover').catch(() => {});
+    void invoke('chrome_open_internal_page', { page: 'passwords' }).catch(err => console.error(err));
+  });
 
   viewCertBtn?.addEventListener('click', () => {
     void invoke('chrome_hide_site_info_popover').catch(() => {});

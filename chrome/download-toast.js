@@ -30,7 +30,7 @@
 
   function pickToastItems(items) {
     if (!Array.isArray(items) || !items.length) return [];
-    const active = items.filter(i => i.state === 'downloading');
+    const active = items.filter(i => i.state === 'downloading' || i.state === 'paused');
     if (active.length > 1) return active.slice(0, 2);
     if (active.length === 1) return [active[0]];
     return [items[0]];
@@ -71,6 +71,11 @@
           const etaStr = formatEta(item.etaSeconds);
           metaText = [sizeStr, speedStr, etaStr].filter(Boolean).join(' · ');
         }
+      } else if (item.state === 'paused') {
+        const sizeStr = hasTotal
+          ? `${formatBytes(Number(item.downloadedBytes || 0))} / ${formatBytes(item.totalBytes)}`
+          : formatBytes(Number(item.downloadedBytes || 0));
+        metaText = `Paused · ${sizeStr}`;
       } else if (item.state === 'completed') {
         const sizeStr = formatBytes(item.totalBytes || item.downloadedBytes);
         metaText = `Completed · ${sizeStr}`;
@@ -152,6 +157,30 @@
         const actions = document.createElement('div');
         actions.className = 'dl-toast-actions';
         if (item.state === 'downloading') {
+          const pauseBtn = document.createElement('button');
+          pauseBtn.type = 'button';
+          pauseBtn.className = 'dl-mini-btn';
+          pauseBtn.textContent = 'Pause';
+          pauseBtn.dataset.dlAction = 'pause';
+          pauseBtn.dataset.dlId = item.id;
+          actions.appendChild(pauseBtn);
+
+          const cancelBtn = document.createElement('button');
+          cancelBtn.type = 'button';
+          cancelBtn.className = 'dl-mini-btn danger';
+          cancelBtn.textContent = 'Cancel';
+          cancelBtn.dataset.dlAction = 'cancel';
+          cancelBtn.dataset.dlId = item.id;
+          actions.appendChild(cancelBtn);
+        } else if (item.state === 'paused') {
+          const resumeBtn = document.createElement('button');
+          resumeBtn.type = 'button';
+          resumeBtn.className = 'dl-mini-btn';
+          resumeBtn.textContent = 'Resume';
+          resumeBtn.dataset.dlAction = 'resume';
+          resumeBtn.dataset.dlId = item.id;
+          actions.appendChild(resumeBtn);
+
           const cancelBtn = document.createElement('button');
           cancelBtn.type = 'button';
           cancelBtn.className = 'dl-mini-btn danger';
@@ -222,7 +251,11 @@
     const action = actBtn.dataset.dlAction;
     const id = actBtn.dataset.dlId;
     if (!id) return;
-    if (action === 'cancel') {
+    if (action === 'pause') {
+      void invoke('chrome_pause_download', { id }).catch(() => {});
+    } else if (action === 'resume') {
+      void invoke('chrome_resume_download', { id }).catch(() => {});
+    } else if (action === 'cancel') {
       void invoke('chrome_cancel_download', { id }).catch(() => {});
     } else if (action === 'open') {
       void invoke('chrome_open_downloaded_file', { id }).catch(() => {});

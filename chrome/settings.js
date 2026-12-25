@@ -39,6 +39,7 @@
   const installWebExtUrlBtn = document.getElementById('installWebExtUrlBtn');
   const openExtensionsPageBtn = document.getElementById('openExtensionsPageBtn');
   const openChromeStoreBtn = document.getElementById('openChromeStoreBtn');
+  const openFirefoxStoreBtn = document.getElementById('openFirefoxStoreBtn');
   const webExtensionsListEl = document.getElementById('webExtensionsList');
 
   const clearSiteBtn = document.getElementById('clearSiteBtn');
@@ -52,6 +53,14 @@
   const revealDataDirBtn = document.getElementById('revealDataDirBtn');
   const resetSettingsBtn = document.getElementById('resetSettingsBtn');
   const resetBrowserDataBtn = document.getElementById('resetBrowserDataBtn');
+  const openPasswordsPageBtn = document.getElementById('openPasswordsPageBtn');
+  const cbAllowWrap = document.getElementById('contentBlockerAllowlistWrap');
+  const cbAllowList = document.getElementById('contentBlockerAllowlist');
+  const importBrowserSel = document.getElementById('importBrowserSel');
+  const importBmChk = document.getElementById('importBmChk');
+  const importHistChk = document.getElementById('importHistChk');
+  const importBrowserBtn = document.getElementById('importBrowserBtn');
+  const importBrowserNote = document.getElementById('importBrowserNote');
 
   let currentSettings = null;
   let toastTimer = null;
@@ -124,6 +133,30 @@
         btn.setAttribute('aria-checked', String(btn.dataset.val === val));
       });
     });
+
+    if (cbAllowWrap && cbAllowList) {
+      const allow = Array.isArray(s.contentBlockerAllowlist) ? s.contentBlockerAllowlist : [];
+      cbAllowList.replaceChildren();
+      cbAllowWrap.hidden = allow.length === 0;
+      for (const host of allow) {
+        const row = document.createElement('div');
+        row.className = 'settings-session-row';
+        const span = document.createElement('span');
+        span.className = 'settings-session-domain';
+        span.textContent = host;
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'dl-win-btn';
+        btn.textContent = 'Resume blocking';
+        btn.addEventListener('click', () => {
+          void invoke('chrome_toggle_site_content_blocker', { host })
+            .then(() => showToast(`Blocking resumed on ${host}`))
+            .catch(err => showToast(String(err), true));
+        });
+        row.append(span, btn);
+        cbAllowList.appendChild(row);
+      }
+    }
   }
 
   function renderWebExtensions(extensions, runtime, masterEnabled) {
@@ -167,7 +200,7 @@
       const empty = document.createElement('div');
       empty.className = 'settings-session-empty';
       empty.textContent = supported
-        ? 'No extensions installed yet. Browse the Chrome Web Store for 1-click install, paste a store URL/ID above, or load a .crx, .zip, or folder.'
+        ? 'No extensions installed yet. Browse the Chrome Web Store or Firefox Add-ons for 1-click install, paste a store URL/ID above, or load a .crx, .xpi, .zip, or folder.'
         : 'WKWebExtension requires macOS 15.4 or newer.';
       webExtensionsListEl.appendChild(empty);
       return;
@@ -196,6 +229,11 @@
         const srcPill = document.createElement('span');
         srcPill.className = 'settings-cat-pill cat-privacy';
         srcPill.textContent = 'Chrome';
+        titleLine.appendChild(srcPill);
+      } else if (ext.storeSource === 'firefox') {
+        const srcPill = document.createElement('span');
+        srcPill.className = 'settings-cat-pill cat-annoyances';
+        srcPill.textContent = 'Firefox';
         titleLine.appendChild(srcPill);
       }
 
@@ -630,7 +668,7 @@
   installWebExtUrlBtn?.addEventListener('click', () => {
     const rawUrl = String(webExtStoreUrlInput?.value || '').trim();
     if (!rawUrl) {
-      showToast('Paste a Chrome Web Store URL or extension ID', true);
+      showToast('Paste a Chrome Web Store or Firefox Add-ons URL, or extension ID', true);
       webExtStoreUrlInput?.focus();
       return;
     }
@@ -667,6 +705,13 @@
   openChromeStoreBtn?.addEventListener('click', () => {
     void invoke('chrome_open_url', {
       url: 'https://chromewebstore.google.com/',
+      newTab: true,
+    }).catch(err => showToast(String(err), true));
+  });
+
+  openFirefoxStoreBtn?.addEventListener('click', () => {
+    void invoke('chrome_open_url', {
+      url: 'https://addons.mozilla.org/firefox/extensions/',
       newTab: true,
     }).catch(err => showToast(String(err), true));
   });
@@ -851,10 +896,131 @@
     searchInput?.focus();
     searchInput?.select();
   });
+  openPasswordsPageBtn?.addEventListener('click', () => {
+    void invoke('chrome_open_internal_page', { page: 'passwords' }).catch(err =>
+      showToast(String(err), true)
+    );
+  });
+
+  const openAboutPageBtn = document.getElementById('openAboutPageBtn');
+  const settingsAboutUpdatePill = document.getElementById('settingsAboutUpdatePill');
+  const settingsAboutDesc = document.getElementById('settingsAboutDesc');
+
+  function renderAboutCardUpdater(snap) {
+    if (!snap) return;
+    const ver = snap.currentVersion || '0.1.0';
+    const hasUpdate = snap.status === 'available';
+    if (openAboutPageBtn) {
+      openAboutPageBtn.classList.toggle('has-update', hasUpdate);
+    }
+    if (settingsAboutDesc) {
+      settingsAboutDesc.textContent = hasUpdate && snap.latestVersion
+        ? `Version ${ver} · Update v${snap.latestVersion} is ready to install`
+        : `Version ${ver} · App info & software updates`;
+    }
+    if (settingsAboutUpdatePill) {
+      settingsAboutUpdatePill.classList.toggle('is-update', hasUpdate);
+      if (hasUpdate) {
+        settingsAboutUpdatePill.textContent = snap.latestVersion
+          ? `Update v${snap.latestVersion}`
+          : 'Update available';
+      } else if (snap.status === 'up_to_date') {
+        settingsAboutUpdatePill.textContent = 'Up to date';
+      } else if (snap.status === 'checking') {
+        settingsAboutUpdatePill.textContent = 'Checking…';
+      } else if (snap.status === 'downloading') {
+        settingsAboutUpdatePill.textContent = 'Downloading…';
+      } else {
+        settingsAboutUpdatePill.textContent = 'Check for updates';
+      }
+    }
+  }
+
+  openAboutPageBtn?.addEventListener('click', () => {
+    void invoke('chrome_open_internal_page', { page: 'about' }).catch(err =>
+      showToast(String(err), true)
+    );
+  });
+  void listen('updater-state-changed', event => renderAboutCardUpdater(event.payload));
+  void invoke('chrome_get_updater_state').then(renderAboutCardUpdater).catch(() => {});
+
+  let detectedBrowsers = [];
+  function updateImportBrowserNote() {
+    if (!importBrowserNote || !importBrowserSel) return;
+    const picked = detectedBrowsers.find(b => b.id === importBrowserSel.value);
+    if (picked && picked.note) {
+      importBrowserNote.textContent = picked.note;
+      importBrowserNote.hidden = false;
+    } else {
+      importBrowserNote.hidden = true;
+    }
+  }
+  function loadImportableBrowsers() {
+    if (!importBrowserSel || !importBrowserBtn) return;
+    void invoke('chrome_detect_importable_browsers')
+      .then(list => {
+        detectedBrowsers = Array.isArray(list) ? list : [];
+        importBrowserSel.replaceChildren();
+        if (!detectedBrowsers.length) {
+          const opt = document.createElement('option');
+          opt.value = '';
+          opt.textContent = 'No supported browsers found';
+          importBrowserSel.appendChild(opt);
+          importBrowserBtn.disabled = true;
+          return;
+        }
+        importBrowserBtn.disabled = false;
+        for (const b of detectedBrowsers) {
+          const opt = document.createElement('option');
+          opt.value = b.id;
+          opt.textContent = b.needsPermission ? `${b.name} (Permission needed)` : b.name;
+          importBrowserSel.appendChild(opt);
+        }
+        updateImportBrowserNote();
+      })
+      .catch(() => {});
+  }
+  importBrowserSel?.addEventListener('change', updateImportBrowserNote);
+  importBrowserBtn?.addEventListener('click', () => {
+    const browserId = importBrowserSel?.value;
+    if (!browserId) return;
+    const doBm = Boolean(importBmChk?.checked);
+    const doHist = Boolean(importHistChk?.checked);
+    if (!doBm && !doHist) {
+      showToast('Select Bookmarks or History to import', true);
+      return;
+    }
+    importBrowserBtn.disabled = true;
+    importBrowserBtn.textContent = 'Importing…';
+    void invoke('chrome_import_browser_data', {
+      browserId,
+      importBookmarks: doBm,
+      importHistory: doHist,
+    })
+      .then(rep => {
+        const msg = `Imported ${rep.bookmarksImported} bookmarks & ${rep.historyImported} history items from ${rep.browserName}`;
+        if (rep.warning) {
+          if (importBrowserNote) {
+            importBrowserNote.textContent = rep.warning;
+            importBrowserNote.hidden = false;
+          }
+          showToast(msg, false);
+        } else {
+          showToast(msg);
+        }
+      })
+      .catch(err => showToast(String(err), true))
+      .finally(() => {
+        importBrowserBtn.disabled = false;
+        importBrowserBtn.textContent = 'Import';
+      });
+  });
+
   void invoke('chrome_get_settings').then(renderSettingsPayload).catch(() => {});
   void loadExtensionsStatus();
   void loadSiteDataDomains();
   void loadDefaultBrowserStatus();
   void loadSavedPermissions();
   void loadHomeBackground();
+  void loadImportableBrowsers();
 })();

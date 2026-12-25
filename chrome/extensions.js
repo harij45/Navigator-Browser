@@ -10,6 +10,7 @@
   const storeUrlInput = document.getElementById('extStoreUrlInput');
   const installUrlBtn = document.getElementById('extInstallUrlBtn');
   const openChromeStoreBtn = document.getElementById('extOpenChromeStoreBtn');
+  const openFirefoxStoreBtn = document.getElementById('extOpenFirefoxStoreBtn');
   const listHeader = document.getElementById('extListHeader');
   const listCountEl = document.getElementById('extListCount');
   const cardsGrid = document.getElementById('extCardsGrid');
@@ -111,7 +112,7 @@
       } else {
         emptyTitle.textContent = 'No extensions installed yet';
         emptySub.textContent =
-          'Browse the Chrome Web Store, paste a store URL above, or load a local .crx, .zip, or unpacked folder.';
+          'Browse the Chrome Web Store or Firefox Add-ons, paste a store URL above, or load a local .crx, .xpi, .zip, or unpacked folder.';
       }
       return;
     }
@@ -172,6 +173,11 @@
         const srcPill = document.createElement('span');
         srcPill.className = 'settings-cat-pill cat-privacy';
         srcPill.textContent = 'Chrome';
+        badges.appendChild(srcPill);
+      } else if (ext.storeSource === 'firefox') {
+        const srcPill = document.createElement('span');
+        srcPill.className = 'settings-cat-pill cat-annoyances';
+        srcPill.textContent = 'Firefox';
         badges.appendChild(srcPill);
       }
 
@@ -502,7 +508,7 @@
   installUrlBtn?.addEventListener('click', () => {
     const rawUrl = String(storeUrlInput?.value || '').trim();
     if (!rawUrl) {
-      showToast('Paste a Chrome Web Store URL or extension ID', true);
+      showToast('Paste a Chrome Web Store or Firefox Add-ons URL, or extension ID', true);
       storeUrlInput?.focus();
       return;
     }
@@ -533,6 +539,13 @@
   openChromeStoreBtn?.addEventListener('click', () => {
     void invoke('chrome_open_url', {
       url: 'https://chromewebstore.google.com/',
+      newTab: true,
+    }).catch(err => showToast(String(err), true));
+  });
+
+  openFirefoxStoreBtn?.addEventListener('click', () => {
+    void invoke('chrome_open_url', {
+      url: 'https://addons.mozilla.org/firefox/extensions/',
       newTab: true,
     }).catch(err => showToast(String(err), true));
   });

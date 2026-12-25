@@ -4,33 +4,37 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Menu</title>
-  <link rel="stylesheet" href="style.css" />
+  <link rel="stylesheet" href="styles/tokens.css" />
+  <link rel="stylesheet" href="styles/popovers.css" />
+  <link rel="stylesheet" href="styles/pages.css" />
+  <link rel="stylesheet" href="styles/overrides.css" />
+  <link rel="stylesheet" href="styles/light-theme.css" />
+  <script src="lib/theme.js"></script>
 </head>
 <body class="menu-popover-body">
   <div class="menu-popover-shell" id="menuPopoverShell" role="menu" aria-label="Browser menu">
-    <button type="button" class="menu-item" data-action="new-tab" role="menuitem">
-      <span class="menu-item-icon" aria-hidden="true">
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
-      </span>
-      <span class="menu-item-label">New Tab</span>
-      <kbd class="menu-item-kbd">⌘T</kbd>
-    </button>
+    <div class="menu-quick-row">
+      <button type="button" class="menu-item menu-quick-btn" data-action="new-tab" role="menuitem" title="New Tab (⌘T)">
+        <span class="menu-item-icon" aria-hidden="true">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
+        </span>
+        <span class="menu-item-label">Tab</span>
+      </button>
 
-    <button type="button" class="menu-item" data-action="new-window" role="menuitem">
-      <span class="menu-item-icon" aria-hidden="true">
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2.5"></rect><line x1="3" y1="9" x2="21" y2="9"></line></svg>
-      </span>
-      <span class="menu-item-label">New Window</span>
-      <kbd class="menu-item-kbd">⌘N</kbd>
-    </button>
+      <button type="button" class="menu-item menu-quick-btn" data-action="new-window" role="menuitem" title="New Window (⌘N)">
+        <span class="menu-item-icon" aria-hidden="true">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2.5"></rect><line x1="3" y1="9" x2="21" y2="9"></line></svg>
+        </span>
+        <span class="menu-item-label">Window</span>
+      </button>
 
-    <button type="button" class="menu-item" data-action="new-private-window" role="menuitem">
-      <span class="menu-item-icon" aria-hidden="true">
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12h20"></path><path d="M5 12l2-7h10l2 7"></path><circle cx="8" cy="16.5" r="2.5"></circle><circle cx="16" cy="16.5" r="2.5"></circle><path d="M10.5 16.5h3"></path></svg>
-      </span>
-      <span class="menu-item-label">New Private Window</span>
-      <kbd class="menu-item-kbd">⇧⌘N</kbd>
-    </button>
+      <button type="button" class="menu-item menu-quick-btn" data-action="new-private-window" role="menuitem" title="New Private Window (⇧⌘N)">
+        <span class="menu-item-icon" aria-hidden="true">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12h20"></path><path d="M5 12l2-7h10l2 7"></path><circle cx="8" cy="16.5" r="2.5"></circle><circle cx="16" cy="16.5" r="2.5"></circle><path d="M10.5 16.5h3"></path></svg>
+        </span>
+        <span class="menu-item-label">Private</span>
+      </button>
+    </div>
 
     <button type="button" class="menu-item" id="menuReopenTab" data-action="reopen-tab" role="menuitem">
       <span class="menu-item-icon" aria-hidden="true">
@@ -64,6 +68,13 @@
       </span>
       <span class="menu-item-label">Bookmarks</span>
       <kbd class="menu-item-kbd">⌥⌘B</kbd>
+    </button>
+
+    <button type="button" class="menu-item" data-action="passwords" role="menuitem">
+      <span class="menu-item-icon" aria-hidden="true">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"></rect><path d="M7 11V7a5 5 0 0 1 10 0v4"></path></svg>
+      </span>
+      <span class="menu-item-label">Passwords</span>
     </button>
 
     <button type="button" class="menu-item" id="menuToggleBookmarksBar" data-action="toggle-bookmarks-bar" role="menuitem">
@@ -100,13 +111,28 @@
 
     <div class="menu-divider" role="separator"></div>
 
-    <button type="button" class="menu-item" id="menuFind" data-action="find" role="menuitem">
-      <span class="menu-item-icon" aria-hidden="true">
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7.5"></circle><line x1="20" y1="20" x2="16.4" y2="16.4"></line></svg>
-      </span>
-      <span class="menu-item-label">Find in Page…</span>
-      <kbd class="menu-item-kbd">⌘F</kbd>
-    </button>
+    <div class="menu-quick-row">
+      <button type="button" class="menu-item menu-quick-btn" id="menuFind" data-action="find" role="menuitem" title="Find in Page (⌘F)">
+        <span class="menu-item-icon" aria-hidden="true">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7.5"></circle><line x1="20" y1="20" x2="16.4" y2="16.4"></line></svg>
+        </span>
+        <span class="menu-item-label">Find</span>
+      </button>
+
+      <button type="button" class="menu-item menu-quick-btn" id="menuSavePage" data-action="save-page" role="menuitem" title="Save Page As… (⌘S)">
+        <span class="menu-item-icon" aria-hidden="true">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"></path><polyline points="17 21 17 13 7 13 7 21"></polyline><polyline points="7 3 7 8 15 8"></polyline></svg>
+        </span>
+        <span class="menu-item-label">Save</span>
+      </button>
+
+      <button type="button" class="menu-item menu-quick-btn" id="menuPrint" data-action="print" role="menuitem" title="Print… (⌘P)">
+        <span class="menu-item-icon" aria-hidden="true">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 6 2 18 2 18 9"></polyline><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"></path><rect x="6" y="14" width="12" height="8"></rect></svg>
+        </span>
+        <span class="menu-item-label">Print</span>
+      </button>
+    </div>
 
     <button type="button" class="menu-item" id="menuToggleBookmark" data-action="toggle-bookmark" role="menuitem">
       <span class="menu-item-icon" aria-hidden="true">
@@ -132,12 +158,6 @@
       <kbd class="menu-item-kbd">⌥⌘I</kbd>
     </button>
 
-    <div class="menu-extensions-section" id="menuExtensionsSection" hidden>
-      <div class="menu-divider" role="separator"></div>
-      <div class="menu-section-label">Extensions</div>
-      <div class="menu-extensions-list" id="menuExtensionsList"></div>
-    </div>
-
     <div class="menu-divider" role="separator"></div>
 
     <button type="button" class="menu-item" data-action="settings" role="menuitem">
@@ -147,6 +167,20 @@
       <span class="menu-item-label">Settings</span>
       <kbd class="menu-item-kbd">⌘,</kbd>
     </button>
+
+    <button type="button" class="menu-item" id="menuAboutItem" data-action="about" role="menuitem">
+      <span class="menu-item-icon" aria-hidden="true">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9.5"></circle><line x1="12" y1="16" x2="12" y2="12"></line><circle cx="12" cy="8.2" r="0.6" fill="currentColor"></circle></svg>
+      </span>
+      <span class="menu-item-label" id="menuAboutLabel">About &amp; Updates</span>
+      <span class="menu-update-badge" id="menuUpdateBadge">Update</span>
+    </button>
+
+    <div class="menu-extensions-section" id="menuExtensionsSection" hidden>
+      <div class="menu-divider" role="separator"></div>
+      <div class="menu-section-label">Extensions</div>
+      <div class="menu-extensions-list" id="menuExtensionsList"></div>
+    </div>
   </div>
   <script src="menu-popover.js"></script>
 </body>

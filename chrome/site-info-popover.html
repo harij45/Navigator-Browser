@@ -4,7 +4,11 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Site Information</title>
-  <link rel="stylesheet" href="style.css" />
+  <link rel="stylesheet" href="styles/tokens.css" />
+  <link rel="stylesheet" href="styles/popovers.css" />
+  <link rel="stylesheet" href="styles/overrides.css" />
+  <link rel="stylesheet" href="styles/light-theme.css" />
+  <script src="lib/theme.js"></script>
 </head>
 <body class="site-info-body">
   <div class="site-info-shell" id="siteInfoShell" role="dialog" aria-label="Site information and security">
@@ -27,6 +31,14 @@
       </div>
     </div>
 
+    <div class="site-info-section" id="shieldSection">
+      <div class="site-info-section-title">Ad &amp; Tracker Blocker</div>
+      <div class="site-info-row-inline" style="justify-content:space-between;">
+        <span class="site-info-cookie-count" id="shieldStatusText">Active</span>
+        <button type="button" class="site-info-pill-btn" id="shieldToggleBtn">Pause on this site</button>
+      </div>
+    </div>
+
     <div class="site-info-section" id="permsSection">
       <div class="site-info-section-title">Permissions</div>
       <div class="site-info-perms" id="sitePermsList"></div>
@@ -40,7 +52,10 @@
     </div>
 
     <div class="site-info-section" id="passwordsSection" hidden>
-      <div class="site-info-section-title">Saved Passwords</div>
+      <div class="site-info-section-title" style="display:flex;justify-content:space-between;align-items:center;">
+        <span>Saved Passwords</span>
+        <button type="button" class="site-info-pill-btn" id="managePasswordsBtn">Manage all…</button>
+      </div>
       <div class="site-info-creds" id="siteCredsList"></div>
     </div>
 

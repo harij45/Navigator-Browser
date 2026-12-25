@@ -239,6 +239,13 @@
     const idx = Number(row.dataset.idx);
     const item = Number.isInteger(idx) ? currentItems[idx] : null;
     if (!item) return;
+    if (!item.url && typeof item.displayUrl === 'string' && item.displayUrl.startsWith('@')) {
+      const emit = window.__TAURI__?.event?.emit;
+      if (typeof emit === 'function') {
+        void emit('omnibox-fill', { text: item.displayUrl }).catch(() => {});
+      }
+      return;
+    }
     void invoke('chrome_omnibox_pick', {
       kind: item.kind || 'search',
       url: item.url || null,
@@ -256,4 +263,8 @@
 
   void listen('omnibox-update', event => render(event.payload));
   void listen('omnibox-highlight', event => applySelectedHighlight(event.payload));
+  if (window.__WB_INITIAL_OMNIBOX__) {
+    render(window.__WB_INITIAL_OMNIBOX__);
+    delete window.__WB_INITIAL_OMNIBOX__;
+  }
 })();

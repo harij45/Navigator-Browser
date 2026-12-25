@@ -8,12 +8,17 @@
   const shell = document.getElementById('menuPopoverShell');
   const reopenBtn = document.getElementById('menuReopenTab');
   const findBtn = document.getElementById('menuFind');
+  const savePageBtn = document.getElementById('menuSavePage');
+  const printBtn = document.getElementById('menuPrint');
   const toggleBookmarkBtn = document.getElementById('menuToggleBookmark');
   const bookmarkLabel = document.getElementById('menuBookmarkLabel');
   const bookmarksBarLabel = document.getElementById('menuBookmarksBarLabel');
   const readerBtn = document.getElementById('menuReaderMode');
   const readerLabel = document.getElementById('menuReaderLabel');
   const devToolsBtn = document.getElementById('menuDevTools');
+  const aboutBtn = document.getElementById('menuAboutItem');
+  const aboutLabel = document.getElementById('menuAboutLabel');
+  const updateBadge = document.getElementById('menuUpdateBadge');
   const extensionsSection = document.getElementById('menuExtensionsSection');
   const extensionsList = document.getElementById('menuExtensionsList');
   let resizeFrame = null;
@@ -155,6 +160,8 @@
 
     if (reopenBtn) reopenBtn.disabled = !snap.canReopenClosedTab;
     if (findBtn) findBtn.disabled = !hasUrl;
+    if (savePageBtn) savePageBtn.disabled = !isWeb;
+    if (printBtn) printBtn.disabled = !hasUrl;
     if (toggleBookmarkBtn) toggleBookmarkBtn.disabled = !isWeb;
     if (readerBtn) readerBtn.disabled = !isWeb;
     if (readerLabel) {
@@ -202,6 +209,15 @@
         case 'bookmarks':
           await invoke('chrome_open_internal_page', { page: 'bookmarks' });
           break;
+        case 'passwords':
+          await invoke('chrome_open_internal_page', { page: 'passwords' });
+          break;
+        case 'save-page':
+          await invoke('chrome_save_active_page');
+          break;
+        case 'print':
+          await invoke('chrome_print_active_tab');
+          break;
         case 'downloads':
           await invoke('chrome_open_downloads_window');
           break;
@@ -225,6 +241,9 @@
           break;
         case 'settings':
           await invoke('chrome_open_internal_page', { page: 'settings' });
+          break;
+        case 'about':
+          await invoke('chrome_open_internal_page', { page: 'about' });
           break;
       }
     } catch (err) {
@@ -295,8 +314,33 @@
     void invoke('chrome_hide_menu_popover').catch(() => {});
   });
 
+  function renderUpdater(snap) {
+    if (!aboutBtn || !aboutLabel || !updateBadge) return;
+    const hasUpdate = snap?.status === 'available';
+    const downloading = snap?.status === 'downloading' || snap?.status === 'installing';
+    aboutBtn.classList.toggle('is-update-highlight', hasUpdate || downloading);
+    if (hasUpdate) {
+      aboutLabel.textContent = snap.latestVersion
+        ? `Update to v${snap.latestVersion}`
+        : 'Update Available';
+      updateBadge.textContent = 'New';
+      updateBadge.classList.add('is-hot');
+    } else if (downloading) {
+      aboutLabel.textContent = snap?.status === 'installing' ? 'Installing Update…' : 'Downloading Update…';
+      updateBadge.textContent = `${Math.round((Number(snap?.progress) || 0) * 100)}%`;
+      updateBadge.classList.add('is-hot');
+    } else {
+      aboutLabel.textContent = 'About & Updates';
+      updateBadge.textContent = snap?.currentVersion ? `v${snap.currentVersion}` : 'Update';
+      updateBadge.classList.remove('is-hot');
+    }
+    scheduleMenuResize();
+  }
+
   void listen('chrome-state', event => renderState(event.payload));
   void listen('menu-extensions', event => renderExtensions(event.payload));
+  void listen('updater-state-changed', event => renderUpdater(event.payload));
   void invoke('chrome_get_state').then(renderState).catch(() => {});
   void invoke('chrome_get_menu_extensions').then(renderExtensions).catch(() => {});
+  void invoke('chrome_get_updater_state').then(renderUpdater).catch(() => {});
 })();

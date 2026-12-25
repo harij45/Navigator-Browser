@@ -1,0 +1,753 @@
+use crate::state::AppState;
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use tauri::AppHandle;
+
+/// Default GitHub repository (`owner/repo`) used for in-app update checks.
+/// Set this to your public repo (or a public releases-only repo like `"yourname/navigator-releases"`),
+/// or configure it live from `navigator://about`.
+pub const DEFAULT_UPDATE_REPO: &str = "harij45/Navigator-Browser";
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdaterSnapshot {
+    pub status: String, // "idle" | "checking" | "available" | "up_to_date" | "downloading" | "installing" | "error" | "not_configured"
+    pub current_version: String,
+    pub latest_version: Option<String>,
+    pub release_notes: Option<String>,
+    pub release_url: Option<String>,
+    pub download_url: Option<String>,
+    pub expected_sha256: Option<String>,
+    pub downloaded_bytes: u64,
+    pub total_bytes: Option<u64>,
+    pub progress: f64,
+    pub last_checked_at: Option<String>,
+    pub error: Option<String>,
+    pub repo: String,
+    pub is_bundled_app: bool,
+    pub arch: String,
+    pub os_label: String,
+    pub webkit_version: String,
+    pub data_dir: String,
+}
+
+pub struct UpdaterState {
+    inner: Mutex<UpdaterSnapshot>,
+}
+
+impl UpdaterState {
+    pub fn new(current_version: String, repo: String, data_dir: PathBuf) -> Self {
+        let bundled = current_app_bundle_path().is_some();
+        let arch = match std::env::consts::ARCH {
+            "aarch64" => "Apple Silicon (arm64)".to_string(),
+            "x86_64" => "Intel (x86_64)".to_string(),
+            other => other.to_string(),
+        };
+        let os_label = {
+            #[cfg(target_os = "macos")]
+            {
+                format!("macOS {}", detect_macos_version_label())
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                std::env::consts::OS.to_string()
+            }
+        };
+        let webkit_version = crate::native::detected_safari_version().to_string();
+        let effective_repo = effective_repo_for(&repo);
+        let initial_status = if effective_repo.is_empty() {
+            "not_configured".to_string()
+        } else {
+            "idle".to_string()
+        };
+        Self {
+            inner: Mutex::new(UpdaterSnapshot {
+                status: initial_status,
+                current_version,
+                latest_version: None,
+                release_notes: None,
+                release_url: None,
+                download_url: None,
+                expected_sha256: None,
+                downloaded_bytes: 0,
+                total_bytes: None,
+                progress: 0.0,
+                last_checked_at: None,
+                error: None,
+                repo: effective_repo,
+                is_bundled_app: bundled,
+                arch,
+                os_label,
+                webkit_version,
+                data_dir: data_dir.to_string_lossy().to_string(),
+            }),
+        }
+    }
+
+    pub fn snapshot(&self) -> UpdaterSnapshot {
+        self.inner.lock().unwrap().clone()
+    }
+
+    pub fn update<F: FnOnce(&mut UpdaterSnapshot)>(&self, f: F) -> UpdaterSnapshot {
+        let mut guard = self.inner.lock().unwrap();
+        f(&mut guard);
+        guard.clone()
+    }
+
+    pub fn set_repo(&self, raw_repo: &str) -> UpdaterSnapshot {
+        let clean = sanitize_github_repo(raw_repo);
+        self.update(|s| {
+            s.repo = clean.clone();
+            s.error = None;
+            if clean.is_empty() {
+                s.status = "not_configured".to_string();
+                s.latest_version = None;
+                s.download_url = None;
+                s.release_notes = None;
+                s.release_url = None;
+            } else if s.status == "not_configured" || s.status == "error" {
+                s.status = "idle".to_string();
+            }
+        })
+    }
+}
+
+pub fn sanitize_github_repo(raw: &str) -> String {
+    let trimmed = raw
+        .trim()
+        .trim_start_matches("https://github.com/")
+        .trim_start_matches("http://github.com/")
+        .trim_start_matches("github.com/")
+        .trim_end_matches(".git")
+        .trim_matches('/');
+    let mut parts = trimmed.split('/');
+    let Some(owner) = parts.next() else {
+        return String::new();
+    };
+    let Some(name) = parts.next() else {
+        return String::new();
+    };
+    if parts.next().is_some() || owner.is_empty() || name.is_empty() {
+        return String::new();
+    }
+    let valid_part = |p: &str| {
+        !p.is_empty()
+            && p.len() <= 100
+            && p.chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    };
+    if valid_part(owner) && valid_part(name) {
+        format!("{owner}/{name}")
+    } else {
+        String::new()
+    }
+}
+
+pub fn effective_repo_for(configured: &str) -> String {
+    let from_cfg = sanitize_github_repo(configured);
+    if !from_cfg.is_empty() {
+        return from_cfg;
+    }
+    if let Ok(env_val) = std::env::var("NAVIGATOR_UPDATE_REPO") {
+        let from_env = sanitize_github_repo(&env_val);
+        if !from_env.is_empty() {
+            return from_env;
+        }
+    }
+    sanitize_github_repo(DEFAULT_UPDATE_REPO)
+}
+
+#[cfg(target_os = "macos")]
+fn detect_macos_version_label() -> String {
+    std::process::Command::new("/usr/bin/sw_vers")
+        .arg("-productVersion")
+        .output()
+        .ok()
+        .and_then(|o| {
+            if o.status.success() {
+                let s = String::from_utf8_lossy(&o.stdout).trim().to_string();
+                if !s.is_empty() {
+                    return Some(s);
+                }
+            }
+            None
+        })
+        .unwrap_or_default()
+}
+
+pub fn current_app_bundle_path() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let mut cur = exe.as_path();
+    while let Some(parent) = cur.parent() {
+        if parent
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("app"))
+        {
+            return Some(parent.to_path_buf());
+        }
+        cur = parent;
+    }
+    None
+}
+
+pub fn parse_semver_tuple(raw: &str) -> Option<(u64, u64, u64, String)> {
+    let cleaned = raw.trim().trim_start_matches(['v', 'V']);
+    if cleaned.is_empty() {
+        return None;
+    }
+    let (core, pre) = match cleaned.split_once('-') {
+        Some((c, p)) => (c, p.to_string()),
+        None => (cleaned, String::new()),
+    };
+    let core = core.split('+').next().unwrap_or(core);
+    let mut nums = core.split('.');
+    let major: u64 = nums.next()?.parse().ok()?;
+    let minor: u64 = nums.next().unwrap_or("0").parse().ok()?;
+    let patch: u64 = nums.next().unwrap_or("0").parse().ok()?;
+    Some((major, minor, patch, pre))
+}
+
+pub fn is_newer_version(current: &str, candidate: &str) -> bool {
+    let Some((cmaj, cmin, cpat, cpre)) = parse_semver_tuple(current) else {
+        return false;
+    };
+    let Some((lmaj, lmin, lpat, lpre)) = parse_semver_tuple(candidate) else {
+        return false;
+    };
+    match (lmaj, lmin, lpat).cmp(&(cmaj, cmin, cpat)) {
+        std::cmp::Ordering::Greater => true,
+        std::cmp::Ordering::Less => false,
+        std::cmp::Ordering::Equal => {
+            // A stable release (empty pre-release) is newer than a pre-release of the same version.
+            !cpre.is_empty() && lpre.is_empty()
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct LatestManifest {
+    version: String,
+    notes: Option<String>,
+    platforms: Option<std::collections::HashMap<String, ManifestPlatform>>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ManifestPlatform {
+    url: String,
+    sha256: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GhRelease {
+    tag_name: String,
+    body: Option<String>,
+    html_url: Option<String>,
+    assets: Option<Vec<GhAsset>>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GhAsset {
+    name: String,
+    browser_download_url: String,
+}
+
+#[derive(Debug, Clone)]
+struct ResolvedRelease {
+    version: String,
+    notes: Option<String>,
+    release_url: String,
+    download_url: Option<String>,
+    expected_sha256: Option<String>,
+}
+
+fn current_platform_keys() -> &'static [&'static str] {
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    {
+        &["darwin-aarch64", "darwin-universal", "macos-aarch64", "macos-arm64"]
+    }
+    #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+    {
+        &["darwin-x86_64", "darwin-universal", "macos-x86_64"]
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        &["linux-x86_64"]
+    }
+}
+
+fn pick_github_asset_url(assets: &[GhAsset]) -> Option<String> {
+    let arch_hints: &[&str] = match std::env::consts::ARCH {
+        "aarch64" => &["aarch64", "arm64", "universal"],
+        "x86_64" => &["x86_64", "x64", "intel", "universal"],
+        _ => &[],
+    };
+    let is_archive = |name: &str| {
+        let low = name.to_ascii_lowercase();
+        (low.ends_with(".app.tar.gz") || low.ends_with(".tar.gz") || low.ends_with(".tgz") || low.ends_with(".zip"))
+            && !low.ends_with(".sig")
+    };
+    // 1. Prefer architecture-matched `.app.tar.gz` or `.tar.gz` / `.zip`
+    for hint in arch_hints {
+        if let Some(a) = assets.iter().find(|a| {
+            let low = a.name.to_ascii_lowercase();
+            is_archive(&low) && low.contains(hint)
+        }) {
+            return Some(a.browser_download_url.clone());
+        }
+    }
+    // 2. Fallback to any `.app.tar.gz`
+    if let Some(a) = assets
+        .iter()
+        .find(|a| a.name.to_ascii_lowercase().ends_with(".app.tar.gz"))
+    {
+        return Some(a.browser_download_url.clone());
+    }
+    // 3. Fallback to any `.tar.gz` / `.zip` archive
+    assets
+        .iter()
+        .find(|a| is_archive(&a.name))
+        .map(|a| a.browser_download_url.clone())
+}
+
+fn emit_updater_state(app: &AppHandle, state: &AppState, snap: &UpdaterSnapshot) {
+    for target in [
+        "browser-bar",
+        "menu-popover",
+        "browser-settings",
+        "browser-about",
+    ] {
+        crate::emit_to_all_windows_chrome(app, state, target, "updater-state-changed", snap.clone());
+    }
+}
+
+async fn fetch_latest_release(repo: &str) -> Result<ResolvedRelease, String> {
+    let client = reqwest::Client::builder()
+        .user_agent("Navigator-Updater/1.0")
+        .timeout(std::time::Duration::from_secs(15))
+        .build()
+        .map_err(|e| format!("Failed to initialize HTTP client: {e}"))?;
+
+    let releases_page = format!("https://github.com/{repo}/releases/latest");
+    let manifest_url = format!("https://github.com/{repo}/releases/latest/download/latest.json");
+
+    if let Ok(resp) = client.get(&manifest_url).send().await {
+        if resp.status().is_success() {
+            if let Ok(manifest) = resp.json::<LatestManifest>().await {
+                let mut dl_url = None;
+                let mut sha256 = None;
+                if let Some(platforms) = manifest.platforms {
+                    for key in current_platform_keys() {
+                        if let Some(p) = platforms.get(*key) {
+                            dl_url = Some(p.url.clone());
+                            sha256 = p.sha256.clone();
+                            break;
+                        }
+                    }
+                }
+                return Ok(ResolvedRelease {
+                    version: manifest.version.trim().trim_start_matches(['v', 'V']).to_string(),
+                    notes: manifest.notes.filter(|s| !s.trim().is_empty()),
+                    release_url: releases_page,
+                    download_url: dl_url,
+                    expected_sha256: sha256,
+                });
+            }
+        }
+    }
+
+    // Fallback to GitHub's native Releases API (works even without a latest.json manifest).
+    let api_url = format!("https://api.github.com/repos/{repo}/releases/latest");
+    let resp = client
+        .get(&api_url)
+        .header("Accept", "application/vnd.github+json")
+        .send()
+        .await
+        .map_err(|e| format!("Could not reach the update server: {e}"))?;
+
+    if resp.status().as_u16() == 404 {
+        return Err("No published updates are available yet.".to_string());
+    }
+    if !resp.status().is_success() {
+        return Err(format!("Update server returned HTTP {}.", resp.status().as_u16()));
+    }
+
+    let gh: GhRelease = resp
+        .json()
+        .await
+        .map_err(|e| format!("Invalid update metadata: {e}"))?;
+    let assets = gh.assets.unwrap_or_default();
+    let dl_url = pick_github_asset_url(&assets);
+    Ok(ResolvedRelease {
+        version: gh.tag_name.trim().trim_start_matches(['v', 'V']).to_string(),
+        notes: gh.body.filter(|s| !s.trim().is_empty()),
+        release_url: gh.html_url.unwrap_or(releases_page),
+        download_url: dl_url,
+        expected_sha256: None,
+    })
+}
+
+pub async fn check_for_updates(app: AppHandle, state: Arc<AppState>) -> UpdaterSnapshot {
+    let repo = {
+        let configured = state.inner.read().unwrap().browser_settings.update_repo.clone();
+        effective_repo_for(&configured)
+    };
+    if repo.is_empty() {
+        let snap = state.updater.update(|s| {
+            s.repo.clear();
+            s.status = "not_configured".to_string();
+            s.error = None;
+        });
+        emit_updater_state(&app, &state, &snap);
+        return snap;
+    }
+
+    let current_ver = {
+        let s = state.updater.update(|st| {
+            st.repo = repo.clone();
+            st.status = "checking".to_string();
+            st.error = None;
+        });
+        emit_updater_state(&app, &state, &s);
+        s.current_version
+    };
+
+    match fetch_latest_release(&repo).await {
+        Ok(rel) => {
+            let now_iso = chrono::Utc::now().to_rfc3339();
+            let newer = is_newer_version(&current_ver, &rel.version);
+            let snap = state.updater.update(|st| {
+                st.last_checked_at = Some(now_iso);
+                st.latest_version = Some(rel.version.clone());
+                st.release_notes = rel.notes.clone();
+                st.release_url = Some(rel.release_url.clone());
+                st.download_url = rel.download_url.clone();
+                st.expected_sha256 = rel.expected_sha256.clone();
+                st.error = None;
+                st.downloaded_bytes = 0;
+                st.total_bytes = None;
+                st.progress = 0.0;
+                st.status = if newer {
+                    "available".to_string()
+                } else {
+                    "up_to_date".to_string()
+                };
+            });
+            emit_updater_state(&app, &state, &snap);
+            snap
+        }
+        Err(err) => {
+            let now_iso = chrono::Utc::now().to_rfc3339();
+            let snap = state.updater.update(|st| {
+                st.last_checked_at = Some(now_iso);
+                st.status = "error".to_string();
+                st.error = Some(err);
+            });
+            emit_updater_state(&app, &state, &snap);
+            snap
+        }
+    }
+}
+
+fn find_app_bundle_in_dir(dir: &Path) -> Option<PathBuf> {
+    let entries = std::fs::read_dir(dir).ok()?;
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if p.is_dir() {
+            if p.extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("app"))
+                && p.join("Contents/Info.plist").is_file()
+            {
+                return Some(p);
+            }
+            if let Some(nested) = find_app_bundle_in_dir(&p) {
+                return Some(nested);
+            }
+        }
+    }
+    None
+}
+
+fn verify_sha256_file(path: &Path, expected_hex: &str) -> Result<(), String> {
+    let out = std::process::Command::new("/usr/bin/shasum")
+        .args(["-a", "256"])
+        .arg(path)
+        .output()
+        .map_err(|e| format!("Could not run shasum: {e}"))?;
+    if !out.status.success() {
+        return Err("Failed to compute SHA-256 checksum.".to_string());
+    }
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let actual = stdout.split_whitespace().next().unwrap_or("");
+    if actual.eq_ignore_ascii_case(expected_hex.trim()) {
+        Ok(())
+    } else {
+        Err("Downloaded update checksum mismatch. Aborting install.".to_string())
+    }
+}
+
+pub async fn install_available_update(
+    app: AppHandle,
+    state: Arc<AppState>,
+) -> Result<UpdaterSnapshot, String> {
+    let snap = state.updater.snapshot();
+    if snap.status == "downloading" || snap.status == "installing" {
+        return Ok(snap);
+    }
+    let Some(download_url) = snap.download_url.clone() else {
+        return Err("This release does not include a macOS .app.tar.gz or .zip update archive.".to_string());
+    };
+    let Some(target_app) = current_app_bundle_path() else {
+        return Err(
+            "In-app installation only runs inside the packaged Navigator.app bundle. Use 'View Release' to download from a dev build."
+                .to_string(),
+        );
+    };
+
+    let starting = state.updater.update(|s| {
+        s.status = "downloading".to_string();
+        s.error = None;
+        s.downloaded_bytes = 0;
+        s.total_bytes = None;
+        s.progress = 0.0;
+    });
+    emit_updater_state(&app, &state, &starting);
+
+    let updates_dir = state.data_dir.join("updates");
+    let _ = std::fs::create_dir_all(&updates_dir);
+    let is_zip = download_url.to_ascii_lowercase().ends_with(".zip");
+    let archive_path = updates_dir.join(if is_zip {
+        "Navigator-update.zip"
+    } else {
+        "Navigator-update.app.tar.gz"
+    });
+    let staging_dir = updates_dir.join("staging");
+    let _ = std::fs::remove_dir_all(&staging_dir);
+    let _ = std::fs::create_dir_all(&staging_dir);
+
+    let client = reqwest::Client::builder()
+        .user_agent("Navigator-Updater/1.0")
+        .build()
+        .map_err(|e| format!("HTTP client error: {e}"))?;
+
+    let mut resp = client
+        .get(&download_url)
+        .send()
+        .await
+        .map_err(|e| format!("Failed to download update: {e}"))?;
+    if !resp.status().is_success() {
+        let msg = format!("Download failed with HTTP {}.", resp.status().as_u16());
+        let err_snap = state.updater.update(|s| {
+            s.status = "error".to_string();
+            s.error = Some(msg.clone());
+        });
+        emit_updater_state(&app, &state, &err_snap);
+        return Err(msg);
+    }
+
+    let total = resp.content_length();
+    let mut file = tokio::fs::File::create(&archive_path)
+        .await
+        .map_err(|e| format!("Could not write update file: {e}"))?;
+    let mut downloaded: u64 = 0;
+    let mut last_emit = std::time::Instant::now();
+
+    use tokio::io::AsyncWriteExt;
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .map_err(|e| format!("Download interrupted: {e}"))?
+    {
+        file.write_all(&chunk)
+            .await
+            .map_err(|e| format!("Disk write error: {e}"))?;
+        downloaded = downloaded.saturating_add(chunk.len() as u64);
+        if last_emit.elapsed() >= std::time::Duration::from_millis(120) {
+            last_emit = std::time::Instant::now();
+            let pct = total
+                .filter(|&t| t > 0)
+                .map(|t| (downloaded as f64 / t as f64).clamp(0.0, 1.0))
+                .unwrap_or(0.0);
+            let prog_snap = state.updater.update(|s| {
+                s.downloaded_bytes = downloaded;
+                s.total_bytes = total;
+                s.progress = pct;
+            });
+            emit_updater_state(&app, &state, &prog_snap);
+        }
+    }
+    let _ = file.flush().await;
+    drop(file);
+
+    let inst_snap = state.updater.update(|s| {
+        s.status = "installing".to_string();
+        s.downloaded_bytes = downloaded;
+        s.total_bytes = total.or(Some(downloaded));
+        s.progress = 1.0;
+    });
+    emit_updater_state(&app, &state, &inst_snap);
+
+    if let Some(ref expected) = snap.expected_sha256 {
+        if !expected.trim().is_empty() {
+            if let Err(err) = verify_sha256_file(&archive_path, expected) {
+                let err_snap = state.updater.update(|s| {
+                    s.status = "error".to_string();
+                    s.error = Some(err.clone());
+                });
+                emit_updater_state(&app, &state, &err_snap);
+                return Err(err);
+            }
+        }
+    }
+
+    let extract_ok = if is_zip {
+        std::process::Command::new("/usr/bin/ditto")
+            .args(["-xk"])
+            .arg(&archive_path)
+            .arg(&staging_dir)
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+    } else {
+        std::process::Command::new("/usr/bin/tar")
+            .args(["-xzf"])
+            .arg(&archive_path)
+            .arg("-C")
+            .arg(&staging_dir)
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+    };
+    if !extract_ok {
+        let msg = "Failed to extract the downloaded update archive.".to_string();
+        let err_snap = state.updater.update(|s| {
+            s.status = "error".to_string();
+            s.error = Some(msg.clone());
+        });
+        emit_updater_state(&app, &state, &err_snap);
+        return Err(msg);
+    }
+
+    let Some(new_app) = find_app_bundle_in_dir(&staging_dir) else {
+        let msg = "Downloaded archive did not contain a valid macOS .app bundle.".to_string();
+        let err_snap = state.updater.update(|s| {
+            s.status = "error".to_string();
+            s.error = Some(msg.clone());
+        });
+        emit_updater_state(&app, &state, &err_snap);
+        return Err(msg);
+    };
+
+    // Strip any quarantine attribute on the extracted bundle before swapping.
+    let _ = std::process::Command::new("/usr/bin/xattr")
+        .args(["-dr", "com.apple.quarantine"])
+        .arg(&new_app)
+        .status();
+
+    let pid = std::process::id();
+    let script_path = updates_dir.join("apply-update.sh");
+    let script = r#"#!/bin/sh
+PID="$1"
+TARGET="$2"
+NEW_APP="$3"
+STAGING="$4"
+ARCHIVE="$5"
+BACKUP="${TARGET}.update-backup"
+
+# Wait up to 15s for the running app process to exit cleanly.
+i=0
+while kill -0 "$PID" 2>/dev/null && [ "$i" -lt 75 ]; do
+  sleep 0.2
+  i=$((i + 1))
+done
+
+rm -rf "$BACKUP"
+if mv "$TARGET" "$BACKUP"; then
+  if mv "$NEW_APP" "$TARGET"; then
+    rm -rf "$BACKUP"
+  else
+    mv "$BACKUP" "$TARGET"
+  fi
+fi
+
+/usr/bin/xattr -dr com.apple.quarantine "$TARGET" 2>/dev/null || true
+/usr/bin/open "$TARGET"
+rm -rf "$STAGING" "$ARCHIVE"
+"#;
+    std::fs::write(&script_path, script)
+        .map_err(|e| format!("Failed to write update helper script: {e}"))?;
+
+    std::process::Command::new("/bin/sh")
+        .arg(&script_path)
+        .arg(pid.to_string())
+        .arg(&target_app)
+        .arg(&new_app)
+        .arg(&staging_dir)
+        .arg(&archive_path)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|e| format!("Failed to start update installer: {e}"))?;
+
+    // Exit cleanly so the helper script can swap the bundle and relaunch Navigator.
+    let app_exit = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(180)).await;
+        app_exit.exit(0);
+    });
+
+    Ok(inst_snap)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn semver_comparison_handles_prefixes_and_prereleases() {
+        assert!(is_newer_version("0.1.0", "0.2.0"));
+        assert!(is_newer_version("0.1.0", "v0.1.1"));
+        assert!(is_newer_version("0.1.0", "1.0.0"));
+        assert!(is_newer_version("0.2.0-beta.1", "0.2.0"));
+        assert!(!is_newer_version("0.2.0", "0.2.0"));
+        assert!(!is_newer_version("0.2.0", "0.1.9"));
+        assert!(!is_newer_version("0.2.0", "0.2.0-rc.1"));
+    }
+
+    #[test]
+    fn sanitize_github_repo_normalizes_urls_and_rejects_junk() {
+        assert_eq!(
+            sanitize_github_repo("https://github.com/octocat/navigator.git"),
+            "octocat/navigator"
+        );
+        assert_eq!(sanitize_github_repo("  octocat/navigator/ "), "octocat/navigator");
+        assert_eq!(sanitize_github_repo("just-one-segment"), "");
+        assert_eq!(sanitize_github_repo("a/b/c"), "");
+        assert_eq!(sanitize_github_repo("bad owner/repo"), "");
+    }
+
+    #[test]
+    fn pick_github_asset_url_prefers_matching_archive_and_skips_signatures() {
+        let assets = vec![
+            GhAsset {
+                name: "Navigator_0.2.0_aarch64.dmg".into(),
+                browser_download_url: "https://example.com/app.dmg".into(),
+            },
+            GhAsset {
+                name: "Navigator_0.2.0_universal.app.tar.gz.sig".into(),
+                browser_download_url: "https://example.com/app.tar.gz.sig".into(),
+            },
+            GhAsset {
+                name: "Navigator_0.2.0_universal.app.tar.gz".into(),
+                browser_download_url: "https://example.com/app.tar.gz".into(),
+            },
+        ];
+        assert_eq!(
+            pick_github_asset_url(&assets).as_deref(),
+            Some("https://example.com/app.tar.gz")
+        );
+    }
+}
