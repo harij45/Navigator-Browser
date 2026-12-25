@@ -1,6 +1,6 @@
 [package]
 name = "navigator"
-version = "0.1.0"
+version = "0.1.1"
 description = "Navigator — standalone desktop web browser built with Rust and Tauri v2"
 edition = "2021"
 
