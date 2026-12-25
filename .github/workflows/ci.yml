@@ -1,0 +1,32 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  smoke:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Install Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      # Runs JS syntax + chrome UI unit tests, CSS/HTML integrity, Tauri command
+      # ACL parity, `cargo check -D warnings`, the Rust test suite and the
+      # WKWebExtension runtime smoke test (self-skips below macOS 15.4).
+      # MKV remux E2E is skipped because CI runners don't ship ffmpeg/x265.
+      - name: Smoke test
+        run: bash scripts/smoke-test.sh --skip-e2e-mkv
