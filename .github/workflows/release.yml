@@ -1,3 +1,85 @@
+Conversation Log
+btw when when pip in active, there is stillexit pip button under the og video loaction,  its just hidden under the pip overlay, i found it , when closing pip , that button showesd a sec. Next thing is want the url bar to selected when opening the app and when opening a new window, like it is with when opening new tab., also make it like before for those three pills, since shrink the menu size
+
+All three are fixed:
+
+1. Removed the Redundant In-Page "Exit Picture-in-Picture" Button
+Removed the injected .wb-pip-exit button (exitBtn, syncExit, positionExit, and its listeners/CSS) from tab_init.js. It will no longer sit behind the native PiP overlay or flash briefly when closing PiP. The hover button to enter PiP and ⇧Esc / native PiP controls remain intact.
+2. Auto-Focus & Select URL Bar on App Launch and New Windows
+Updated window_ops.rs and lib.rs to pass window.__WB_AUTO_FOCUS_URL__ = true into the toolbar webview and call bar.set_focus() when launching the app or opening a fresh window (⌘N, ⇧⌘N, Menu → New Window/Private Window).
+Updated browser-bar.js to automatically focus and select #urlInput right after initial state loads (and on first window activation if macOS activates the window slightly later), matching the New Tab behavior without popping open an unwanted dropdown.
+3. Restored the Top 3 Menu Pills to Normal Full-Width Rows
+Replaced the [+ Tab] [Wind...] [Private] pill row in menu-popover.html with the standard full-width rows (New Tab ⌘T, New Window ⌘N, New Private Window ⇧⌘N), and bumped the initial menu height estimate in popovers.rs to match.
+Verification
+scripts/smoke-test.sh --skip-e2e-mkv: JS syntax (24 files), 12/12 Chrome UI unit tests, CSS/HTML checks, Tauri ACL parity (154/154 commands), strict Rust cargo check (0 warnings), and 65/65 Rust unit tests passed.
+
+Changed files from this batch (if uploading to GitHub):
+
+src-tauri/src/tab_scripts/tab_init.js
+src-tauri/src/window_ops.rs
+src-tauri/src/lib.rs
+src-tauri/src/popovers.rs
+chrome/browser-bar.js
+chrome/menu-popover.html
+could you check what is this, this was before the current chsnge: Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.63s
+     Running `src-tauri/target/debug/navigator`
+2026-12-26 13:47:42.930 navigator[38598:2292461] Warning: Window move completed without beginning
+2026-12-26 13:47:44.412 navigator[38598:2292461] Warning: Window move completed without beginning
+[webext:ext-7306c902510e46ec8755f2d6b94f33b8:error:/] Unhandled rejection: TypeError: TypeError: undefined is not an object (evaluating 'chrome.storage.local')
+harijayanths@Harijayanths-MacBook-Air webbrowserapp copy % cargo run --manifest-path src-tauri/Cargo.toml
+
+Those are two separate, non-crash diagnostic messages in the dev console:
+
+Warning: Window move completed without beginning
+
+A standard macOS AppKit warning that fires when an overlay-titlebar window (like Tauri windows using custom toolbar drag) finishes moving without macOS's built-in titlebar drag lifecycle. Completely harmless.
+
+[webext:ext-7306c902510e46ec8755f2d6b94f33b8:error:/] Unhandled rejection: TypeError: undefined is not an object (evaluating 'chrome.storage.local')
+
+This is logged by Navigator's extension diagnostic hook in compat.rs for one of your installed browser extensions (ext-7306c902510e46ec8755f2d6b94f33b8, running on a page at path /).
+It means one of that extension's scripts tried to read chrome.storage.local when chrome.storage was undefined—most commonly either when a tab navigates/closes mid-request and WebKit tears down the extension API object, or if that extension didn't declare/get granted the storage permission in WKWebExtension.
+
+It's not related to any of the recent changes and won't affect browsing. If you notice one of your installed extensions misbehaving (you can see which extension owns that ID and its full logs on navigator://extensions), let me know which one it is and I can look into it.
+
+got this now;    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.12s
+     Running `src-tauri/target/debug/navigator`
+2026-12-26 13:58:37.109 navigator[39608:2309737] Warning: Window move completed without beginning
+
+
+
+That's a completely clean run—the Window move completed without beginning line is just macOS's harmless overlay-titlebar notice, and there are zero app or extension errors.
+
+How are scrolling smoothness, the auto-focused URL bar, the Site Info popover sizing, and the restored menu rows feeling now?
+
+in settings, i want to changes the somed descriptions of seting. first, under theme, makethe sententece till light mode. next is for home page background- remove the greeting text auto matically adjust thing. next built in ad bloker - end sentnece till webkit. next is for downloads window - change sentene to "View downloads"
+
+Updated those four Settings descriptions in settings.html and settings.js:
+
+Theme: Choose between Dark mode and Light mode.
+Home page background: No image selected. (and <name> · fills home page. when an image is chosen)
+Built-in Ad & Tracker Blocker: Blocks third-party ads and trackers natively inside WebKit.
+Downloads window: View downloads
+okay, so im uploading all the files wholly like first time in github, should i upload .github? i already updated before
+.github/workflows/release.yml — Yes, update it (we updated it to use dmgbuild so GitHub Releases build your styled Retina DMG instead of the plain one). Since GitHub's file uploader hides . folders, just open .github/workflows/release.yml directly on GitHub, click the Edit (pencil) icon, and paste the updated contents from .github/workflows/release.yml.
+.github/workflows/ci.yml — No need to touch if you already updated it to macos-26.
+
+When uploading the rest of the project files, just make sure to:
+
+Include: chrome/, scripts/ (including scripts/gen-dmg-bg.swift), src-tauri/src/, src-tauri/icons/ (including dmg-background.tiff), src-tauri/capabilities/, src-tauri/permissions/bridge.toml, src-tauri/build.rs, src-tauri/Cargo.toml, src-tauri/Cargo.lock, src-tauri/tauri.conf.json.
+Skip: src-tauri/target/, src-tauri/permissions/autogenerated/, dist/, wall/, and WebBrowserApp main/.
+
+(If you already published v0.1.1 on GitHub and want existing 0.1.1 installs to detect these new fixes via the in-app updater, let me know if you want to bump the version to 0.1.2 before uploading!)
+
+yes need, 0.1.2
+
+Bumped the version to 0.1.2 across:
+
+tauri.conf.json
+Cargo.toml & Cargo.lock
+settings.html & about.html (initial fallback version text)
+
+Verified with RUSTFLAGS="-D warnings" cargo check (0 warnings). Once you upload the updated files (plus paste the updated .github/workflows/release.yml) and run Release Navigator (macOS) in GitHub Actions, it will publish v0.1.2 with the styled Retina DMG and latest.json so your installed 0.1.1 app can update directly from inside the browser.
+
 name: Release Navigator (macOS)
 
 on:
@@ -41,146 +123,4 @@ jobs:
           TAURI_CONF="src-tauri/tauri.conf.json"
           PRODUCT_NAME=$(node -p "require('./${TAURI_CONF}').productName")
           VERSION=$(node -p "require('./${TAURI_CONF}').version")
-          IDENTIFIER=$(node -p "require('./${TAURI_CONF}').identifier")
-          COPYRIGHT=$(node -p "(require('./${TAURI_CONF}').bundle && require('./${TAURI_CONF}').bundle.copyright) || ''")
-          MIN_MACOS=$(node -p "(require('./${TAURI_CONF}').bundle && require('./${TAURI_CONF}').bundle.macOS && require('./${TAURI_CONF}').bundle.macOS.minimumSystemVersion) || '12.0'")
-          if [[ "${GITHUB_REF_NAME:-}" == v* ]]; then
-            TAG="${GITHUB_REF_NAME}"
-          else
-            TAG="v${VERSION}"
-          fi
-          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
-
-          mkdir -p release-assets stage-app stage-dmg
-          APP_BUNDLE="stage-app/${PRODUCT_NAME}.app"
-          mkdir -p "${APP_BUNDLE}/Contents/MacOS" "${APP_BUNDLE}/Contents/Resources"
-
-          cp "src-tauri/target/release/navigator" "${APP_BUNDLE}/Contents/MacOS/${PRODUCT_NAME}"
-          chmod +x "${APP_BUNDLE}/Contents/MacOS/${PRODUCT_NAME}"
-          printf 'APPL????' > "${APP_BUNDLE}/Contents/PkgInfo"
-          cp "src-tauri/icons/icon.icns" "${APP_BUNDLE}/Contents/Resources/icon.icns"
-
-          cat > "${APP_BUNDLE}/Contents/Info.plist" <<EOF
-          <?xml version="1.0" encoding="UTF-8"?>
-          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-          <plist version="1.0">
-          <dict>
-            <key>CFBundleDevelopmentRegion</key>
-            <string>en</string>
-            <key>CFBundleDisplayName</key>
-            <string>Navigator Browser</string>
-            <key>CFBundleExecutable</key>
-            <string>${PRODUCT_NAME}</string>
-            <key>CFBundleIconFile</key>
-            <string>icon.icns</string>
-            <key>CFBundleIdentifier</key>
-            <string>${IDENTIFIER}</string>
-            <key>CFBundleInfoDictionaryVersion</key>
-            <string>6.0</string>
-            <key>CFBundleName</key>
-            <string>${PRODUCT_NAME}</string>
-            <key>CFBundlePackageType</key>
-            <string>APPL</string>
-            <key>CFBundleShortVersionString</key>
-            <string>${VERSION}</string>
-            <key>CFBundleVersion</key>
-            <string>${VERSION}</string>
-            <key>LSApplicationCategoryType</key>
-            <string>public.app-category.productivity</string>
-            <key>LSMinimumSystemVersion</key>
-            <string>${MIN_MACOS}</string>
-            <key>NSAppTransportSecurity</key>
-            <dict>
-              <key>NSAllowsLocalNetworking</key>
-              <true/>
-            </dict>
-            <key>NSHighResolutionCapable</key>
-            <true/>
-            <key>NSHumanReadableCopyright</key>
-            <string>${COPYRIGHT}</string>
-            <key>NSSupportsAutomaticGraphicsSwitching</key>
-            <true/>
-          </dict>
-          </plist>
-          EOF
-
-          plutil -lint "${APP_BUNDLE}/Contents/Info.plist"
-          xattr -cr "${APP_BUNDLE}"
-          codesign --force --deep --sign - "${APP_BUNDLE}"
-          codesign --verify --deep --strict "${APP_BUNDLE}"
-
-          # 1. Updater archive (.app.tar.gz)
-          ARCHIVE="Navigator_${VERSION}_aarch64.app.tar.gz"
-          tar -czf "release-assets/${ARCHIVE}" -C stage-app "${PRODUCT_NAME}.app"
-          SHA256=$(shasum -a 256 "release-assets/${ARCHIVE}" | awk '{print $1}')
-
-          # 2. Styled first-time installer DMG (matches scripts/package-mac.sh design headlessly)
-          DMG="Navigator_${VERSION}_aarch64.dmg"
-          DMG_BG="src-tauri/icons/dmg-background.tiff"
-          if [[ ! -f "${DMG_BG}" || ( -f "scripts/gen-dmg-bg.swift" && "scripts/gen-dmg-bg.swift" -nt "${DMG_BG}" ) ]]; then
-            mkdir -p /tmp/navigator-dmg-bg
-            swift scripts/gen-dmg-bg.swift /tmp/navigator-dmg-bg/bg-1x.png /tmp/navigator-dmg-bg/bg-2x.png
-            tiffutil -cathidpicheck /tmp/navigator-dmg-bg/bg-1x.png /tmp/navigator-dmg-bg/bg-2x.png -out "${DMG_BG}"
-          fi
-
-          python3 -m venv /tmp/dmgbuild-venv
-          /tmp/dmgbuild-venv/bin/pip install --quiet --upgrade "dmgbuild>=1.6.7"
-
-          cat > /tmp/dmg-settings.py <<PYEOF
-          format = "UDZO"
-          filesystem = "HFS+"
-          compression_level = 9
-          files = ["${APP_BUNDLE}"]
-          symlinks = {"Applications": "/Applications"}
-          icon = "src-tauri/icons/icon.icns"
-          background = "${DMG_BG}"
-          default_view = "icon-view"
-          show_icon_preview = False
-          show_status_bar = False
-          show_tab_view = False
-          show_toolbar = False
-          show_pathbar = False
-          show_sidebar = False
-          window_rect = ((220, 220), (660, 448))
-          icon_size = 128
-          text_size = 13
-          icon_locations = {
-              "${PRODUCT_NAME}.app": (180, 215),
-              "Applications": (480, 215),
-              ".background": (180, 900),
-              ".background.tiff": (180, 900),
-              ".fseventsd": (330, 900),
-              ".VolumeIcon.icns": (480, 900),
-              ".Trashes": (630, 900),
-          }
-          PYEOF
-
-          /tmp/dmgbuild-venv/bin/dmgbuild \
-            -s /tmp/dmg-settings.py \
-            "${PRODUCT_NAME}" \
-            "release-assets/${DMG}"
-
-          # 3. Updater manifest (latest.json)
-          cat > release-assets/latest.json <<EOF
-          {
-            "version": "${VERSION}",
-            "notes": "Navigator ${VERSION}",
-            "pub_date": "$(date -u +"%Y-%m-%dT%H:%M:%SZ")",
-            "platforms": {
-              "darwin-aarch64": {
-                "url": "https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/${ARCHIVE}",
-                "sha256": "${SHA256}"
-              }
-            }
-          }
-          EOF
-
-          ls -lh release-assets/
-
-      - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ steps.pkg.outputs.tag }}
-          name: Navigator ${{ steps.pkg.outputs.tag }}
-          generate_release_notes: true
-          files: release-assets/*
+release.yml loaded
