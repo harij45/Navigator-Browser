@@ -114,14 +114,50 @@ jobs:
           tar -czf "release-assets/${ARCHIVE}" -C stage-app "${PRODUCT_NAME}.app"
           SHA256=$(shasum -a 256 "release-assets/${ARCHIVE}" | awk '{print $1}')
 
-          # 2. First-time installer DMG
-          ditto "${APP_BUNDLE}" "stage-dmg/${PRODUCT_NAME}.app"
-          ln -s /Applications "stage-dmg/Applications"
+          # 2. Styled first-time installer DMG (matches scripts/package-mac.sh design headlessly)
           DMG="Navigator_${VERSION}_aarch64.dmg"
-          hdiutil create \
-            -volname "${PRODUCT_NAME}" \
-            -srcfolder stage-dmg \
-            -ov -format UDZO \
+          DMG_BG="src-tauri/icons/dmg-background.tiff"
+          if [[ ! -f "${DMG_BG}" || ( -f "scripts/gen-dmg-bg.swift" && "scripts/gen-dmg-bg.swift" -nt "${DMG_BG}" ) ]]; then
+            mkdir -p /tmp/navigator-dmg-bg
+            swift scripts/gen-dmg-bg.swift /tmp/navigator-dmg-bg/bg-1x.png /tmp/navigator-dmg-bg/bg-2x.png
+            tiffutil -cathidpicheck /tmp/navigator-dmg-bg/bg-1x.png /tmp/navigator-dmg-bg/bg-2x.png -out "${DMG_BG}"
+          fi
+
+          python3 -m venv /tmp/dmgbuild-venv
+          /tmp/dmgbuild-venv/bin/pip install --quiet --upgrade "dmgbuild>=1.6.7"
+
+          cat > /tmp/dmg-settings.py <<PYEOF
+          format = "UDZO"
+          filesystem = "HFS+"
+          compression_level = 9
+          files = ["${APP_BUNDLE}"]
+          symlinks = {"Applications": "/Applications"}
+          icon = "src-tauri/icons/icon.icns"
+          background = "${DMG_BG}"
+          default_view = "icon-view"
+          show_icon_preview = False
+          show_status_bar = False
+          show_tab_view = False
+          show_toolbar = False
+          show_pathbar = False
+          show_sidebar = False
+          window_rect = ((220, 220), (660, 448))
+          icon_size = 128
+          text_size = 13
+          icon_locations = {
+              "${PRODUCT_NAME}.app": (180, 215),
+              "Applications": (480, 215),
+              ".background": (180, 900),
+              ".background.tiff": (180, 900),
+              ".fseventsd": (330, 900),
+              ".VolumeIcon.icns": (480, 900),
+              ".Trashes": (630, 900),
+          }
+          PYEOF
+
+          /tmp/dmgbuild-venv/bin/dmgbuild \
+            -s /tmp/dmg-settings.py \
+            "${PRODUCT_NAME}" \
             "release-assets/${DMG}"
 
           # 3. Updater manifest (latest.json)
