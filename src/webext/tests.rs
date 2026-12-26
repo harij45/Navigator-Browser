@@ -114,6 +114,9 @@ fn normalizes_mv2_and_mv3_manifests_for_wkwebextension() {
     });
     let notes2 = normalize_manifest_for_wkwebextension(&mut mv2);
     assert!(!notes2.is_empty());
+    #[cfg(target_os = "macos")]
+    assert_eq!(mv2["background"]["persistent"], true);
+    #[cfg(not(target_os = "macos"))]
     assert_eq!(mv2["background"]["persistent"], false);
     let perms2: Vec<&str> = mv2["permissions"]
         .as_array()
@@ -121,7 +124,10 @@ fn normalizes_mv2_and_mv3_manifests_for_wkwebextension() {
         .iter()
         .filter_map(|v| v.as_str())
         .collect();
-    assert_eq!(perms2, vec!["storage", "webRequest", "<all_urls>"]);
+    assert_eq!(
+        perms2,
+        vec!["storage", "webRequest", "<all_urls>", "declarativeNetRequest"]
+    );
 }
 
 #[test]
@@ -142,6 +148,76 @@ fn parses_chrome_store_urls() {
         parse_store_install_input("https://example.com/ext/demo.crx").unwrap(),
         StoreInstallTarget::DirectUrl { .. }
     ));
+}
+
+#[test]
+fn normalizes_firefox_manifest_keys_while_keeping_mv3_background_scripts() {
+    let mut ff_mv3 = serde_json::json!({
+        "manifest_version": 3,
+        "name": "Firefox Add-on",
+        "version": "2.0",
+        "browser_specific_settings": {
+            "gecko": { "id": "addon@example.com", "strict_min_version": "109.0" }
+        },
+        "sidebar_action": { "default_panel": "sidebar.html" },
+        "background": { "scripts": ["background.js"] },
+        "permissions": ["storage", "tabs", "contextualIdentities"]
+    });
+    let notes = normalize_manifest_for_wkwebextension(&mut ff_mv3);
+    assert!(!notes.is_empty());
+    assert!(ff_mv3.get("browser_specific_settings").is_none());
+    assert!(ff_mv3.get("sidebar_action").is_none());
+    assert_eq!(ff_mv3["background"]["scripts"], serde_json::json!(["background.js"]));
+    let perms: Vec<&str> = ff_mv3["permissions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v.as_str())
+        .collect();
+    assert_eq!(perms, vec!["storage", "tabs"]);
+}
+
+#[test]
+fn sanitizes_empty_manifest_commands_and_bridges_mv2_webrequestblocking() {
+    let mut ubo_mv2 = serde_json::json!({
+        "manifest_version": 2,
+        "name": "uBlock Origin",
+        "version": "1.78.2",
+        "background": { "page": "background.html" },
+        "permissions": ["storage", "webRequest", "webRequestBlocking", "<all_urls>"],
+        "commands": {
+            "_execute_browser_action": {},
+            "launch-element-zapper": {
+                "suggested_key": { "default": "", "mac": "" },
+                "description": "Enter element zapper mode"
+            },
+            "launch-logger": {
+                "suggested_key": { "default": "Alt+Shift+L", "mac": "" },
+                "description": "Open logger"
+            },
+            "broken-empty": {
+                "suggested_key": { "default": "" }
+            }
+        }
+    });
+    let notes = normalize_manifest_for_wkwebextension(&mut ubo_mv2);
+    assert!(notes.iter().any(|n| n.contains("commands")));
+    assert!(notes.iter().any(|n| n.contains("declarativeNetRequest")));
+    assert!(ubo_mv2["commands"].get("_execute_browser_action").is_none());
+    assert!(ubo_mv2["commands"]["launch-element-zapper"].get("suggested_key").is_none());
+    assert_eq!(
+        ubo_mv2["commands"]["launch-logger"]["suggested_key"],
+        serde_json::json!({ "default": "Alt+Shift+L" })
+    );
+    assert!(ubo_mv2["commands"].get("broken-empty").is_none());
+    let perms: Vec<&str> = ubo_mv2["permissions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v.as_str())
+        .collect();
+    assert!(perms.contains(&"declarativeNetRequest"));
+    assert!(!perms.contains(&"webRequestBlocking"));
 }
 
 #[test]
@@ -224,7 +300,35 @@ fn resolves_native_host_manifest_and_matches_origins() {
     .is_none());
 
     assert!(resolve_native_host_manifest("../bad", &[hosts_dir.clone()]).is_err());
-    assert!(resolve_native_host_manifest("com.example.missing", &[hosts_dir]).is_err());
+    assert!(resolve_native_host_manifest("com.example.missing", &[hosts_dir.clone()]).is_err());
+
+    // Firefox manifest with `allowed_extensions` in a second directory (e.g. Mozilla/NativeMessagingHosts)
+    let mozilla_dir = base.join("MozillaNativeMessagingHosts");
+    std::fs::create_dir_all(&mozilla_dir).unwrap();
+    let ff_manifest = serde_json::json!({
+        "name": "com.example.demo",
+        "description": "Demo Firefox native host",
+        "path": exec_path.to_string_lossy(),
+        "type": "stdio",
+        "allowed_extensions": ["{b9db16a4-6edc-47ec-a1f4-b86292ed211d}"]
+    });
+    std::fs::write(
+        mozilla_dir.join("com.example.demo.json"),
+        serde_json::to_string(&ff_manifest).unwrap(),
+    )
+    .unwrap();
+
+    // Even when the Chrome dir comes first and forbids the Firefox caller,
+    // resolve_native_host_for_candidates continues to the Mozilla dir and matches allowed_extensions.
+    let (ff_exec, ff_matched) = resolve_native_host_for_candidates(
+        "com.example.demo",
+        &[hosts_dir, mozilla_dir],
+        &["chrome-extension://ext-ff/".to_string()],
+        &["{b9db16a4-6edc-47ec-a1f4-b86292ed211d}".to_string()],
+    )
+    .unwrap();
+    assert_eq!(ff_exec, exec_path);
+    assert_eq!(ff_matched, "{b9db16a4-6edc-47ec-a1f4-b86292ed211d}");
 
     let _ = std::fs::remove_dir_all(&base);
 }
@@ -460,6 +564,203 @@ globalThis.chrome = chromeObj;
         assert!(
             output.status.success(),
             "permissions compat test failed: stdout={} stderr={}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
+#[test]
+fn self_heals_installed_mv2_extension_and_injects_bg_and_content_shims() {
+    let base = std::env::temp_dir().join(format!(
+        "wb-webext-mv2-heal-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    std::fs::create_dir_all(base.join("js")).unwrap();
+    std::fs::write(
+        base.join("background.html"),
+        "<!doctype html><html><head><title>BG</title></head><body><script src=\"js/bg.js\"></script></body></html>",
+    )
+    .unwrap();
+    std::fs::write(base.join("js/bg.js"), "console.log('bg');\n").unwrap();
+    std::fs::write(base.join("js/vapi-client.js"), "").unwrap();
+    std::fs::write(base.join("js/contentscript.js"), "").unwrap();
+
+    // Original manifest has MV2 persistent background + content scripts
+    let orig_manifest = serde_json::json!({
+        "manifest_version": 2,
+        "name": "uBlock Origin Test",
+        "version": "1.62.0",
+        "background": { "page": "background.html", "persistent": true },
+        "permissions": ["storage", "webRequest", "webRequestBlocking", "<all_urls>"],
+        "content_scripts": [
+            { "matches": ["<all_urls>"], "js": ["js/vapi-client.js", "js/contentscript.js"] },
+            { "matches": ["<all_urls>"], "js": ["js/main.js"], "world": "MAIN" }
+        ]
+    });
+    std::fs::write(
+        base.join("manifest.orig.json"),
+        serde_json::to_string_pretty(&orig_manifest).unwrap(),
+    )
+    .unwrap();
+
+    // Stale manifest.json on disk from earlier build forced persistent: false
+    let mut stale_manifest = orig_manifest.clone();
+    stale_manifest["background"]["persistent"] = serde_json::json!(false);
+    std::fs::write(
+        base.join("manifest.json"),
+        serde_json::to_string_pretty(&stale_manifest).unwrap(),
+    )
+    .unwrap();
+
+    let notes1 = ensure_extension_compat_files(&base);
+    assert!(!notes1.is_empty());
+    let healed: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(base.join("manifest.json")).unwrap())
+            .unwrap();
+    #[cfg(target_os = "macos")]
+    assert_eq!(healed["background"]["persistent"], true);
+    assert_eq!(
+        healed["content_scripts"][0]["js"][0].as_str(),
+        Some(CONTENT_EXT_COMPAT_FILENAME)
+    );
+    // MAIN world script must not receive the isolated-world prelude
+    assert_eq!(healed["content_scripts"][1]["js"][0].as_str(), Some("js/main.js"));
+
+    let bg_html = std::fs::read_to_string(base.join("background.html")).unwrap();
+    assert!(bg_html.contains(&format!("<script src=\"/{CHROME_EXT_COMPAT_FILENAME}\"></script>")));
+    assert!(base.join("background.html.__wb_orig").is_file());
+    assert!(base.join(CONTENT_EXT_COMPAT_FILENAME).is_file());
+
+    // Syntax check __wb_content_compat.js
+    if let Ok(status) = std::process::Command::new("node")
+        .arg("--check")
+        .arg(base.join(CONTENT_EXT_COMPAT_FILENAME))
+        .status()
+    {
+        assert!(status.success(), "CONTENT_EXT_COMPAT_JS failed node --check");
+    }
+
+    // Second pass must be 100% idempotent
+    let notes2 = ensure_extension_compat_files(&base);
+    assert!(notes2.is_empty(), "expected idempotent second pass, got: {notes2:?}");
+
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn compat_shim_batches_safe_dnr_rules_and_matches_bare_domains_in_contentscripts() {
+    let script = format!(
+        r#"
+const dnrCalls = [];
+const regCalls = [];
+const execCalls = [];
+const listeners = {{ onBeforeRequest: [], onCommitted: [], onUpdated: [] }};
+
+const makeMockEvent = list => ({{
+  addListener(fn) {{ list.push(fn); }},
+  removeListener(fn) {{ const i = list.indexOf(fn); if (i >= 0) list.splice(i, 1); }},
+  hasListener(fn) {{ return list.includes(fn); }},
+}});
+
+globalThis.window = globalThis;
+globalThis.chrome = {{
+  runtime: {{ id: 'ubo-test', getManifest: () => ({{ manifest_version: 2 }}) }},
+  webRequest: {{ onBeforeRequest: makeMockEvent(listeners.onBeforeRequest) }},
+  webNavigation: {{ onCommitted: makeMockEvent(listeners.onCommitted) }},
+  tabs: {{
+    onUpdated: makeMockEvent(listeners.onUpdated),
+    executeScript(tabId, details) {{ execCalls.push({{ tabId, details }}); return Promise.resolve(); }},
+    insertCSS() {{ return Promise.resolve(); }},
+  }},
+  scripting: {{
+    registerContentScripts(scripts) {{ regCalls.push(scripts); return Promise.resolve(); }},
+    unregisterContentScripts() {{ return Promise.resolve(); }},
+  }},
+  declarativeNetRequest: {{
+    updateSessionRules(opts) {{ dnrCalls.push(opts); return Promise.resolve(); }},
+  }},
+}};
+globalThis.browser = globalThis.chrome;
+
+{CHROME_EXT_COMPAT_JS}
+
+(async () => {{
+  const assert = (cond, msg) => {{ if (!cond) {{ console.error(msg); process.exit(1); }} }};
+
+  // 1. Register contentScript with BOTH file (leading slash) and inline code for *://*.youtube.com/*
+  await browser.contentScripts.register({{
+    matches: ['*://*.youtube.com/*'],
+    js: [{{ file: '/js/scriptlet.js' }}, {{ code: 'window.__x=1;' }}],
+  }});
+  assert(regCalls.length === 1, 'file script should be registered via scripting.registerContentScripts');
+  const regJs = regCalls[0][0].js;
+  assert(
+    JSON.stringify(regJs) === JSON.stringify(['__wb_content_compat.js', 'js/scriptlet.js']),
+    'expected compat prelude + normalized relative path, got ' + JSON.stringify(regJs)
+  );
+
+  // Simulate both onCommitted and tabs.onUpdated firing simultaneously on bare domain + www subdomain
+  for (const fn of listeners.onCommitted) fn({{ tabId: 7, frameId: 0, url: 'https://youtube.com/watch?v=1' }});
+  for (const fn of listeners.onUpdated) fn(7, {{ status: 'loading', url: 'https://youtube.com/watch?v=1' }}, {{}});
+  for (const fn of listeners.onCommitted) fn({{ tabId: 8, frameId: 0, url: 'https://www.youtube.com/watch?v=2' }});
+  assert(execCalls.length === 2, 'expected 1 bare-domain + 1 www injection (no duplicate), got ' + execCalls.length);
+
+  // 2. Fire 20 rapid YouTube-like blocking calls with metacharacters + redirect decisions
+  chrome.webRequest.onBeforeRequest.addListener(
+    details => {{
+      if (details.url.includes('ext-redir')) return {{ redirectUrl: 'webkit-extension://abc/web_accessible_resources/noop.js' }};
+      if (details.url.includes('about-redir')) return {{ redirectUrl: 'about:blank' }};
+      return {{ cancel: true }};
+    }},
+    {{ urls: ['<all_urls>'] }},
+    ['blocking']
+  );
+  const cb = listeners.onBeforeRequest[0];
+  for (let i = 0; i < 20; i++) {{
+    cb({{ url: `https://www.youtube.com/pagead/adview?cmt=${{i}}&foo=a|b^c*d`, type: 'xmlhttprequest' }});
+  }}
+  cb({{ url: 'https://www.youtube.com/ext-redir/test.js', type: 'script' }});
+  cb({{ url: 'https://www.youtube.com/about-redir/test.html', type: 'sub_frame' }});
+
+  // Immediately after burst, 0 synchronous DNR calls should have been fired (debounced).
+  assert(dnrCalls.length === 0, 'DNR updates must be debounced, got immediate count ' + dnrCalls.length);
+
+  await new Promise(r => setTimeout(r, 500));
+  assert(dnrCalls.length === 1, 'expected 1 batched updateSessionRules call, got ' + dnrCalls.length);
+  const added = dnrCalls[0].addRules || [];
+  assert(added.length > 0 && added.length <= 5, 'expected promoted compact rule set, got ' + added.length);
+
+  for (const rule of added) {{
+    const uf = rule.condition && rule.condition.urlFilter;
+    assert(typeof uf === 'string' && uf.startsWith('|'), 'urlFilter must be start-anchored: ' + uf);
+    const body = uf.slice(1);
+    assert(!/[*|^]/.test(body), 'urlFilter body must not contain raw metacharacters: ' + uf);
+  }}
+  assert(
+    added.some(r => r.condition.urlFilter === '|https://www.youtube.com/pagead/adview'),
+    'expected repeated /pagead/adview query pings to promote to origin+path rule'
+  );
+  assert(
+    added.some(r => r.action.type === 'redirect' && r.action.redirect.extensionPath === '/web_accessible_resources/noop.js'),
+    'expected extension redirect URL to convert to redirect.extensionPath'
+  );
+  assert(
+    added.some(r => r.condition.urlFilter.includes('about-redir') && r.action.type === 'block'),
+    'expected about:blank redirect to fall back safely to block'
+  );
+}})().catch(e => {{ console.error(e); process.exit(1); }});
+"#
+    );
+
+    if let Ok(output) = std::process::Command::new("node")
+        .arg("-e")
+        .arg(&script)
+        .output()
+    {
+        assert!(
+            output.status.success(),
+            "DNR batching / contentScripts compat test failed: stdout={} stderr={}",
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         );

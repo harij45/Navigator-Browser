@@ -36,6 +36,7 @@ pub enum ContextMenuAction {
     TranslateSelection,
     FindInPage,
     PrintPage,
+    ViewPageSource,
     TogglePictureInPicture,
     CaptureFullPage,
     CaptureSelection,
@@ -152,6 +153,20 @@ pub struct SavedCredential {
     pub password: String,
 }
 
+#[derive(Debug, Clone)]
+pub struct ClosedTabMenuEntry {
+    pub title: String,
+    pub url: String,
+    pub closed_index: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClosedTabMenuAction {
+    ReopenLast,
+    Reopen(usize),
+    ClearAll,
+}
+
 
 #[cfg(target_os = "macos")]
 mod mac;
@@ -162,20 +177,26 @@ mod stub;
 pub use mac::{
     activate_app_native, animate_webview_card_appearance, animate_webview_layer,
     apply_pip_and_fullscreen_to_config_on_main, apply_webview_browser_settings,
-    bring_webview_to_front, capture_webview_screenshot_native, cleanup_ns_window_fullscreen_state,
+    attach_cached_content_blocker_on_main,
+    bring_webview_to_front, capture_webview_screenshot_native,
+    capture_webview_viewport_slice_native, cleanup_ns_window_fullscreen_state,
     cleanup_webview_native, clear_service_worker_registrations_native, clear_website_data_native,
     collect_webview_pids_native, configure_child_webview_autoresizing, configure_macos_traffic_lights,
     configure_macos_window_chrome_and_fullscreen,
     configure_tab_webview_native, copy_text_to_clipboard_native, count_cookies_for_host_native,
     current_mouse_screen_pos_and_buttons_native, current_mouse_screen_pos_and_buttons_on_main,
-    default_safari_ua, detected_safari_version, enter_pip_for_tab_native, exit_pip_for_tab_native,
+    decode_png_rgba_native, default_safari_ua, detect_system_dark_mode_native,
+    detected_safari_version,
+    enter_pip_for_tab_native, escape_back_trap_webview_native, exit_pip_for_tab_native,
     get_cookie_header_for_url_native, get_default_browser_status_native,
+    go_back_webview_native, go_forward_webview_native, hard_reload_webview_native,
     inspect_webview_certificate_native, install_webview_drag_drop_hook, install_webview_ui_delegate,
     is_cursor_inside_webview_native, is_ns_window_fullscreen,
     is_ns_window_fullscreen_transitioning, is_ns_window_on_active_space,
     is_webview_fullscreen_native_sync, is_webview_in_pip_native_sync, is_webview_non_persistent_native,
     keep_webview_awake_for_media_native, keychain_delete_credential_native,
-    keychain_find_credentials_native, keychain_list_credentials_for_host_native,
+    keychain_find_credentials_native, keychain_get_credential_password_native,
+    keychain_list_all_credentials_native, keychain_list_credentials_for_host_native,
     keychain_save_credential_native,
     list_direct_child_pids_native, list_website_data_domains_native, load_file_url_native,
     nettop_monitor_pid_native,
@@ -183,22 +204,31 @@ pub use mac::{
     pause_webview_media_if_not_pip_native, pause_webview_media_native,
     pick_download_folder_native, pick_export_bookmarks_html_native,
     pick_home_background_image_native, pick_import_bookmarks_html_native,
-    pick_save_path_native, prompt_site_permission_native, read_webview_progress_native,
+    pick_save_path_native, prewarm_webkit_networking_native, prompt_site_permission_native,
+    read_webview_progress_native,
     register_active_space_change_observer, register_app_hide_observers,
     register_context_menu_action_handler,
     register_context_menu_download_handler, register_context_menu_info_provider,
     register_file_drop_callback,
-    register_http_download_callback, register_navigation_idle_callback,
-    register_shift_escape_monitor, register_site_permission_callbacks, request_set_default_browser_native,
+    register_http_download_callback, register_nav_history_state_callback,
+    register_navigation_idle_callback,
+    register_shift_escape_monitor, register_site_permission_callbacks,
+    register_system_theme_observer,
+    release_prewarm_webkit_webview_native, reload_webview_native,
+    reposition_macos_traffic_lights, request_set_default_browser_native,
     reset_shared_private_website_data_store_native, safari_application_name_for_ua,
     sample_process_network_native, sample_process_rusage_native, sample_tab_page_metrics_native,
-    send_webview_to_back, set_macos_traffic_lights_hidden, set_media_capture_permissions,
+    send_webview_to_back, set_https_only_mode_native, set_macos_traffic_lights_hidden,
+    set_media_capture_permissions,
     set_webview_border_alpha,
-    set_webview_page_zoom_native, shared_ephemeral_website_data_store_on_main,
+    set_webview_page_zoom_native, set_window_appearance_native, shared_ephemeral_website_data_store_on_main,
     shared_private_website_data_store_on_main,
-    show_tab_context_menu_native, show_webview_certificate_panel_native,
-    stop_loading_webview_native, stop_process_network_monitor_native,
-    style_webview_card, system_hardware_info_native,
+    show_back_forward_menu_native, show_closed_tabs_menu_native, show_tab_context_menu_native,
+    show_webview_certificate_panel_native,
+    stitch_vertical_png_tiles_native, stop_loading_webview_native,
+    stop_process_network_monitor_native,
+    style_webview_card, sync_content_blocker_native, sync_webview_nav_state_native,
+    system_hardware_info_native,
     toggle_picture_in_picture_native, trash_file_native,
 };
 

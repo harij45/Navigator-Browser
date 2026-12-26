@@ -155,9 +155,18 @@ pub struct BrowserSettings {
     pub downloads: DownloadSettings,
 
     // 6. Appearance
+    pub theme: String, // "system" | "dark" | "light"
     pub show_bookmarks_bar: bool,
     pub home_background_image: String, // stored filename inside data_dir ("" => none)
     pub home_background_name: String,  // original display filename ("" => none)
+
+    // 7. Privacy & Security
+    pub content_blocker_enabled: bool,
+    pub content_blocker_allowlist: Vec<String>,
+    pub https_only_mode: bool,
+
+    // 8. Updates
+    pub update_repo: String, // "owner/repo" on GitHub Releases
 }
 
 impl Default for BrowserSettings {
@@ -180,9 +189,14 @@ impl Default for BrowserSettings {
             pause_media_on_blur: true,
             cache_size_limit_mb: 500,
             downloads: DownloadSettings::default(),
+            theme: "dark".to_string(),
             show_bookmarks_bar: false,
             home_background_image: String::new(),
             home_background_name: String::new(),
+            content_blocker_enabled: true,
+            content_blocker_allowlist: Vec::new(),
+            https_only_mode: false,
+            update_repo: String::new(),
         }
     }
 }
@@ -233,6 +247,39 @@ impl BrowserSettings {
         if self.downloads.toast_auto_hide_secs > 30 {
             self.downloads.toast_auto_hide_secs = 30;
         }
+        if !matches!(self.theme.as_str(), "system" | "dark" | "light") {
+            self.theme = "dark".to_string();
+        }
+        {
+            let mut seen = std::collections::HashSet::new();
+            let mut clean_list = Vec::new();
+            for raw in &self.content_blocker_allowlist {
+                let h = raw
+                    .trim()
+                    .trim_start_matches("http://")
+                    .trim_start_matches("https://")
+                    .split('/')
+                    .next()
+                    .unwrap_or("")
+                    .trim()
+                    .trim_start_matches('.')
+                    .trim_end_matches('.')
+                    .to_ascii_lowercase();
+                if h.is_empty()
+                    || h.len() > 253
+                    || h.chars().any(|c| c.is_whitespace() || c == '\\' || c == '*')
+                {
+                    continue;
+                }
+                if seen.insert(h.clone()) {
+                    clean_list.push(h);
+                    if clean_list.len() >= 500 {
+                        break;
+                    }
+                }
+            }
+            self.content_blocker_allowlist = clean_list;
+        }
         self.home_background_image = sanitize_home_bg_stored_name(&self.home_background_image)
             .unwrap_or_default();
         self.home_background_name = if self.home_background_image.is_empty() {
@@ -244,6 +291,7 @@ impl BrowserSettings {
                 .take(256)
                 .collect()
         };
+        self.update_repo = crate::updater::sanitize_github_repo(&self.update_repo);
     }
 
     pub fn effective_user_agent<'a>(&'a self, safari_default: &'a str) -> &'a str {

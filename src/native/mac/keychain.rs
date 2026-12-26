@@ -266,6 +266,85 @@ pub fn keychain_find_credentials_native(host: &str) -> Vec<SavedCredential> {
     }
 }
 
+pub fn keychain_list_all_credentials_native() -> Vec<SavedCredentialSummary> {
+    unsafe {
+        let Some(query) = OwnedMutableDict::new() else {
+            return Vec::new();
+        };
+        let Some(cf_comment) = make_cf_string(NAVIGATOR_KEYCHAIN_COMMENT) else {
+            return Vec::new();
+        };
+        query.set(kSecClass, kSecClassInternetPassword);
+        query.set(kSecAttrComment, cf_comment.as_ptr());
+        query.set(kSecReturnAttributes, kCFBooleanTrue);
+        query.set(kSecMatchLimit, kSecMatchLimitAll);
+
+        let mut result: CFTypeRef = std::ptr::null();
+        let status = SecItemCopyMatching(query.as_dict(), &mut result);
+        if status != ERR_SEC_SUCCESS || result.is_null() {
+            return Vec::new();
+        }
+        let Some(owned_res) = OwnedCF::from_ptr(result) else {
+            return Vec::new();
+        };
+        let arr = owned_res.as_ptr() as CFArrayRef;
+        let count = CFArrayGetCount(arr);
+        let mut seen = std::collections::HashSet::new();
+        let mut out = Vec::new();
+        for i in 0..count {
+            let dict = CFArrayGetValueAtIndex(arr, i) as CFDictionaryRef;
+            if dict.is_null() {
+                continue;
+            }
+            let host_ptr = CFDictionaryGetValue(dict, kSecAttrServer) as CFStringRef;
+            let acct_ptr = CFDictionaryGetValue(dict, kSecAttrAccount) as CFStringRef;
+            if let (Some(host), Some(username)) =
+                (cf_string_to_rust(host_ptr), cf_string_to_rust(acct_ptr))
+            {
+                let h = normalize_host(&host);
+                let u = username.trim().to_string();
+                if !h.is_empty() && !u.is_empty() && seen.insert((h.clone(), u.clone())) {
+                    out.push(SavedCredentialSummary { host: h, username: u });
+                }
+            }
+        }
+        out.sort_by(|a, b| {
+            a.host
+                .to_lowercase()
+                .cmp(&b.host.to_lowercase())
+                .then_with(|| a.username.to_lowercase().cmp(&b.username.to_lowercase()))
+        });
+        out
+    }
+}
+
+pub fn keychain_get_credential_password_native(host: &str, username: &str) -> Option<String> {
+    let clean_host = normalize_host(host);
+    let clean_user = username.trim();
+    if clean_host.is_empty() || clean_user.is_empty() {
+        return None;
+    }
+    unsafe {
+        let query = OwnedMutableDict::new()?;
+        let cf_host = make_cf_string(&clean_host)?;
+        let cf_user = make_cf_string(clean_user)?;
+        let cf_comment = make_cf_string(NAVIGATOR_KEYCHAIN_COMMENT)?;
+        query.set(kSecClass, kSecClassInternetPassword);
+        query.set(kSecAttrServer, cf_host.as_ptr());
+        query.set(kSecAttrAccount, cf_user.as_ptr());
+        query.set(kSecAttrComment, cf_comment.as_ptr());
+        query.set(kSecReturnData, kCFBooleanTrue);
+
+        let mut result: CFTypeRef = std::ptr::null();
+        let status = SecItemCopyMatching(query.as_dict(), &mut result);
+        if status != ERR_SEC_SUCCESS || result.is_null() {
+            return None;
+        }
+        let owned_res = OwnedCF::from_ptr(result)?;
+        cf_data_to_string(owned_res.as_ptr() as CFDataRef)
+    }
+}
+
 pub fn keychain_list_credentials_for_host_native(host: &str) -> Vec<SavedCredentialSummary> {
     let clean_host = normalize_host(host);
     if clean_host.is_empty() {

@@ -95,7 +95,14 @@ pub fn emit_chrome_state_snapshot_for_window(
     snapshot: &ChromeStateSnapshot,
 ) {
     let _ = app.emit_to(win_wv_label(win_id, "browser-bar"), "chrome-state", snapshot.clone());
-    let _ = app.emit_to(win_wv_label(win_id, "browser-home"), "chrome-state", snapshot.clone());
+    let active_is_home = snapshot
+        .active_tab
+        .as_ref()
+        .map(|t| t.is_home())
+        .unwrap_or(true);
+    if active_is_home {
+        let _ = app.emit_to(win_wv_label(win_id, "browser-home"), "chrome-state", snapshot.clone());
+    }
     if crate::is_tab_popover_visible_for(win_id) {
         let _ = app.emit_to(
             win_wv_label(win_id, "tab-popover"),
@@ -331,6 +338,21 @@ pub async fn tab_bridge_request(
             let _ = crate::cycle_tab_in_window(&app, state.inner(), &win_id, delta);
             Ok(json!({ "ok": true }))
         }
+        "BACK_TRAP_DETECTED" => {
+            let trapped_url = message
+                .get("trappedUrl")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let via_url = message
+                .get("viaUrl")
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+            crate::native::escape_back_trap_webview_native(&webview, trapped_url, via_url);
+            Ok(json!({ "ok": true }))
+        }
         "PAGE_NAVIGATED" => {
             let reported_url = message
                 .get("url")
@@ -415,7 +437,14 @@ pub async fn tab_bridge_request(
             if changed {
                 state.persist_session_for_window(&win_id);
                 emit_chrome_state_for_window(&app, &state, &win_id);
+                let mut ext_props =
+                    crate::webext::tab_props::URL | crate::webext::tab_props::TITLE;
+                if origin_changed_zoom.is_some() {
+                    ext_props |= crate::webext::tab_props::ZOOM_FACTOR;
+                }
+                crate::webext::notify_tab_properties_changed_native(&app, tab_id.clone(), ext_props);
             }
+            crate::native::sync_webview_nav_state_native(&webview);
             Ok(json!({ "ok": true, "muted": is_muted }))
         }
         "REQUEST_SITE_PERMISSION" => {
@@ -554,7 +583,7 @@ pub async fn tab_bridge_request(
             }))
         }
         "WEBEXT_STORE_INSTALL" => {
-            // Only allow store-initiated 1-click installs from Chrome Web Store tabs.
+            // Only allow store-initiated 1-click installs from Chrome Web Store or Firefox Add-ons tabs.
             let tab_host = webview
                 .url()
                 .ok()
@@ -569,10 +598,13 @@ pub async fn tab_bridge_request(
                 .unwrap_or_default();
             let is_trusted_store = matches!(
                 tab_host.as_str(),
-                "chromewebstore.google.com" | "chrome.google.com"
+                "chromewebstore.google.com" | "chrome.google.com" | "addons.mozilla.org"
             );
             if !is_trusted_store {
-                return Err("Store install is only permitted from the Chrome Web Store.".to_string());
+                return Err(
+                    "Store install is only permitted from the Chrome Web Store or Firefox Add-ons."
+                        .to_string(),
+                );
             }
             let raw_url = message
                 .get("url")
@@ -582,16 +614,19 @@ pub async fn tab_bridge_request(
             if raw_url.is_empty() {
                 return Err("Missing extension store URL.".to_string());
             }
-            // Ensure the requested install URL itself points to the Chrome Web Store
+            // Ensure the requested install URL itself points to a trusted store
             let install_host = Url::parse(raw_url)
                 .ok()
                 .and_then(|u| u.host_str().map(|h| h.to_ascii_lowercase()))
                 .unwrap_or_default();
             if !matches!(
                 install_host.as_str(),
-                "chromewebstore.google.com" | "chrome.google.com"
+                "chromewebstore.google.com" | "chrome.google.com" | "addons.mozilla.org"
             ) {
-                return Err("Store install URL must belong to the Chrome Web Store.".to_string());
+                return Err(
+                    "Store install URL must belong to the Chrome Web Store or Firefox Add-ons."
+                        .to_string(),
+                );
             }
             let (record, _runtime) =
                 crate::install_store_extension_from_url(&app, state.inner(), raw_url).await?;
@@ -698,7 +733,23 @@ pub async fn tab_bridge_request(
             }
             let host_clone = host.clone();
             let creds = tokio::task::spawn_blocking(move || {
-                crate::native::keychain_find_credentials_native(&host_clone)
+                let mut out = crate::native::keychain_find_credentials_native(&host_clone);
+                let alt_host = if let Some(stripped) = host_clone.strip_prefix("www.") {
+                    stripped.to_string()
+                } else {
+                    format!("www.{host_clone}")
+                };
+                if !alt_host.is_empty() && alt_host != host_clone {
+                    for c in crate::native::keychain_find_credentials_native(&alt_host) {
+                        if !out
+                            .iter()
+                            .any(|e| e.username == c.username && e.password == c.password)
+                        {
+                            out.push(c);
+                        }
+                    }
+                }
+                out
             })
             .await
             .unwrap_or_default();

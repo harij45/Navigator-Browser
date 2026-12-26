@@ -9,6 +9,7 @@ use url::Url;
 #[serde(rename_all = "lowercase")]
 pub enum DownloadState {
     Downloading,
+    Paused,
     Completed,
     Failed,
     Canceled,
@@ -33,6 +34,10 @@ pub struct DownloadItem {
     pub error: Option<String>,
     pub started_at: String,
     pub finished_at: Option<String>,
+    #[serde(default)]
+    pub accepts_ranges: bool,
+    #[serde(default)]
+    pub part_path: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -48,6 +53,7 @@ pub struct DownloadsSnapshot {
 pub struct DownloadManager {
     pub items: Mutex<Vec<DownloadItem>>,
     pub cancel_flags: Mutex<HashMap<String, Arc<AtomicBool>>>,
+    pub pause_flags: Mutex<HashMap<String, Arc<AtomicBool>>>,
     pub history_path: PathBuf,
     pub persist: bool,
     pub has_session_downloads: AtomicBool,
@@ -68,11 +74,30 @@ impl DownloadManager {
         let mut modified = false;
         for item in &mut items {
             if item.state == DownloadState::Downloading {
-                item.state = DownloadState::Failed;
-                item.error = Some("Interrupted when app closed.".to_string());
+                if item
+                    .part_path
+                    .as_deref()
+                    .is_some_and(|p| Path::new(p).is_file())
+                {
+                    item.state = DownloadState::Paused;
+                    item.error = None;
+                } else {
+                    item.state = DownloadState::Failed;
+                    item.error = Some("Interrupted when app closed.".to_string());
+                }
                 item.speed_bps = 0.0;
                 item.eta_seconds = None;
                 modified = true;
+            } else if item.state == DownloadState::Paused {
+                if !item
+                    .part_path
+                    .as_deref()
+                    .is_some_and(|p| Path::new(p).is_file())
+                {
+                    item.state = DownloadState::Failed;
+                    item.error = Some("Partial file is no longer available.".to_string());
+                    modified = true;
+                }
             }
         }
         if persist && modified {
@@ -81,6 +106,7 @@ impl DownloadManager {
         Self {
             items: Mutex::new(items),
             cancel_flags: Mutex::new(HashMap::new()),
+            pause_flags: Mutex::new(HashMap::new()),
             history_path,
             persist,
             has_session_downloads: AtomicBool::new(false),
@@ -91,7 +117,7 @@ impl DownloadManager {
         let items = self.items.lock().unwrap().clone();
         let active_count = items
             .iter()
-            .filter(|i| i.state == DownloadState::Downloading)
+            .filter(|i| matches!(i.state, DownloadState::Downloading | DownloadState::Paused))
             .count();
         DownloadsSnapshot {
             items,
@@ -120,9 +146,16 @@ impl DownloadManager {
     pub fn insert_item(&self, item: DownloadItem) -> Arc<AtomicBool> {
         self.has_session_downloads.store(true, Ordering::SeqCst);
         let cancel = Arc::new(AtomicBool::new(false));
+        let pause = Arc::new(AtomicBool::new(false));
         {
-            let mut flags = self.cancel_flags.lock().unwrap();
-            flags.insert(item.id.clone(), cancel.clone());
+            self.cancel_flags
+                .lock()
+                .unwrap()
+                .insert(item.id.clone(), cancel.clone());
+            self.pause_flags
+                .lock()
+                .unwrap()
+                .insert(item.id.clone(), pause);
         }
         let snapshot = {
             let mut items = self.items.lock().unwrap();
@@ -136,6 +169,83 @@ impl DownloadManager {
             save_history_async(self.history_path.clone(), snapshot);
         }
         cancel
+    }
+
+    pub fn pause_flag_for(&self, id: &str) -> Arc<AtomicBool> {
+        let mut flags = self.pause_flags.lock().unwrap();
+        flags
+            .entry(id.to_string())
+            .or_insert_with(|| Arc::new(AtomicBool::new(false)))
+            .clone()
+    }
+
+    pub fn request_pause(&self, id: &str) -> bool {
+        if let Some(flag) = self.pause_flags.lock().unwrap().get(id) {
+            flag.store(true, Ordering::SeqCst);
+            return true;
+        }
+        false
+    }
+
+    pub fn mark_paused(&self, id: &str, downloaded: u64, total: Option<u64>) {
+        self.cancel_flags.lock().unwrap().remove(id);
+        self.pause_flags.lock().unwrap().remove(id);
+        let snapshot = {
+            let mut items = self.items.lock().unwrap();
+            if let Some(item) = items.iter_mut().find(|i| i.id == id) {
+                item.state = DownloadState::Paused;
+                item.downloaded_bytes = downloaded;
+                if total.is_some() {
+                    item.total_bytes = total;
+                }
+                item.speed_bps = 0.0;
+                item.eta_seconds = None;
+                item.error = None;
+            }
+            items.clone()
+        };
+        if self.persist {
+            save_history_async(self.history_path.clone(), snapshot);
+        }
+    }
+
+    pub fn prepare_resume(&self, id: &str) -> Option<(DownloadItem, Arc<AtomicBool>, Arc<AtomicBool>)> {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let pause = Arc::new(AtomicBool::new(false));
+        let (item, snapshot) = {
+            let mut items = self.items.lock().unwrap();
+            let it = items.iter_mut().find(|i| i.id == id)?;
+            if it.state != DownloadState::Paused {
+                return None;
+            }
+            it.state = DownloadState::Downloading;
+            it.error = None;
+            it.speed_bps = 0.0;
+            it.eta_seconds = None;
+            let cloned = it.clone();
+            (cloned, items.clone())
+        };
+        self.has_session_downloads.store(true, Ordering::SeqCst);
+        self.cancel_flags
+            .lock()
+            .unwrap()
+            .insert(id.to_string(), cancel.clone());
+        self.pause_flags
+            .lock()
+            .unwrap()
+            .insert(id.to_string(), pause.clone());
+        if self.persist {
+            save_history_async(self.history_path.clone(), snapshot);
+        }
+        Some((item, cancel, pause))
+    }
+
+    pub fn set_transfer_paths(&self, id: &str, part_path: Option<&Path>, accepts_ranges: bool) {
+        let mut items = self.items.lock().unwrap();
+        if let Some(item) = items.iter_mut().find(|i| i.id == id) {
+            item.part_path = part_path.map(|p| p.to_string_lossy().to_string());
+            item.accepts_ranges = accepts_ranges;
+        }
     }
 
     pub fn update_progress(
@@ -195,6 +305,7 @@ impl DownloadManager {
         error: Option<String>,
     ) {
         self.cancel_flags.lock().unwrap().remove(id);
+        self.pause_flags.lock().unwrap().remove(id);
         let snapshot = {
             let mut items = self.items.lock().unwrap();
             if let Some(item) = items.iter_mut().find(|i| i.id == id) {
@@ -203,6 +314,9 @@ impl DownloadManager {
                 item.eta_seconds = None;
                 item.error = error;
                 item.finished_at = Some(chrono::Utc::now().to_rfc3339());
+                if matches!(state, DownloadState::Completed | DownloadState::Canceled) {
+                    item.part_path = None;
+                }
                 if let Some(p) = final_path {
                     if let Some(name) = p.file_name().and_then(|s| s.to_str()) {
                         item.filename = name.to_string();
@@ -228,7 +342,31 @@ impl DownloadManager {
             flag.store(true, Ordering::SeqCst);
             return true;
         }
-        false
+        // Handle canceling a Paused download directly (clean up .part file)
+        let part_to_remove = {
+            let mut items = self.items.lock().unwrap();
+            if let Some(item) = items.iter_mut().find(|i| i.id == id) {
+                if item.state == DownloadState::Paused {
+                    item.state = DownloadState::Canceled;
+                    item.speed_bps = 0.0;
+                    item.eta_seconds = None;
+                    item.finished_at = Some(chrono::Utc::now().to_rfc3339());
+                    item.part_path.take()
+                } else {
+                    return false;
+                }
+            } else {
+                return false;
+            }
+        };
+        if let Some(pp) = part_to_remove {
+            let _ = std::fs::remove_file(pp);
+        }
+        if self.persist {
+            let snap = self.items.lock().unwrap().clone();
+            save_history_async(self.history_path.clone(), snap);
+        }
+        true
     }
 
     pub fn remove_item(&self, id: &str) {
@@ -246,7 +384,7 @@ impl DownloadManager {
     pub fn clear_completed(&self) {
         let snapshot = {
             let mut items = self.items.lock().unwrap();
-            items.retain(|i| i.state == DownloadState::Downloading);
+            items.retain(|i| matches!(i.state, DownloadState::Downloading | DownloadState::Paused));
             items.clone()
         };
         if self.persist {
@@ -637,6 +775,8 @@ mod tests {
             error: None,
             started_at: chrono::Utc::now().to_rfc3339(),
             finished_at: None,
+            accepts_ranges: false,
+            part_path: None,
         };
         mgr.insert_item(item("public-dl", false));
         mgr.insert_item(item("private-dl", true));

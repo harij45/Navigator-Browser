@@ -5,6 +5,7 @@
     ? (event, handler) => currentWebview.listen(event, handler)
     : window.__TAURI__.event.listen;
 
+  const shell = document.getElementById('siteInfoShell');
   const siteStatusIcon = document.getElementById('siteStatusIcon');
   const siteHost = document.getElementById('siteHost');
   const siteStatusText = document.getElementById('siteStatusText');
@@ -36,6 +37,31 @@
   ];
 
   let currentInfo = null;
+  let resizeFrame = null;
+  let lastRequestedHeight = null;
+
+  function scheduleSiteInfoResize(force = false) {
+    if (force) lastRequestedHeight = null;
+    if (resizeFrame !== null) return;
+    resizeFrame = requestAnimationFrame(() => {
+      resizeFrame = null;
+      if (!shell) return;
+      const top = shell.getBoundingClientRect().top;
+      let bottom = 0;
+      for (const child of shell.children) {
+        if (child.hidden) continue;
+        const rect = child.getBoundingClientRect();
+        if (rect.height > 0) bottom = Math.max(bottom, rect.bottom - top + shell.scrollTop);
+      }
+      const padding = parseFloat(getComputedStyle(shell).paddingBottom) || 0;
+      const height = Math.ceil(bottom + padding);
+      if (height <= 0 || height === lastRequestedHeight) return;
+      lastRequestedHeight = height;
+      void invoke('chrome_resize_site_info_popover', { height }).catch(() => {
+        if (lastRequestedHeight === height) lastRequestedHeight = null;
+      });
+    });
+  }
 
   function renderPermissions(info) {
     if (!sitePermsList) return;
@@ -129,6 +155,7 @@
       if (permsSection) permsSection.hidden = true;
       if (passwordsSection) passwordsSection.hidden = true;
       if (forgetSiteBtn) forgetSiteBtn.disabled = true;
+      scheduleSiteInfoResize(true);
       return;
     }
 
@@ -192,6 +219,7 @@
 
     renderPermissions(info);
     renderCredentials(info);
+    scheduleSiteInfoResize(true);
   }
 
   function refreshSiteInfo() {
@@ -244,10 +272,20 @@
     }
   });
 
+  window.addEventListener('resize', () => scheduleSiteInfoResize());
+
   window.addEventListener('blur', () => {
     void invoke('chrome_hide_site_info_popover').catch(() => {});
   });
 
-  void listen('site-info-open', () => refreshSiteInfo());
+  if (document.fonts?.ready) {
+    void document.fonts.ready.then(() => scheduleSiteInfoResize());
+  }
+
+  void listen('site-info-open', () => {
+    if (shell) shell.scrollTop = 0;
+    scheduleSiteInfoResize(true);
+    refreshSiteInfo();
+  });
   refreshSiteInfo();
 })();

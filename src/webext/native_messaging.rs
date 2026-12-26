@@ -16,6 +16,8 @@ pub struct NativeHostManifest {
     pub host_type: String,
     #[serde(default)]
     pub allowed_origins: Vec<String>,
+    #[serde(default)]
+    pub allowed_extensions: Vec<String>,
 }
 
 /// Validates a Chrome Native Messaging host name (`^(\w+\.)*\w+$`).
@@ -88,6 +90,7 @@ pub fn native_messaging_search_dirs(home: Option<&Path>, data_dir: Option<&Path>
         let app_support = h.join("Library").join("Application Support");
         for rel in [
             "Navigator/NativeMessagingHosts",
+            "Mozilla/NativeMessagingHosts",
             "Google/Chrome/NativeMessagingHosts",
             "Chromium/NativeMessagingHosts",
             "BraveSoftware/Brave-Browser/NativeMessagingHosts",
@@ -98,6 +101,7 @@ pub fn native_messaging_search_dirs(home: Option<&Path>, data_dir: Option<&Path>
     }
     for sys in [
         "/Library/Application Support/Navigator/NativeMessagingHosts",
+        "/Library/Application Support/Mozilla/NativeMessagingHosts",
         "/Library/Application Support/Google/Chrome/NativeMessagingHosts",
         "/Library/Application Support/Chromium/NativeMessagingHosts",
         "/Library/Application Support/Microsoft/Edge/NativeMessagingHosts",
@@ -107,29 +111,11 @@ pub fn native_messaging_search_dirs(home: Option<&Path>, data_dir: Option<&Path>
     dirs
 }
 
-/// Looks up and validates a Chrome Native Messaging host manifest across `search_dirs`.
-pub fn resolve_native_host_manifest(
+fn load_and_validate_manifest_file(
     host_name: &str,
-    search_dirs: &[PathBuf],
+    manifest_path: &Path,
 ) -> Result<(NativeHostManifest, PathBuf), String> {
-    if !is_valid_native_host_name(host_name) {
-        return Err(format!("Invalid native messaging host name '{host_name}'."));
-    }
-    let filename = format!("{host_name}.json");
-    let mut found_path: Option<PathBuf> = None;
-    for dir in search_dirs {
-        let candidate = dir.join(&filename);
-        if candidate.is_file() {
-            found_path = Some(candidate);
-            break;
-        }
-    }
-    let Some(manifest_path) = found_path else {
-        return Err(format!(
-            "Specified native messaging host '{host_name}' not found."
-        ));
-    };
-    let raw = std::fs::read_to_string(&manifest_path)
+    let raw = std::fs::read_to_string(manifest_path)
         .map_err(|e| format!("Failed to read native messaging manifest '{host_name}': {e}"))?;
     let manifest: NativeHostManifest = serde_json::from_str(&raw)
         .map_err(|e| format!("Invalid native messaging manifest '{host_name}': {e}"))?;
@@ -158,6 +144,31 @@ pub fn resolve_native_host_manifest(
         ));
     }
     Ok((manifest, exec_path))
+}
+
+/// Looks up and validates a Chrome/Firefox Native Messaging host manifest across `search_dirs`.
+pub fn resolve_native_host_manifest(
+    host_name: &str,
+    search_dirs: &[PathBuf],
+) -> Result<(NativeHostManifest, PathBuf), String> {
+    if !is_valid_native_host_name(host_name) {
+        return Err(format!("Invalid native messaging host name '{host_name}'."));
+    }
+    let filename = format!("{host_name}.json");
+    let mut found_path: Option<PathBuf> = None;
+    for dir in search_dirs {
+        let candidate = dir.join(&filename);
+        if candidate.is_file() {
+            found_path = Some(candidate);
+            break;
+        }
+    }
+    let Some(manifest_path) = found_path else {
+        return Err(format!(
+            "Specified native messaging host '{host_name}' not found."
+        ));
+    };
+    load_and_validate_manifest_file(host_name, &manifest_path)
 }
 
 fn normalize_origin_str(origin: &str) -> String {
@@ -198,4 +209,84 @@ pub fn match_allowed_native_origin(
         }
     }
     None
+}
+
+/// Checks whether any candidate Firefox add-on ID is listed in the manifest's `allowed_extensions`.
+pub fn match_allowed_native_extension(
+    manifest: &NativeHostManifest,
+    candidate_extension_ids: &[String],
+) -> Option<String> {
+    if manifest.allowed_extensions.is_empty() {
+        return None;
+    }
+    let allowed_norm: Vec<String> = manifest
+        .allowed_extensions
+        .iter()
+        .map(|id| id.trim().to_ascii_lowercase())
+        .filter(|id| !id.is_empty())
+        .collect();
+    for cand in candidate_extension_ids {
+        let trimmed = cand.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let norm = trimmed.to_ascii_lowercase();
+        if allowed_norm.iter().any(|a| a == &norm) {
+            return Some(trimmed.to_string());
+        }
+    }
+    None
+}
+
+/// Searches all `search_dirs` for `<host_name>.json` and returns the first valid manifest
+/// whose `allowed_origins` (Chrome) or `allowed_extensions` (Firefox) authorizes the caller.
+pub fn resolve_native_host_for_candidates(
+    host_name: &str,
+    search_dirs: &[PathBuf],
+    candidate_origins: &[String],
+    candidate_extension_ids: &[String],
+) -> Result<(PathBuf, String), String> {
+    if !is_valid_native_host_name(host_name) {
+        return Err(format!("Invalid native messaging host name '{host_name}'."));
+    }
+    let filename = format!("{host_name}.json");
+    let mut found_valid_manifest = false;
+    let mut first_error: Option<String> = None;
+
+    for dir in search_dirs {
+        let candidate = dir.join(&filename);
+        if !candidate.is_file() {
+            continue;
+        }
+        match load_and_validate_manifest_file(host_name, &candidate) {
+            Ok((manifest, exec_path)) => {
+                found_valid_manifest = true;
+                if let Some(matched) = match_allowed_native_origin(&manifest, candidate_origins) {
+                    return Ok((exec_path, matched));
+                }
+                if let Some(matched) =
+                    match_allowed_native_extension(&manifest, candidate_extension_ids)
+                {
+                    return Ok((exec_path, matched));
+                }
+            }
+            Err(err) => {
+                if first_error.is_none() {
+                    first_error = Some(err);
+                }
+            }
+        }
+    }
+
+    if found_valid_manifest {
+        return Err(format!(
+            "Access to the specified native messaging host '{host_name}' is forbidden."
+        ));
+    }
+    if let Some(err) = first_error {
+        return Err(err);
+    }
+    Err(format!(
+        "Specified native messaging host '{host_name}' not found."
+    ))
 }

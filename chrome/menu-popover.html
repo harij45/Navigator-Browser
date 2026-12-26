@@ -13,28 +13,29 @@
 </head>
 <body class="menu-popover-body">
   <div class="menu-popover-shell" id="menuPopoverShell" role="menu" aria-label="Browser menu">
-    <div class="menu-quick-row">
-      <button type="button" class="menu-item menu-quick-btn" data-action="new-tab" role="menuitem" title="New Tab (⌘T)">
-        <span class="menu-item-icon" aria-hidden="true">
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
-        </span>
-        <span class="menu-item-label">Tab</span>
-      </button>
+    <button type="button" class="menu-item" data-action="new-tab" role="menuitem">
+      <span class="menu-item-icon" aria-hidden="true">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
+      </span>
+      <span class="menu-item-label">New Tab</span>
+      <kbd class="menu-item-kbd">⌘T</kbd>
+    </button>
 
-      <button type="button" class="menu-item menu-quick-btn" data-action="new-window" role="menuitem" title="New Window (⌘N)">
-        <span class="menu-item-icon" aria-hidden="true">
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2.5"></rect><line x1="3" y1="9" x2="21" y2="9"></line></svg>
-        </span>
-        <span class="menu-item-label">Window</span>
-      </button>
+    <button type="button" class="menu-item" data-action="new-window" role="menuitem">
+      <span class="menu-item-icon" aria-hidden="true">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2.5"></rect><line x1="3" y1="9" x2="21" y2="9"></line></svg>
+      </span>
+      <span class="menu-item-label">New Window</span>
+      <kbd class="menu-item-kbd">⌘N</kbd>
+    </button>
 
-      <button type="button" class="menu-item menu-quick-btn" data-action="new-private-window" role="menuitem" title="New Private Window (⇧⌘N)">
-        <span class="menu-item-icon" aria-hidden="true">
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12h20"></path><path d="M5 12l2-7h10l2 7"></path><circle cx="8" cy="16.5" r="2.5"></circle><circle cx="16" cy="16.5" r="2.5"></circle><path d="M10.5 16.5h3"></path></svg>
-        </span>
-        <span class="menu-item-label">Private</span>
-      </button>
-    </div>
+    <button type="button" class="menu-item" data-action="new-private-window" role="menuitem">
+      <span class="menu-item-icon" aria-hidden="true">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12h20"></path><path d="M5 12l2-7h10l2 7"></path><circle cx="8" cy="16.5" r="2.5"></circle><circle cx="16" cy="16.5" r="2.5"></circle><path d="M10.5 16.5h3"></path></svg>
+      </span>
+      <span class="menu-item-label">New Private Window</span>
+      <kbd class="menu-item-kbd">⇧⌘N</kbd>
+    </button>
 
     <button type="button" class="menu-item" id="menuReopenTab" data-action="reopen-tab" role="menuitem">
       <span class="menu-item-icon" aria-hidden="true">

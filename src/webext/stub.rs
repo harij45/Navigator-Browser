@@ -68,6 +68,8 @@ pub fn notify_tab_activated_native(_app: &AppHandle, _tab_id: String) {}
 
 pub fn notify_tab_closed_native(_app: &AppHandle, _tab_id: String) {}
 
+pub fn notify_tab_webview_detached_native(_app: &AppHandle, _tab_id: String) {}
+
 pub fn notify_tab_properties_changed_native(_app: &AppHandle, _tab_id: String, _properties: usize) {}
 
 pub fn notify_window_opened_native(_app: &AppHandle, _win_id: String) {}

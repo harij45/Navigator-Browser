@@ -1175,6 +1175,10 @@
   scrollbar-color: rgba(255, 255, 255, 0.16) transparent;
 }
 
+.site-info-shell > * {
+  flex-shrink: 0;
+}
+
 body[data-private="true"].site-info-body,
 body[data-private="true"] .site-info-shell {
   background: #171324;
@@ -1351,6 +1355,13 @@ body[data-private="true"] .site-info-shell {
   border-color: rgba(96, 165, 250, 0.6);
 }
 
+.site-info-row-inline {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
 .site-info-cookie-count {
   font-size: 12px;
   color: var(--text-secondary);
@@ -1379,7 +1390,6 @@ body[data-private="true"] .site-info-shell {
 
 .site-info-footer {
   padding: 10px 13px 12px;
-  margin-top: auto;
 }
 
 .site-info-forget-btn {

@@ -2,10 +2,10 @@ use super::super::FullscreenEventKind;
 use super::HIDE_OBSERVERS;
 use block2::RcBlock;
 use objc2::rc::Retained;
-use objc2::runtime::AnyObject;
+use objc2::runtime::{AnyClass, AnyObject};
 use objc2::{msg_send, MainThreadMarker};
 use objc2_app_kit::{
-    NSColor, NSOpenPanel, NSSavePanel, NSView, NSWindow, NSWindowButton,
+    NSCalibratedRGBColorSpace, NSColor, NSOpenPanel, NSSavePanel, NSView, NSWindow, NSWindowButton,
     NSWindowDidBecomeKeyNotification, NSWindowDidEndLiveResizeNotification,
     NSWindowDidEnterFullScreenNotification, NSWindowDidExitFullScreenNotification,
     NSWindowDidResignKeyNotification, NSWindowDidResizeNotification, NSWindowStyleMask,
@@ -127,6 +127,20 @@ unsafe fn apply_traffic_light_layout(ns_window: &NSWindow, x_inset: f64, bar_hei
     close.setFrameOrigin(NSPoint::new(x_inset, btn_y));
     mini.setFrameOrigin(NSPoint::new(x_inset + spacing, btn_y));
     zoom.setFrameOrigin(NSPoint::new(x_inset + spacing * 2.0, btn_y));
+}
+
+pub fn reposition_macos_traffic_lights(
+    ns_window_ptr: *mut std::ffi::c_void,
+    x_inset: f64,
+    bar_height: f64,
+) {
+    if ns_window_ptr.is_null() {
+        return;
+    }
+    unsafe {
+        let ns_window = &*(ns_window_ptr as *const NSWindow);
+        apply_traffic_light_layout(ns_window, x_inset, bar_height);
+    }
 }
 
 pub fn configure_macos_traffic_lights(
@@ -287,6 +301,11 @@ pub fn animate_webview_layer(
 
         let timing = CAMediaTimingFunction::functionWithControlPoints(0.22, 1.0, 0.36, 1.0);
 
+        let anim_op_name = NSString::from_str("wbViewOpacity");
+        let anim_slide_name = NSString::from_str("wbViewSlide");
+        layer.removeAnimationForKey(&anim_op_name);
+        layer.removeAnimationForKey(&anim_slide_name);
+
         let opacity_key = NSString::from_str("opacity");
         let opacity_anim = CABasicAnimation::animationWithKeyPath(Some(&opacity_key));
         let from_op = NSNumber::numberWithDouble(from_opacity);
@@ -296,7 +315,7 @@ pub fn animate_webview_layer(
         opacity_anim.setDuration(duration);
         opacity_anim.setTimingFunction(Some(&timing));
         opacity_anim.setFillMode(kCAFillModeBackwards);
-        let anim_op_name = NSString::from_str("wbViewOpacity");
+        opacity_anim.setRemovedOnCompletion(true);
         layer.addAnimation_forKey(opacity_anim.as_ref(), Some(&anim_op_name));
 
         if from_dx.abs() > 0.5 {
@@ -309,10 +328,56 @@ pub fn animate_webview_layer(
             slide_anim.setDuration(duration);
             slide_anim.setTimingFunction(Some(&timing));
             slide_anim.setFillMode(kCAFillModeBackwards);
-            let anim_slide_name = NSString::from_str("wbViewSlide");
+            slide_anim.setRemovedOnCompletion(true);
             layer.addAnimation_forKey(slide_anim.as_ref(), Some(&anim_slide_name));
         }
     });
+}
+
+#[allow(deprecated)]
+unsafe fn card_border_color_for_view(view_ref: &NSView, border_alpha: f64) -> Retained<NSColor> {
+    let is_light = view_ref
+        .window()
+        .and_then(|w| w.backgroundColor().colorUsingColorSpaceName(NSCalibratedRGBColorSpace))
+        .map(|c| c.redComponent() > 0.5)
+        .unwrap_or(false);
+    if is_light {
+        NSColor::colorWithSRGBRed_green_blue_alpha(
+            224.0 / 255.0,
+            108.0 / 255.0,
+            117.0 / 255.0,
+            (border_alpha * 3.0).min(0.48),
+        )
+    } else {
+        NSColor::colorWithSRGBRed_green_blue_alpha(1.0, 1.0, 1.0, border_alpha)
+    }
+}
+
+pub(super) unsafe fn style_ns_view_card_on_main(
+    view_ref: &NSView,
+    corner_radius: f64,
+    border_alpha: f64,
+) {
+    view_ref.setWantsLayer(true);
+    let Some(layer) = view_ref.layer() else {
+        return;
+    };
+    layer.setCornerRadius(corner_radius);
+    if corner_radius > 0.1 {
+        layer.setCornerCurve(kCACornerCurveContinuous);
+        layer.setMasksToBounds(true);
+    } else {
+        layer.setMasksToBounds(false);
+    }
+    if border_alpha > 0.0 {
+        let color = card_border_color_for_view(view_ref, border_alpha);
+        let cg = color.CGColor();
+        layer.setBorderWidth(1.0);
+        layer.setBorderColor(Some(&cg));
+    } else {
+        layer.setBorderWidth(0.0);
+        layer.setBorderColor(None);
+    }
 }
 
 pub fn style_webview_card(webview: &tauri::Webview, corner_radius: f64, border_alpha: f64) {
@@ -321,27 +386,7 @@ pub fn style_webview_card(webview: &tauri::Webview, corner_radius: f64, border_a
         if ns_view.is_null() {
             return;
         }
-        let view_ref = &*ns_view;
-        view_ref.setWantsLayer(true);
-        let Some(layer) = view_ref.layer() else {
-            return;
-        };
-        layer.setCornerRadius(corner_radius);
-        if corner_radius > 0.1 {
-            layer.setCornerCurve(kCACornerCurveContinuous);
-            layer.setMasksToBounds(true);
-        } else {
-            layer.setMasksToBounds(false);
-        }
-        if border_alpha > 0.0 {
-            let color = NSColor::colorWithSRGBRed_green_blue_alpha(1.0, 1.0, 1.0, border_alpha);
-            let cg = color.CGColor();
-            layer.setBorderWidth(1.0);
-            layer.setBorderColor(Some(&cg));
-        } else {
-            layer.setBorderWidth(0.0);
-            layer.setBorderColor(None);
-        }
+        style_ns_view_card_on_main(&*ns_view, corner_radius, border_alpha);
     });
 }
 
@@ -363,9 +408,6 @@ pub fn animate_webview_card_appearance(
         };
 
         let prev_radius = layer.cornerRadius();
-        let prev_border = layer.borderWidth();
-        let next_border = if border_alpha > 0.0 { 1.0 } else { 0.0 };
-
         let timing = CAMediaTimingFunction::functionWithControlPoints(0.22, 1.0, 0.36, 1.0);
 
         if duration > 0.01 && (prev_radius - corner_radius).abs() > 0.2 {
@@ -377,20 +419,9 @@ pub fn animate_webview_card_appearance(
             anim.setToValue(Some(&*((&*to_v) as *const NSNumber as *const AnyObject)));
             anim.setDuration(duration);
             anim.setTimingFunction(Some(&timing));
+            anim.setRemovedOnCompletion(true);
             let anim_name = NSString::from_str("wbCornerRadius");
-            layer.addAnimation_forKey(anim.as_ref(), Some(&anim_name));
-        }
-
-        if duration > 0.01 && (prev_border - next_border).abs() > 0.05 {
-            let key = NSString::from_str("borderWidth");
-            let anim = CABasicAnimation::animationWithKeyPath(Some(&key));
-            let from_v = NSNumber::numberWithDouble(prev_border);
-            let to_v = NSNumber::numberWithDouble(next_border);
-            anim.setFromValue(Some(&*((&*from_v) as *const NSNumber as *const AnyObject)));
-            anim.setToValue(Some(&*((&*to_v) as *const NSNumber as *const AnyObject)));
-            anim.setDuration(duration);
-            anim.setTimingFunction(Some(&timing));
-            let anim_name = NSString::from_str("wbBorderWidth");
+            layer.removeAnimationForKey(&anim_name);
             layer.addAnimation_forKey(anim.as_ref(), Some(&anim_name));
         }
 
@@ -402,7 +433,7 @@ pub fn animate_webview_card_appearance(
             layer.setMasksToBounds(false);
         }
         if border_alpha > 0.0 {
-            let color = NSColor::colorWithSRGBRed_green_blue_alpha(1.0, 1.0, 1.0, border_alpha);
+            let color = card_border_color_for_view(view_ref, border_alpha);
             let cg = color.CGColor();
             layer.setBorderWidth(1.0);
             layer.setBorderColor(Some(&cg));
@@ -424,7 +455,7 @@ pub fn set_webview_border_alpha(webview: &tauri::Webview, border_alpha: f64) {
             return;
         };
         if border_alpha > 0.0 {
-            let color = NSColor::colorWithSRGBRed_green_blue_alpha(1.0, 1.0, 1.0, border_alpha);
+            let color = card_border_color_for_view(view_ref, border_alpha);
             let cg = color.CGColor();
             layer.setBorderWidth(1.0);
             layer.setBorderColor(Some(&cg));
@@ -678,6 +709,159 @@ fn escape_err_html(s: &str) -> String {
         .replace('<', "&lt;")
         .replace('>', "&gt;")
         .replace('"', "&quot;")
+}
+
+pub fn detect_system_dark_mode_native() -> bool {
+    unsafe {
+        let Some(cls) = AnyClass::get(c"NSUserDefaults") else {
+            return false;
+        };
+        let defaults: Option<Retained<AnyObject>> = msg_send![cls, standardUserDefaults];
+        let Some(defaults) = defaults else {
+            return false;
+        };
+        let key = NSString::from_str("AppleInterfaceStyle");
+        let val: Option<Retained<NSString>> = msg_send![&*defaults, stringForKey: &*key];
+        val.map(|s| s.to_string().eq_ignore_ascii_case("Dark"))
+            .unwrap_or(false)
+    }
+}
+
+pub fn set_window_appearance_native(ns_window_ptr: *mut std::ffi::c_void, mode: &str) {
+    if ns_window_ptr.is_null() {
+        return;
+    }
+    unsafe {
+        let ns_win = ns_window_ptr as *mut AnyObject;
+        if mode == "system" {
+            let null_app: *mut AnyObject = std::ptr::null_mut();
+            let _: () = msg_send![ns_win, setAppearance: null_app];
+            return;
+        }
+        let Some(app_cls) = AnyClass::get(c"NSAppearance") else {
+            return;
+        };
+        let name = if mode == "light" {
+            "NSAppearanceNameAqua"
+        } else {
+            "NSAppearanceNameDarkAqua"
+        };
+        let ns_name = NSString::from_str(name);
+        let appearance: Option<Retained<AnyObject>> =
+            msg_send![app_cls, appearanceNamed: &*ns_name];
+        if let Some(ref app_obj) = appearance {
+            let _: () = msg_send![ns_win, setAppearance: &**app_obj];
+        }
+    }
+}
+
+pub fn register_system_theme_observer<F: Fn() + Send + Sync + 'static>(on_change: F) {
+    let cb = Arc::new(on_change);
+    unsafe {
+        let Some(cls) = AnyClass::get(c"NSDistributedNotificationCenter") else {
+            return;
+        };
+        let center: Option<Retained<NSNotificationCenter>> = msg_send![cls, defaultCenter];
+        let Some(center) = center else {
+            return;
+        };
+        let queue = NSOperationQueue::mainQueue();
+        let name = NSString::from_str("AppleInterfaceThemeChangedNotification");
+        let block = RcBlock::new(move |_notif: NonNull<NSNotification>| {
+            cb();
+        });
+        let token = center.addObserverForName_object_queue_usingBlock(
+            Some(&name),
+            None,
+            Some(&queue),
+            &block,
+        );
+        HIDE_OBSERVERS.with(|list| list.borrow_mut().push(token));
+    }
+}
+
+pub(super) fn build_https_only_warning_html(http_url: &str, detail: &str) -> String {
+    let safe_url = escape_err_html(http_url);
+    let safe_detail = escape_err_html(detail);
+    let encoded = percent_encoding::utf8_percent_encode(
+        http_url,
+        percent_encoding::NON_ALPHANUMERIC,
+    )
+    .to_string();
+    let allow_href = format!("navigator-https-allow://{encoded}");
+    format!(
+        r#"<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>HTTPS Connection Unavailable</title>
+<style>
+:root {{ color-scheme: light dark; }}
+body {{
+  margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center;
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
+  background: #141519; color: #f1f3f7;
+}}
+@media (prefers-color-scheme: light) {{
+  body {{ background: #fbf4f2; color: #2b2121; }}
+  .card {{ background: #ffffff; border-color: rgba(224,108,117,0.22); box-shadow: 0 12px 36px rgba(58,43,43,0.08); }}
+  .url {{ background: rgba(0,0,0,0.045); color: #4b3d3d; }}
+  .desc {{ color: #5c4b4b; }}
+  .btn-secondary {{ background: rgba(0,0,0,0.06); color: #2b2121; }}
+  .btn-secondary:hover {{ background: rgba(0,0,0,0.1); }}
+}}
+.card {{
+  width: min(480px, 88vw); padding: 30px 28px; border-radius: 16px;
+  background: rgba(255,255,255,0.04); border: 1px solid rgba(255,255,255,0.09);
+  box-shadow: 0 20px 50px rgba(0,0,0,0.35);
+}}
+.icon {{
+  width: 40px; height: 40px; border-radius: 11px; display: inline-flex;
+  align-items: center; justify-content: center; margin-bottom: 16px;
+  background: rgba(245, 158, 11, 0.16); color: #f59e0b;
+}}
+h1 {{ margin: 0 0 8px; font-size: 20px; font-weight: 600; letter-spacing: -0.015em; }}
+.desc {{ margin: 0 0 14px; font-size: 13.5px; line-height: 1.5; color: #a7afbe; }}
+.url {{
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px;
+  padding: 8px 10px; border-radius: 8px; background: rgba(255,255,255,0.05);
+  color: #c5ccd9; word-break: break-all; margin-bottom: 18px;
+}}
+.actions {{ display: flex; align-items: center; justify-content: flex-end; gap: 10px; flex-wrap: wrap; }}
+a.btn, button.btn {{
+  appearance: none; border: none; border-radius: 9px; padding: 8px 15px;
+  font-size: 13px; font-weight: 500; cursor: pointer; text-decoration: none; display: inline-block;
+}}
+.btn-primary {{ background: #3b82f6; color: #fff; }}
+.btn-primary:hover {{ background: #2563eb; }}
+.btn-secondary {{ background: rgba(255,255,255,0.09); color: #f1f3f7; }}
+.btn-secondary:hover {{ background: rgba(255,255,255,0.14); }}
+.detail {{ font-size: 11px; color: #7a8294; margin-right: auto; }}
+</style>
+</head>
+<body>
+  <div class="card">
+<div class="icon">
+  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path><line x1="12" y1="8" x2="12" y2="12"></line><line x1="12" y1="16" x2="12.01" y2="16"></line></svg>
+</div>
+<h1>HTTPS-Only Mode Alert</h1>
+<p class="desc">A secure HTTPS version of this site isn’t available. Information you send over HTTP isn’t encrypted and could be seen by others.</p>
+<div class="url">{safe_url}</div>
+<div class="actions">
+  <span class="detail">{safe_detail}</span>
+  <a class="btn btn-secondary" href="{allow_href}">Continue to HTTP Site</a>
+  <button type="button" class="btn btn-primary" id="goBackBtn">Go Back</button>
+</div>
+  </div>
+  <script>
+document.getElementById('goBackBtn').addEventListener('click', function() {{
+  if (history.length > 1) history.back(); else window.close();
+}});
+  </script>
+</body>
+</html>"#
+    )
 }
 
 pub(super) fn build_navigation_error_html(url: &str, code: isize, description: &str) -> String {

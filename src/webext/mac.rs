@@ -1,8 +1,7 @@
 use super::{
-    encode_native_message, ensure_extension_compat_files, match_allowed_native_origin,
-    native_messaging_search_dirs, read_native_message, resolve_extension_resource_dir,
-    resolve_native_host_manifest, tab_props, ExtensionDiagnosticEntry, MenuExtensionItem,
-    CHROME_EXT_COMPAT_JS,
+    encode_native_message, ensure_extension_compat_files, native_messaging_search_dirs,
+    read_native_message, resolve_extension_resource_dir, resolve_native_host_for_candidates,
+    tab_props, ExtensionDiagnosticEntry, MenuExtensionItem, CHROME_EXT_COMPAT_JS,
 };
 use crate::native::WebExtensionRuntimeStatus;
 use crate::settings::WebExtensionRecord;
@@ -46,9 +45,19 @@ static HOST_HANDLE: OnceLock<HostHandle> = OnceLock::new();
 static WEBEXT_RUNTIME_STATUS: OnceLock<Mutex<(Vec<String>, HashMap<String, String>)>> =
     OnceLock::new();
 static MENU_EXTENSIONS_CACHE: OnceLock<Mutex<Vec<MenuExtensionItem>>> = OnceLock::new();
+struct BlobDownloadSession {
+    file: std::fs::File,
+    temp_path: PathBuf,
+    filename: Option<String>,
+    mime: Option<String>,
+    bytes_written: u64,
+}
+
 static EXT_BADGE_COLORS: OnceLock<Mutex<HashMap<String, (Option<String>, Option<String>)>>> =
     OnceLock::new();
 static EXT_DIAGNOSTICS: OnceLock<Mutex<HashMap<String, Vec<ExtensionDiagnosticEntry>>>> =
+    OnceLock::new();
+static BLOB_DOWNLOAD_SESSIONS: OnceLock<Mutex<HashMap<String, BlobDownloadSession>>> =
     OnceLock::new();
 static WEBEXT_SYNC_GENERATION: AtomicU64 = AtomicU64::new(0);
 static POPUP_REQUEST_GEN: AtomicU64 = AtomicU64::new(0);
@@ -236,47 +245,106 @@ impl SendReplyBlock {
     }
 }
 
+fn read_gecko_extension_ids(data_dir: &std::path::Path, stored_rel: &str) -> Vec<String> {
+    let mut ids = Vec::new();
+    let ext_root = data_dir.join("web-extensions");
+    let Ok(res_dir) = resolve_extension_resource_dir(&ext_root, stored_rel) else {
+        return ids;
+    };
+    for name in ["manifest.orig.json", "manifest.json"] {
+        let Ok(raw) = std::fs::read_to_string(res_dir.join(name)) else {
+            continue;
+        };
+        let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) else {
+            continue;
+        };
+        for section in ["browser_specific_settings", "applications"] {
+            if let Some(gid) = val
+                .get(section)
+                .and_then(|s| s.get("gecko"))
+                .and_then(|g| g.get("id"))
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                if !ids.iter().any(|existing: &String| existing.eq_ignore_ascii_case(gid)) {
+                    ids.push(gid.to_string());
+                }
+            }
+        }
+        if !ids.is_empty() {
+            break;
+        }
+    }
+    ids
+}
+
 fn resolve_host_for_context(
     host_name: &str,
     ext_id: &str,
     base_url: Option<&str>,
 ) -> Result<(PathBuf, String), String> {
-    let (data_dir, store_id) = if let Some(host) = HOST_HANDLE.get() {
+    let (data_dir, store_id, stored_rel) = if let Some(host) = HOST_HANDLE.get() {
         let guard = host.state.inner.read().unwrap();
-        let sid = guard
+        let (sid, rel) = guard
             .browser_settings
             .extensions
             .web_extensions
             .iter()
             .find(|r| r.id == ext_id)
-            .map(|r| r.store_id.clone())
+            .map(|r| (r.store_id.clone(), r.path.clone()))
             .unwrap_or_default();
-        (Some(host.state.data_dir.clone()), sid)
+        (Some(host.state.data_dir.clone()), sid, rel)
     } else {
-        (None, String::new())
+        (None, String::new(), String::new())
     };
     let home = std::env::var_os("HOME").map(PathBuf::from);
     let search_dirs = native_messaging_search_dirs(home.as_deref(), data_dir.as_deref());
-    let (manifest, exec_path) = resolve_native_host_manifest(host_name, &search_dirs)?;
 
-    let mut candidates = Vec::new();
+    let mut candidate_origins = Vec::new();
     if !store_id.is_empty() {
-        candidates.push(format!("chrome-extension://{store_id}/"));
+        candidate_origins.push(format!("chrome-extension://{store_id}/"));
     }
     if !ext_id.is_empty() {
-        candidates.push(format!("chrome-extension://{ext_id}/"));
+        candidate_origins.push(format!("chrome-extension://{ext_id}/"));
     }
     if let Some(url) = base_url {
         if !url.is_empty() {
-            candidates.push(url.to_string());
+            candidate_origins.push(url.to_string());
         }
     }
-    let Some(matched_origin) = match_allowed_native_origin(&manifest, &candidates) else {
-        return Err(format!(
-            "Access to the specified native messaging host '{host_name}' is forbidden."
-        ));
-    };
-    Ok((exec_path, matched_origin))
+
+    let mut candidate_extension_ids = Vec::new();
+    if let Some(ref d) = data_dir {
+        if !stored_rel.is_empty() {
+            candidate_extension_ids.extend(read_gecko_extension_ids(d, &stored_rel));
+        }
+    }
+    if !store_id.is_empty() {
+        candidate_extension_ids.push(store_id);
+    }
+    if !ext_id.is_empty() {
+        candidate_extension_ids.push(ext_id.to_string());
+    }
+
+    match resolve_native_host_for_candidates(
+        host_name,
+        &search_dirs,
+        &candidate_origins,
+        &candidate_extension_ids,
+    ) {
+        Ok(pair) => {
+            eprintln!(
+                "[native-messaging:{host_name}] resolved '{}' for {ext_id}",
+                pair.0.display()
+            );
+            Ok(pair)
+        }
+        Err(err) => {
+            eprintln!("[native-messaging:{host_name}] resolve failed for {ext_id}: {err}");
+            Err(err)
+        }
+    }
 }
 
 fn spawn_native_host_process(
@@ -429,6 +497,8 @@ unsafe fn disconnect_ports_for_extension_on_main(ext_id: &str) {
         disconnect_and_remove_port_on_main(id, None);
     }
 }
+
+static HAS_LOADED_EXTENSIONS: AtomicBool = AtomicBool::new(false);
 
 fn status_cell() -> &'static Mutex<(Vec<String>, HashMap<String, String>)> {
     WEBEXT_RUNTIME_STATUS.get_or_init(|| Mutex::new((Vec::new(), HashMap::new())))
@@ -839,12 +909,13 @@ define_class!(
                     }
                 }
                 if let Some(wv) = host.app.get_webview(&tab_id) {
-                    let _ = wv.eval(if muted {
-                        "window.__wbSetMuted && window.__wbSetMuted(true);"
-                    } else {
-                        "window.__wbSetMuted && window.__wbSetMuted(false);"
-                    });
+                    crate::apply_tab_muted_to_webview(&wv, muted);
                 }
+                crate::webext::notify_tab_properties_changed_native(
+                    &host.app,
+                    tab_id,
+                    tab_props::MUTED,
+                );
                 crate::bridge::emit_chrome_state(&host.app, &host.state);
             }
             completion_handler.call((std::ptr::null_mut(),));
@@ -1180,6 +1251,20 @@ define_class!(
             }
             completion_handler.call((std::ptr::null_mut(),));
         }
+
+        #[unsafe(method(closeForWebExtensionContext:completionHandler:))]
+        unsafe fn closeForWebExtensionContext_completionHandler(
+            &self,
+            _context: &AnyObject,
+            completion_handler: &DynBlock<dyn Fn(*mut NSError)>,
+        ) {
+            if let Some(host) = HOST_HANDLE.get() {
+                if let Some(win) = host.app.get_window(&self.ivars().win_id) {
+                    let _ = win.close();
+                }
+            }
+            completion_handler.call((std::ptr::null_mut(),));
+        }
     }
 );
 
@@ -1323,6 +1408,147 @@ define_class!(
                 let source = val.get("source").and_then(|v| v.as_str()).unwrap_or("extension");
                 let msg = val.get("message").and_then(|v| v.as_str()).unwrap_or("");
                 record_extension_diagnostic(ext_id, level, source, msg);
+            } else if name == "__wbExtDownload" {
+                let action = val.get("action").and_then(|v| v.as_str()).unwrap_or("");
+                if !action.is_empty() {
+                    let transfer_id = val
+                        .get("transferId")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .trim()
+                        .to_string();
+                    if transfer_id.is_empty() {
+                        return;
+                    }
+                    let sessions = BLOB_DOWNLOAD_SESSIONS.get_or_init(|| Mutex::new(HashMap::new()));
+                    if action == "blob_start" {
+                        let filename = val
+                            .get("filename")
+                            .and_then(|v| v.as_str())
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(String::from);
+                        let mime = val
+                            .get("mime")
+                            .and_then(|v| v.as_str())
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(String::from);
+                        let temp_path = std::env::temp_dir()
+                            .join(format!("navigator-ext-dl-{}.part", uuid::Uuid::new_v4()));
+                        match std::fs::File::create(&temp_path) {
+                            Ok(file) => {
+                                eprintln!(
+                                    "[webext:{ext_id}] blob download started: id={transfer_id} filename={filename:?}"
+                                );
+                                let mut guard = sessions.lock().unwrap();
+                                guard.insert(
+                                    transfer_id,
+                                    BlobDownloadSession {
+                                        file,
+                                        temp_path,
+                                        filename,
+                                        mime,
+                                        bytes_written: 0,
+                                    },
+                                );
+                            }
+                            Err(err) => {
+                                eprintln!(
+                                    "[webext:{ext_id}] blob download create temp failed: {err}"
+                                );
+                            }
+                        }
+                    } else if action == "blob_chunk" {
+                        if let Some(b64) = val.get("data").and_then(|v| v.as_str()) {
+                            if let Ok(decoded) = base64::engine::general_purpose::STANDARD.decode(b64) {
+                                let mut guard = sessions.lock().unwrap();
+                                if let Some(sess) = guard.get_mut(&transfer_id) {
+                                    if sess.file.write_all(&decoded).is_ok() {
+                                        sess.bytes_written = sess.bytes_written.saturating_add(decoded.len() as u64);
+                                    }
+                                }
+                            }
+                        }
+                    } else if action == "blob_end" {
+                        let removed = { sessions.lock().unwrap().remove(&transfer_id) };
+                        if let Some(mut sess) = removed {
+                            let _ = sess.file.flush();
+                            drop(sess.file);
+                            eprintln!(
+                                "[webext:{ext_id}] blob download complete: {} bytes -> {:?}",
+                                sess.bytes_written, sess.filename
+                            );
+                            if let Some(host) = HOST_HANDLE.get() {
+                                crate::downloader::start_temp_file_download(
+                                    host.app.clone(),
+                                    host.state.clone(),
+                                    sess.temp_path,
+                                    sess.filename,
+                                    sess.mime,
+                                    false,
+                                );
+                            } else {
+                                let _ = std::fs::remove_file(&sess.temp_path);
+                            }
+                        }
+                    } else if action == "blob_abort" {
+                        let removed = { sessions.lock().unwrap().remove(&transfer_id) };
+                        if let Some(sess) = removed {
+                            drop(sess.file);
+                            let _ = std::fs::remove_file(&sess.temp_path);
+                        }
+                    }
+                    return;
+                }
+
+                let raw_url = val
+                    .get("url")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim();
+                if raw_url.is_empty() {
+                    return;
+                }
+                let filename = val
+                    .get("filename")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(String::from);
+                let referer = val
+                    .get("referer")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(String::from);
+                let url_preview: String = raw_url.chars().take(120).collect();
+                eprintln!(
+                    "[webext:{ext_id}] download requested: url={url_preview} filename={filename:?}"
+                );
+                if let Some(host) = HOST_HANDLE.get() {
+                    if raw_url.starts_with("http://") || raw_url.starts_with("https://") {
+                        if let Ok(parsed) = url::Url::parse(raw_url) {
+                            let suggested_path = filename.map(PathBuf::from);
+                            crate::downloader::start_http_download(
+                                host.app.clone(),
+                                host.state.clone(),
+                                parsed,
+                                suggested_path,
+                                referer,
+                                false,
+                            );
+                        }
+                    } else if raw_url.starts_with("data:") {
+                        crate::downloader::start_data_url_download(
+                            host.app.clone(),
+                            host.state.clone(),
+                            raw_url.to_string(),
+                            filename,
+                            false,
+                        );
+                    }
+                }
             }
         }
     }
@@ -1696,8 +1922,15 @@ define_class!(
             let (ext_id, base_url) = context_identity(context);
             let (exec_path, origin) =
                 match resolve_host_for_context(&host_name, &ext_id, base_url.as_deref()) {
-                    Ok(pair) => pair,
+                    Ok(pair) => {
+                        eprintln!(
+                            "[webext:{ext_id}] sendNativeMessage: host={host_name} exec={}",
+                            pair.0.display()
+                        );
+                        pair
+                    }
                     Err(msg) => {
+                        eprintln!("[webext:{ext_id}] sendNativeMessage host '{host_name}' failed: {msg}");
                         if let Some(err) = make_native_msg_error(1, &msg) {
                             reply_handler.call((
                                 std::ptr::null_mut(),
@@ -1868,13 +2101,18 @@ define_class!(
                 match resolve_host_for_context(&host_name, &ext_id, base_url.as_deref()) {
                     Ok(pair) => pair,
                     Err(msg) => {
+                        eprintln!("[webext:{ext_id}] nativeMessaging host '{host_name}' failed: {msg}");
                         fail(1, &msg);
                         return;
                     }
                 };
             let mut child = match spawn_native_host_process(&exec_path, &origin) {
-                Ok(c) => c,
+                Ok(c) => {
+                    eprintln!("[webext:{ext_id}] nativeMessaging connected: host={host_name} exec={}", exec_path.display());
+                    c
+                }
                 Err(msg) => {
+                    eprintln!("[webext:{ext_id}] nativeMessaging spawn '{host_name}' failed: {msg}");
                     fail(1, &msg);
                     return;
                 }
@@ -2276,6 +2514,7 @@ unsafe fn attach_extension_compat_to_ucc(mtm: MainThreadMarker, ucc: &WKUserCont
     let handler_proto = ProtocolObject::from_ref(&*msg_handler);
     ucc.addScriptMessageHandler_name(handler_proto, &NSString::from_str("__wbExtBadge"));
     ucc.addScriptMessageHandler_name(handler_proto, &NSString::from_str("__wbExtDiag"));
+    ucc.addScriptMessageHandler_name(handler_proto, &NSString::from_str("__wbExtDownload"));
 
     // Inject our additive Chrome MV3/MV2 API compatibility shim at document-start into
     // every extension web view (popups, options pages, extension tabs, background pages).
@@ -2469,8 +2708,20 @@ unsafe fn build_tab_configuration_on_main(
     // Configure Picture-in-Picture and Element Fullscreen preferences BEFORE WKWebView init
     // so WebKit's WebPageProxy / media presentation pipeline initializes with them enabled.
     crate::native::apply_pip_and_fullscreen_to_config_on_main(&config, allow_pip_and_fullscreen);
+    crate::native::attach_cached_content_blocker_on_main(&config.userContentController());
 
-    if is_web_extension_supported_native() {
+    let should_attach_ext = HAS_LOADED_EXTENSIONS.load(Ordering::Relaxed)
+        || HOST_HANDLE
+            .get()
+            .map(|h| {
+                h.state
+                    .inner
+                    .read()
+                    .map(|g| g.browser_settings.extensions.experimental_web_extensions)
+                    .unwrap_or(false)
+            })
+            .unwrap_or(false);
+    if should_attach_ext && is_web_extension_supported_native() {
         if let Some(ctrl) = ensure_controller_on_main() {
             if config.respondsToSelector(sel!(setWebExtensionController:)) {
                 let _: () = msg_send![&*config, setWebExtensionController: &*ctrl];
@@ -2541,13 +2792,14 @@ pub fn pick_web_extension_source_native(
             panel.setCanCreateDirectories(false);
             panel.setAllowsMultipleSelection(false);
             panel.setTitle(Some(&NSString::from_str(
-                "Choose Extension Folder, .crx, or .zip",
+                "Choose Extension Folder, .crx, .xpi, or .zip",
             )));
             panel.setPrompt(Some(&NSString::from_str("Add Extension")));
             #[allow(deprecated)]
             {
                 let exts = NSArray::from_slice(&[
                     &*NSString::from_str("crx"),
+                    &*NSString::from_str("xpi"),
                     &*NSString::from_str("zip"),
                 ]);
                 panel.setAllowedFileTypes(Some(&exts));
@@ -3324,20 +3576,27 @@ pub fn open_extension_options_native(app: &AppHandle, ext_id: String) -> Result<
     .map_err(|e| e.to_string())
 }
 
-/// Collects functional, named `WKWebExtensionCommand` shortcut items (e.g. "Enter element
-/// zapper mode", "Enter element picker mode") from loaded extensions for the page context menu.
-/// Skips toolbar-level `_execute_action` / `menuItemsForTab:` items since WebKit already
-/// injects matching `chrome.contextMenus` items (page/selection/link/image) automatically.
-pub unsafe fn collect_extension_context_menu_items_on_main(
+pub struct ExtensionContextMenuGroup {
+    pub name: String,
+    pub icon: Option<Retained<AnyObject>>,
+    pub items: Vec<Retained<AnyObject>>,
+}
+
+/// Collects functional, named `WKWebExtensionCommand` shortcut items grouped per loaded
+/// extension, along with the list of all loaded extension display names (lowercased) so the
+/// context menu builder can also group WebKit's auto-injected `chrome.contextMenus` items into
+/// a single compact `Extensions` submenu.
+pub unsafe fn collect_extension_context_menu_groups_on_main(
     existing_titles: &HashSet<String>,
     tab_id: Option<&str>,
-) -> Vec<Retained<AnyObject>> {
-    let mut command_items: Vec<Retained<AnyObject>> = Vec::new();
+) -> (Vec<ExtensionContextMenuGroup>, Vec<String>) {
+    let mut groups: Vec<ExtensionContextMenuGroup> = Vec::new();
+    let mut loaded_names: Vec<String> = Vec::new();
     if !is_web_extension_supported_native() {
-        return command_items;
+        return (groups, loaded_names);
     }
     let Some(host) = HOST_HANDLE.get() else {
-        return command_items;
+        return (groups, loaded_names);
     };
     let records = {
         let guard = host.state.inner.read().unwrap();
@@ -3368,14 +3627,37 @@ pub unsafe fn collect_extension_context_menu_items_on_main(
                 .collect()
         });
     if loaded_pairs.is_empty() {
-        return command_items;
+        return (groups, loaded_names);
     }
 
     let icon_size = NSSize::new(16.0, 16.0);
     let mut seen_titles: HashSet<String> = existing_titles.clone();
 
-    for (_rec, ctx) in loaded_pairs {
+    for (rec, ctx) in loaded_pairs {
         let ext_obj: Option<Retained<AnyObject>> = msg_send![&*ctx, webExtension];
+        let mut display_name = rec.name.trim().to_string();
+        if let Some(ref e) = ext_obj {
+            let short_ns: Option<Retained<NSString>> = msg_send![&**e, displayShortName];
+            let full_ns: Option<Retained<NSString>> = msg_send![&**e, displayName];
+            if let Some(s) = short_ns.map(|v| v.to_string().trim().to_string()).filter(|v| !v.is_empty()) {
+                loaded_names.push(s.to_ascii_lowercase());
+                if display_name.is_empty() {
+                    display_name = s;
+                }
+            }
+            if let Some(s) = full_ns.map(|v| v.to_string().trim().to_string()).filter(|v| !v.is_empty()) {
+                loaded_names.push(s.to_ascii_lowercase());
+                if display_name.is_empty() {
+                    display_name = s;
+                }
+            }
+        }
+        if !display_name.is_empty() {
+            loaded_names.push(display_name.to_ascii_lowercase());
+        } else {
+            display_name = "Extension".to_string();
+        }
+
         let action_opt: Option<Retained<AnyObject>> = msg_send![&*ctx, actionForTab: tab_ptr];
         let icon_img: Option<Retained<AnyObject>> = action_opt
             .as_ref()
@@ -3392,7 +3674,7 @@ pub unsafe fn collect_extension_context_menu_items_on_main(
         }
 
         let cmds_opt: Option<Retained<NSArray<AnyObject>>> = msg_send![&*ctx, commands];
-        let mut added_any = false;
+        let mut group_items: Vec<Retained<AnyObject>> = Vec::new();
         if let Some(cmds) = cmds_opt {
             for i in 0..cmds.count() {
                 let cmd = cmds.objectAtIndex(i);
@@ -3428,23 +3710,101 @@ pub unsafe fn collect_extension_context_menu_items_on_main(
                 };
                 let ns_title = NSString::from_str(&raw_title);
                 let _: () = msg_send![&*item, setTitle: &*ns_title];
-                if let Some(ref img) = icon_img {
-                    let _: () = msg_send![&*item, setImage: &**img];
-                }
-                command_items.push(item);
-                added_any = true;
+                group_items.push(item);
             }
         }
 
-        if added_any && !tab_ptr.is_null() {
-            let _: () = msg_send![&*ctx, userGesturePerformedInTab: tab_ptr];
+        if !group_items.is_empty() {
+            if !tab_ptr.is_null() {
+                let _: () = msg_send![&*ctx, userGesturePerformedInTab: tab_ptr];
+            }
+            groups.push(ExtensionContextMenuGroup {
+                name: display_name,
+                icon: icon_img,
+                items: group_items,
+            });
         }
     }
 
-    command_items
+    (groups, loaded_names)
 }
 
 // ── Tab & Window Lifecycle Notifications into WKWebExtensionController ──
+
+unsafe fn notify_all_open_tabs_changed_on_main(ctrl: &AnyObject) {
+    let tabs: Vec<Retained<NavigatorExtTab>> =
+        TAB_OBJECTS.with(|m| m.borrow().values().cloned().collect());
+    let props = tab_props::URL | tab_props::TITLE | tab_props::LOADING;
+    for tab_obj in tabs {
+        let _: () = msg_send![ctrl, didChangeTabProperties: props, forTab: &*tab_obj];
+    }
+}
+
+unsafe fn notify_tab_opened_on_main(
+    tab_id: String,
+    new_wk: Option<Retained<WKWebView>>,
+    is_active: bool,
+) {
+    let Some(ctrl) = ensure_controller_on_main() else {
+        return;
+    };
+    let prev_wk_ptr = TAB_WEBVIEWS.with(|m| {
+        m.borrow()
+            .get(&tab_id)
+            .map(|w| Retained::as_ptr(w) as usize)
+    });
+    let new_wk_ptr = new_wk
+        .as_ref()
+        .map(|w| Retained::as_ptr(w) as usize);
+    if let Some(ref wk) = new_wk {
+        TAB_WEBVIEWS.with(|m| {
+            m.borrow_mut().insert(tab_id.clone(), wk.clone());
+        });
+    }
+
+    let newly_opened = OPENED_TABS.with(|s| s.borrow_mut().insert(tab_id.clone()));
+    let tab_obj = if newly_opened {
+        let obj = get_or_create_tab_obj(&tab_id);
+        let _: () = msg_send![&*ctrl, didOpenTab: &*obj];
+        obj
+    } else if new_wk_ptr.is_some() && new_wk_ptr != prev_wk_ptr {
+        // A real WKWebView was newly attached (e.g. waking from sleep or replacing a
+        // tab webview across extension/image-viewer origin boundaries). Replace the
+        // tab object in WKWebExtensionController so WebKit does not keep a cached nil
+        // or stale WKWebView pointer from the earlier didOpenTab:.
+        let old_tab_obj = TAB_OBJECTS.with(|m| m.borrow_mut().remove(&tab_id));
+        let new_tab_obj = get_or_create_tab_obj(&tab_id);
+        if let Some(ref old_obj) = old_tab_obj {
+            let _: () = msg_send![&*ctrl, didReplaceTab: &**old_obj, withTab: &*new_tab_obj];
+        } else {
+            let _: () = msg_send![&*ctrl, didOpenTab: &*new_tab_obj];
+        }
+        let props = tab_props::URL | tab_props::TITLE | tab_props::LOADING;
+        let _: () = msg_send![&*ctrl, didChangeTabProperties: props, forTab: &*new_tab_obj];
+        new_tab_obj
+    } else {
+        let obj = get_or_create_tab_obj(&tab_id);
+        let props = tab_props::URL | tab_props::TITLE | tab_props::LOADING;
+        let _: () = msg_send![&*ctrl, didChangeTabProperties: props, forTab: &*obj];
+        obj
+    };
+
+    if is_active {
+        let prev_tab = LAST_ACTIVE_TAB_ID.with(|cell| {
+            let prev_id = cell.borrow().clone();
+            *cell.borrow_mut() = Some(tab_id.clone());
+            prev_id
+                .filter(|p| p != &tab_id)
+                .and_then(|p| TAB_OBJECTS.with(|m| m.borrow().get(&p).cloned()))
+        });
+        let prev_ptr: *const AnyObject = prev_tab
+            .as_ref()
+            .map(|p| Retained::as_ptr(p) as *const AnyObject)
+            .unwrap_or(std::ptr::null());
+        let _: () = msg_send![&*ctrl, didActivateTab: &*tab_obj, previousActiveTab: prev_ptr];
+    }
+    refresh_menu_extensions_cache_on_main();
+}
 
 pub fn notify_tab_opened_native(
     app: &AppHandle,
@@ -3455,46 +3815,43 @@ pub fn notify_tab_opened_native(
     if !is_web_extension_supported_native() {
         return;
     }
+    if let Some(wv) = webview {
+        let tid = tab_id.clone();
+        // Run TAB_WEBVIEWS insertion AND didOpenTab:/didReplaceTab:/didActivateTab:
+        // directly inside `with_webview` because Tauri dispatches `with_webview`
+        // asynchronously onto tao's event loop even from the main thread.
+        let scheduled = wv.with_webview(move |pv| unsafe {
+            let ptr = pv.inner() as *mut WKWebView;
+            let retained = if !ptr.is_null() {
+                Retained::retain(ptr)
+            } else {
+                None
+            };
+            notify_tab_opened_on_main(tid, retained, is_active);
+        });
+        if scheduled.is_err() {
+            let _ = app.run_on_main_thread(move || unsafe {
+                notify_tab_opened_on_main(tab_id, None, is_active);
+            });
+        }
+        return;
+    }
     let _ = app.run_on_main_thread(move || unsafe {
-        let Some(ctrl) = ensure_controller_on_main() else {
-            return;
-        };
-        if let Some(wv) = webview {
-            let tid = tab_id.clone();
-            let _ = wv.with_webview(move |pv| {
-                let ptr = pv.inner() as *mut WKWebView;
-                if !ptr.is_null() {
-                    if let Some(retained) = Retained::retain(ptr) {
-                        TAB_WEBVIEWS.with(|m| {
-                            m.borrow_mut().insert(tid, retained);
-                        });
-                    }
-                }
-            });
-        }
-        let tab_obj = get_or_create_tab_obj(&tab_id);
-        let newly_opened = OPENED_TABS.with(|s| s.borrow_mut().insert(tab_id.clone()));
-        if newly_opened {
-            let _: () = msg_send![&*ctrl, didOpenTab: &*tab_obj];
-        } else {
-            let props = tab_props::URL | tab_props::TITLE | tab_props::LOADING;
-            let _: () = msg_send![&*ctrl, didChangeTabProperties: props, forTab: &*tab_obj];
-        }
-        if is_active {
-            let prev_tab = LAST_ACTIVE_TAB_ID.with(|cell| {
-                let prev_id = cell.borrow().clone();
-                *cell.borrow_mut() = Some(tab_id.clone());
-                prev_id
-                    .filter(|p| p != &tab_id)
-                    .and_then(|p| TAB_OBJECTS.with(|m| m.borrow().get(&p).cloned()))
-            });
-            let prev_ptr: *const AnyObject = prev_tab
-                .as_ref()
-                .map(|p| Retained::as_ptr(p) as *const AnyObject)
-                .unwrap_or(std::ptr::null());
-            let _: () = msg_send![&*ctrl, didActivateTab: &*tab_obj, previousActiveTab: prev_ptr];
-        }
-        refresh_menu_extensions_cache_on_main();
+        notify_tab_opened_on_main(tab_id, None, is_active);
+    });
+}
+
+/// Drops a tab's cached `WKWebView` pointer when its webview is closed without
+/// closing the tab itself (sleep, LRU eviction, origin-boundary recreation, or
+/// reset-to-home) so `webViewForWebExtensionContext:` never returns a dead view.
+pub fn notify_tab_webview_detached_native(app: &AppHandle, tab_id: String) {
+    if !is_web_extension_supported_native() {
+        return;
+    }
+    let _ = app.run_on_main_thread(move || {
+        TAB_WEBVIEWS.with(|m| {
+            m.borrow_mut().remove(&tab_id);
+        });
     });
 }
 
@@ -3554,7 +3911,10 @@ pub fn notify_tab_closed_native(app: &AppHandle, tab_id: String) {
 }
 
 pub fn notify_tab_properties_changed_native(app: &AppHandle, tab_id: String, properties: usize) {
-    if !is_web_extension_supported_native() || properties == 0 {
+    if !is_web_extension_supported_native()
+        || properties == 0
+        || !HAS_LOADED_EXTENSIONS.load(Ordering::Relaxed)
+    {
         return;
     }
     let _ = app.run_on_main_thread(move || unsafe {
@@ -3718,11 +4078,13 @@ pub fn sync_web_extensions_native(
         if to_load.is_empty() {
             let loaded_ids: Vec<String> =
                 LOADED_CONTEXTS.with(|m| m.borrow().keys().cloned().collect());
+            HAS_LOADED_EXTENSIONS.store(!loaded_ids.is_empty(), Ordering::Relaxed);
             {
                 let mut st = status_cell().lock().unwrap();
                 st.0 = loaded_ids;
                 st.1.retain(|k, _| desired_ids.contains(k));
             }
+            notify_all_open_tabs_changed_on_main(&controller);
             refresh_menu_extensions_cache_on_main();
             if let Some(sender) = tx_cell.lock().unwrap().take() {
                 let _ = sender.send(get_web_extension_runtime_status_native());
@@ -3743,6 +4105,7 @@ pub fn sync_web_extensions_native(
                 if WEBEXT_SYNC_GENERATION.load(Ordering::SeqCst) == gen {
                     let loaded_ids: Vec<String> =
                         LOADED_CONTEXTS.with(|m| m.borrow().keys().cloned().collect());
+                    HAS_LOADED_EXTENSIONS.store(!loaded_ids.is_empty(), Ordering::Relaxed);
                     let err_map = err_cell.borrow().clone();
                     {
                         let mut st = status_cell().lock().unwrap();
@@ -3906,12 +4269,14 @@ pub fn sync_web_extensions_native(
                         if WEBEXT_SYNC_GENERATION.load(Ordering::SeqCst) == gen {
                             let loaded_ids: Vec<String> = LOADED_CONTEXTS
                                 .with(|m| m.borrow().keys().cloned().collect());
+                            HAS_LOADED_EXTENSIONS.store(!loaded_ids.is_empty(), Ordering::Relaxed);
                             let err_map = err_clone.borrow().clone();
                             {
                                 let mut st = status_cell().lock().unwrap();
                                 st.0 = loaded_ids;
                                 st.1 = err_map;
                             }
+                            notify_all_open_tabs_changed_on_main(&ctrl_clone);
                             refresh_menu_extensions_cache_on_main();
                         }
                         if let Some(sender) = tx_done.lock().unwrap().take() {

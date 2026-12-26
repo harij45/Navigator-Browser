@@ -78,6 +78,26 @@ pub(crate) fn is_image_viewer_url(raw_url: &str) -> bool {
     extract_image_viewer_path(raw_url).is_some()
 }
 
+pub(crate) fn extract_view_source_id(raw_url: &str) -> Option<String> {
+    let parsed = Url::parse(raw_url.trim()).ok()?;
+    if parsed.scheme() != "navigator" || parsed.host_str() != Some("view-source") {
+        return None;
+    }
+    parsed
+        .query_pairs()
+        .find(|(k, _)| k == "id")
+        .map(|(_, v)| v.into_owned())
+        .filter(|s| !s.is_empty())
+}
+
+pub(crate) fn is_view_source_url(raw_url: &str) -> bool {
+    extract_view_source_id(raw_url).is_some()
+}
+
+fn is_app_view_source_webview_url(raw_url: &str) -> bool {
+    raw_url.to_ascii_lowercase().contains("/view-source.html")
+}
+
 pub(crate) fn extract_local_pdf_path(raw_url: &str) -> Option<PathBuf> {
     let parsed = Url::parse(raw_url.trim()).ok()?;
     if parsed.scheme() != "file" {
@@ -157,11 +177,14 @@ pub(crate) fn prepare_tab_url(
         let cur_url_str = existing_wv.url().map(|u| u.to_string()).unwrap_or_default();
         let needs_recreate = extension_origin_key(&cur_url_str) != extension_origin_key(target_url)
             || is_app_image_viewer_webview_url(&cur_url_str) != is_image_viewer_url(target_url)
-            || is_image_viewer_url(target_url);
+            || is_image_viewer_url(target_url)
+            || is_app_view_source_webview_url(&cur_url_str) != is_view_source_url(target_url)
+            || is_view_source_url(target_url);
         if needs_recreate {
             clear_webview_frame_cache(tab_id);
             pause_webview_media(&existing_wv);
             crate::native::cleanup_webview_native(&existing_wv);
+            crate::webext::notify_tab_webview_detached_native(app, tab_id.to_string());
             let _ = existing_wv.close();
             {
                 let mut guard = state.inner.write().unwrap();
@@ -223,12 +246,23 @@ pub(crate) fn animate_tab_webview_switch_in_window(
     win_id: &str,
     direction: i32,
 ) {
-    let label = {
+    let (label, bg_candidate_ids) = {
         let guard = state.inner.read().unwrap();
         let Some(win) = guard.window(win_id) else {
             return;
         };
-        match win.active_tab() {
+        let active_id = win.active_tab().map(|t| t.id.as_str());
+        let bg_ids: Vec<String> = win
+            .tabs
+            .iter()
+            .filter(|t| {
+                Some(t.id.as_str()) != active_id
+                    && win.created_tab_webviews.contains(&t.id)
+                    && t.is_web()
+            })
+            .map(|t| t.id.clone())
+            .collect();
+        let lbl = match win.active_tab() {
             Some(tab) if tab.is_internal() => tab
                 .internal_page()
                 .map(|p| win_wv_label(win_id, p.webview_label()))
@@ -237,8 +271,18 @@ pub(crate) fn animate_tab_webview_switch_in_window(
                 tab.id.clone()
             }
             _ => win_wv_label(win_id, "browser-home"),
-        }
+        };
+        (lbl, bg_ids)
     };
+    let has_parked_media_behind = bg_candidate_ids
+        .iter()
+        .any(|id| crate::should_keep_background_tab_unhidden(state, id));
+    // When a background audio/PiP tab is kept unhidden behind the active view to prevent
+    // WebKit from pausing media, dipping the foreground view's opacity below 1.0 or sliding
+    // it sideways would let that parked tab visibly bleed through. Keep it 100% opaque.
+    if has_parked_media_behind {
+        return;
+    }
     if let Some(wv) = app.get_webview(&label) {
         let dx = match direction.cmp(&0) {
             std::cmp::Ordering::Greater => 10.0,
@@ -335,6 +379,9 @@ pub fn open_url_in_new_tab_in_window(
     if switch_to {
         apply_layout_for_window(app, state, win_id);
         animate_tab_webview_switch_in_window(app, state, win_id, 1);
+        if let Some(wv) = app.get_webview(&tab_id) {
+            let _ = wv.set_focus();
+        }
     }
     Ok(tab_id)
 }
@@ -458,8 +505,8 @@ pub fn switch_to_tab(
     hide_tab_search_popover_now(app, &win_id);
     if let Some(page) = target_internal {
         let _ = ensure_internal_webview(app, state, &win_id, page)?;
-    } else if let Some(url) = target_url {
-        ensure_tab_webview(app, state, tab_id, &url, true)?;
+    } else if let Some(ref url) = target_url {
+        ensure_tab_webview(app, state, tab_id, url, true)?;
     }
     crate::webext::notify_tab_activated_native(app, tab_id.to_string());
     state.persist_session_for_window(&win_id);
@@ -468,6 +515,15 @@ pub fn switch_to_tab(
     apply_layout_for_window(app, state, &win_id);
     if direction != 0 && !home_to_home {
         animate_tab_webview_switch_in_window(app, state, &win_id, direction);
+    }
+    if let Some(page) = target_internal {
+        if let Some(wv) = app.get_webview(&win_wv_label(&win_id, page.webview_label())) {
+            let _ = wv.set_focus();
+        }
+    } else if target_url.is_some() {
+        if let Some(wv) = app.get_webview(tab_id) {
+            let _ = wv.set_focus();
+        }
     }
     Ok(snap)
 }
@@ -486,7 +542,7 @@ pub(crate) fn close_tab_by_id_internal(
     tab_id: &str,
     record_closed: bool,
 ) -> Result<ChromeStateSnapshot, String> {
-    let (win_id, closed_id, was_active, next_active_url) = {
+    let (win_id, closed_id, was_active, same_home_view, next_active_url) = {
         let mut guard = state.inner.write().unwrap();
         let Some(wid) = guard.window_id_for_tab(tab_id) else {
             return Ok(state.snapshot());
@@ -506,6 +562,7 @@ pub(crate) fn close_tab_by_id_internal(
         };
         let was_active = win.active_tab_id.as_deref() == Some(tab_id);
         let removed = win.tabs.remove(pos);
+        let closed_was_home = removed.is_home();
         if record_closed && !win.is_private {
             win.push_closed_tab(&removed, pos);
         }
@@ -520,11 +577,18 @@ pub(crate) fn close_tab_by_id_internal(
             let next_idx = pos.min(win.tabs.len() - 1);
             win.active_tab_id = Some(win.tabs[next_idx].id.clone());
         }
+        let next_is_home = win.active_tab().map(|t| t.is_home()).unwrap_or(false);
         let next_url = win
             .active_tab()
             .filter(|t| t.is_web())
             .map(|t| (t.id.clone(), t.url.clone()));
-        (wid, removed.id, was_active, next_url)
+        (
+            wid,
+            removed.id,
+            was_active,
+            closed_was_home && next_is_home,
+            next_url,
+        )
     };
 
     hide_menu_popover_now(app, &win_id);
@@ -536,13 +600,18 @@ pub(crate) fn close_tab_by_id_internal(
     state.remove_tab_bridge_token(&closed_id);
     state.media_remux.cleanup_tab(&closed_id);
     crate::webext::notify_tab_closed_native(app, closed_id.clone());
+
+    // Bring the next active tab/home view into place BEFORE closing the old tab webview so
+    // any parked background audio/PiP tab sitting underneath is never momentarily exposed.
+    if let Some((next_id, url)) = next_active_url {
+        ensure_tab_webview(app, state, &next_id, &url, true)?;
+    }
+    apply_layout_for_window(app, state, &win_id);
+
     if let Some(wv) = app.get_webview(&closed_id) {
         pause_webview_media(&wv);
         crate::native::cleanup_webview_native(&wv);
         let _ = wv.close();
-    }
-    if let Some((next_id, url)) = next_active_url {
-        ensure_tab_webview(app, state, &next_id, &url, true)?;
     }
     if let Some(active_id) = state
         .inner
@@ -556,9 +625,8 @@ pub(crate) fn close_tab_by_id_internal(
     state.persist_session_for_window(&win_id);
     let snap = state.snapshot_for_window(&win_id);
     emit_chrome_state_snapshot_for_window(app, state, &win_id, &snap);
-    apply_layout_for_window(app, state, &win_id);
     refresh_tab_popover_size_if_visible(app, state, &win_id);
-    if was_active {
+    if was_active && !same_home_view {
         animate_tab_webview_switch_in_window(app, state, &win_id, 0);
     }
     Ok(snap)
@@ -686,8 +754,16 @@ pub fn reset_active_tab_to_home_in_window(
         if let Some(wv) = app.get_webview(&id) {
             pause_webview_media(&wv);
             crate::native::cleanup_webview_native(&wv);
+            crate::webext::notify_tab_webview_detached_native(app, id.clone());
             let _ = wv.close();
         }
+        crate::webext::notify_tab_properties_changed_native(
+            app,
+            id,
+            crate::webext::tab_props::URL
+                | crate::webext::tab_props::TITLE
+                | crate::webext::tab_props::LOADING,
+        );
     }
     state.persist_session_for_window(win_id);
     let snap = state.snapshot_for_window(win_id);
@@ -807,6 +883,15 @@ pub(crate) fn normalize_user_navigation_input(raw: &str, search_engine: &str) ->
     }
 
     let lower = trimmed.to_ascii_lowercase();
+    if matches!(lower.as_str(), "@passwords" | "@p") {
+        return Url::parse("navigator://passwords").map_err(|_| "Invalid URL.".to_string());
+    }
+    if matches!(lower.as_str(), "@bookmarks" | "@b") {
+        return Url::parse("navigator://bookmarks").map_err(|_| "Invalid URL.".to_string());
+    }
+    if matches!(lower.as_str(), "@history" | "@h") {
+        return Url::parse("navigator://history").map_err(|_| "Invalid URL.".to_string());
+    }
     if lower.starts_with("http://") || lower.starts_with("https://") {
         let parsed = Url::parse(trimmed).map_err(|_| "Enter a valid URL.".to_string())?;
         return Ok(parsed);
@@ -814,6 +899,13 @@ pub(crate) fn normalize_user_navigation_input(raw: &str, search_engine: &str) ->
 
     if !trimmed.chars().any(char::is_whitespace) && trimmed.contains("://") {
         return Err("Only HTTP and HTTPS URLs are supported.".to_string());
+    }
+
+    if let Some((_kw, _label, _q, target_url)) = crate::suggestions::resolve_search_shortcut(trimmed)
+    {
+        if let Ok(parsed) = Url::parse(&target_url) {
+            return Ok(parsed);
+        }
     }
 
     if let Some(scheme) = is_likely_host_or_url(trimmed) {
@@ -924,6 +1016,11 @@ pub(crate) fn step_active_tab_zoom_in_window(
     if let Some(wv) = app.get_webview(&tab_id) {
         crate::native::set_webview_page_zoom_native(&wv, next_zoom);
     }
+    crate::webext::notify_tab_properties_changed_native(
+        app,
+        tab_id,
+        crate::webext::tab_props::ZOOM_FACTOR,
+    );
     let snap = state.snapshot_for_window(win_id);
     emit_chrome_state_snapshot_for_window(app, state, win_id, &snap);
     Ok(snap)
@@ -965,6 +1062,11 @@ pub(crate) fn reset_active_tab_zoom_in_window(
     if let Some(wv) = app.get_webview(&tab_id) {
         crate::native::set_webview_page_zoom_native(&wv, default_zoom);
     }
+    crate::webext::notify_tab_properties_changed_native(
+        app,
+        tab_id,
+        crate::webext::tab_props::ZOOM_FACTOR,
+    );
     let snap = state.snapshot_for_window(win_id);
     emit_chrome_state_snapshot_for_window(app, state, win_id, &snap);
     Ok(snap)
@@ -1002,6 +1104,9 @@ pub(crate) async fn toggle_reader_mode_in_window(
     let Some(tid) = tab_id else {
         return Ok(json!({ "ok": false, "active": false }));
     };
+    if let Some(wv) = app.get_webview(&tid) {
+        let _ = wv.eval(crate::scripts::reader_mode_script());
+    }
     let res = eval_tab_dispatch(
         app,
         state,
@@ -1017,6 +1122,11 @@ pub(crate) async fn toggle_reader_mode_in_window(
             tab.reader_mode = active;
         }
     }
+    crate::webext::notify_tab_properties_changed_native(
+        app,
+        tid,
+        crate::webext::tab_props::READER_MODE,
+    );
     emit_chrome_state_for_window(app, state, win_id);
     Ok(res)
 }
@@ -1040,6 +1150,11 @@ pub(crate) fn pin_tab_by_id(
     };
     if changed {
         state.persist_session_for_window(&win_id);
+        crate::webext::notify_tab_properties_changed_native(
+            app,
+            tab_id.to_string(),
+            crate::webext::tab_props::PINNED,
+        );
         let snap = state.snapshot_for_window(&win_id);
         emit_chrome_state_snapshot_for_window(app, state, &win_id, &snap);
         refresh_tab_popover_size_if_visible(app, state, &win_id);
@@ -1193,6 +1308,7 @@ pub(crate) fn sleep_tab_by_id(
     if let Some(wv) = app.get_webview(tab_id) {
         pause_webview_media(&wv);
         crate::native::cleanup_webview_native(&wv);
+        crate::webext::notify_tab_webview_detached_native(app, tab_id.to_string());
         let _ = wv.close();
     }
 
@@ -1271,5 +1387,188 @@ pub(crate) fn reopen_closed_tab_at_index_in_window(
     }
     let _ = open_url_in_new_tab_in_window(app, state, target_win_id, &closed.url, true, None)?;
     Ok(state.snapshot_for_window(target_win_id))
+}
+
+pub(crate) fn hard_reload_tab_by_id(
+    app: &AppHandle,
+    state: &Arc<AppState>,
+    tab_id: &str,
+) -> Result<(), String> {
+    let url = {
+        let mut guard = state.inner.write().unwrap();
+        let tab = guard.tab_by_id_mut(tab_id).ok_or("Tab not found.")?;
+        if tab.is_home() || tab.is_internal() {
+            return Ok(());
+        }
+        tab.loading = true;
+        tab.progress = 0.08;
+        tab.sleeping = false;
+        tab.url.clone()
+    };
+    if let Some(wv) = app.get_webview(tab_id) {
+        crate::native::hard_reload_webview_native(&wv, Some(url));
+    } else {
+        let _ = ensure_tab_webview(app, state, tab_id, &url, true);
+    }
+    if let Some(wid) = state.inner.read().unwrap().window_id_for_tab(tab_id) {
+        let snap = state.snapshot_for_window(&wid);
+        emit_chrome_state_snapshot_for_window(app, state, &wid, &snap);
+    }
+    Ok(())
+}
+
+pub(crate) async fn open_view_source_for_tab(
+    app: &AppHandle,
+    state: &Arc<AppState>,
+    win_id: &str,
+    tab_id: &str,
+) -> Result<(), String> {
+    let res = eval_tab_dispatch(
+        app,
+        state,
+        tab_id,
+        json!({ "type": "GET_PAGE_SOURCE" }),
+        true,
+    )
+    .await?;
+    let page_url = res
+        .get("url")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let html = res
+        .get("html")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let entry_id = uuid::Uuid::new_v4().simple().to_string();
+    {
+        let mut map = state.view_source_entries.lock().unwrap();
+        if map.len() >= 12 {
+            if let Some(oldest) = map.keys().next().cloned() {
+                map.remove(&oldest);
+            }
+        }
+        map.insert(entry_id.clone(), (page_url, html));
+    }
+    let url = format!("navigator://view-source?id={entry_id}");
+    let _ = open_url_in_new_tab_in_window(app, state, win_id, &url, true, Some(tab_id))?;
+    Ok(())
+}
+
+pub(crate) async fn save_active_page_as(
+    app: &AppHandle,
+    state: &Arc<AppState>,
+    tab_id: &str,
+) -> Result<bool, String> {
+    let res = eval_tab_dispatch(
+        app,
+        state,
+        tab_id,
+        json!({ "type": "GET_PAGE_SOURCE" }),
+        true,
+    )
+    .await?;
+    let html = res
+        .get("html")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let raw_title = res
+        .get("title")
+        .and_then(|v| v.as_str())
+        .unwrap_or("page")
+        .trim();
+    let base_name: String = raw_title
+        .chars()
+        .map(|c| {
+            if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') {
+                '_'
+            } else {
+                c
+            }
+        })
+        .take(80)
+        .collect();
+    let clean = base_name.trim().trim_matches('.');
+    let suggested = if clean.is_empty() {
+        "page.html".to_string()
+    } else if clean.to_ascii_lowercase().ends_with(".html")
+        || clean.to_ascii_lowercase().ends_with(".htm")
+    {
+        clean.to_string()
+    } else {
+        format!("{clean}.html")
+    };
+    let rx = crate::native::pick_save_path_native(app, None, suggested);
+    let chosen = tokio::time::timeout(std::time::Duration::from_secs(300), rx)
+        .await
+        .ok()
+        .and_then(|r| r.ok())
+        .flatten();
+    let Some(path) = chosen else {
+        return Ok(false);
+    };
+    tokio::fs::write(&path, html.as_bytes())
+        .await
+        .map_err(|e| format!("Could not save page: {e}"))?;
+    Ok(true)
+}
+
+pub(crate) fn close_tabs_by_ids(
+    app: &AppHandle,
+    state: &Arc<AppState>,
+    win_id: &str,
+    tab_ids: &[String],
+) -> Result<ChromeStateSnapshot, String> {
+    for tid in tab_ids {
+        let _ = close_tab_by_id(app, state, tid);
+    }
+    let snap = state.snapshot_for_window(win_id);
+    emit_chrome_state_snapshot_for_window(app, state, win_id, &snap);
+    Ok(snap)
+}
+
+pub(crate) fn pin_tabs_by_ids(
+    app: &AppHandle,
+    state: &Arc<AppState>,
+    win_id: &str,
+    tab_ids: &[String],
+    pinned: bool,
+) -> Result<ChromeStateSnapshot, String> {
+    for tid in tab_ids {
+        let _ = pin_tab_by_id(app, state, tid, pinned);
+    }
+    let snap = state.snapshot_for_window(win_id);
+    emit_chrome_state_snapshot_for_window(app, state, win_id, &snap);
+    Ok(snap)
+}
+
+pub(crate) fn reload_tabs_by_ids(
+    app: &AppHandle,
+    state: &Arc<AppState>,
+    win_id: &str,
+    tab_ids: &[String],
+) -> Result<ChromeStateSnapshot, String> {
+    for tid in tab_ids {
+        let _ = reload_tab_by_id(app, state, tid);
+    }
+    let snap = state.snapshot_for_window(win_id);
+    emit_chrome_state_snapshot_for_window(app, state, win_id, &snap);
+    Ok(snap)
+}
+
+pub(crate) fn duplicate_tabs_by_ids(
+    app: &AppHandle,
+    state: &Arc<AppState>,
+    win_id: &str,
+    tab_ids: &[String],
+) -> Result<ChromeStateSnapshot, String> {
+    for tid in tab_ids {
+        let _ = duplicate_tab_by_id(app, state, tid);
+    }
+    let snap = state.snapshot_for_window(win_id);
+    emit_chrome_state_snapshot_for_window(app, state, win_id, &snap);
+    Ok(snap)
 }
 

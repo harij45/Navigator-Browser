@@ -1,3 +1,4 @@
+mod content_blocker;
 mod context_menu;
 mod drag_drop;
 mod keychain;
@@ -7,15 +8,22 @@ mod screenshots;
 mod security;
 mod window_chrome;
 
+pub use content_blocker::{
+    attach_cached_content_blocker_on_main, sync_content_blocker_native,
+};
 pub use drag_drop::{
     install_drag_drop_hook_on_wk, install_webview_drag_drop_hook, load_file_url_native,
     register_file_drop_callback,
 };
 pub use keychain::{
     keychain_delete_credential_native, keychain_find_credentials_native,
+    keychain_get_credential_password_native, keychain_list_all_credentials_native,
     keychain_list_credentials_for_host_native, keychain_save_credential_native,
 };
-pub use screenshots::capture_webview_screenshot_native;
+pub use screenshots::{
+    capture_webview_screenshot_native, capture_webview_viewport_slice_native,
+    decode_png_rgba_native, stitch_vertical_png_tiles_native,
+};
 pub use security::{
     count_cookies_for_host_native, inspect_webview_certificate_native,
     show_webview_certificate_panel_native,
@@ -30,7 +38,8 @@ pub use perf::{
 pub use context_menu::{
     copy_text_to_clipboard_native, install_context_menu_hook_on_wk,
     register_context_menu_action_handler, register_context_menu_download_handler,
-    register_context_menu_info_provider, show_tab_context_menu_native,
+    register_context_menu_info_provider, show_back_forward_menu_native,
+    show_closed_tabs_menu_native, show_tab_context_menu_native,
 };
 pub use media_pip::{
     enter_pip_for_tab_native, exit_pip_for_tab_native, is_ns_window_on_active_space,
@@ -42,14 +51,20 @@ pub use media_pip::{
 pub use window_chrome::{
     animate_webview_card_appearance, animate_webview_layer, bring_webview_to_front,
     cleanup_ns_window_fullscreen_state, configure_macos_traffic_lights,
-    configure_macos_window_chrome_and_fullscreen, is_cursor_inside_webview_native,
+    configure_macos_window_chrome_and_fullscreen, detect_system_dark_mode_native,
+    is_cursor_inside_webview_native,
     is_ns_window_fullscreen, is_ns_window_fullscreen_transitioning, pick_download_folder_native,
     pick_export_bookmarks_html_native, pick_home_background_image_native,
-    pick_import_bookmarks_html_native, pick_save_path_native, send_webview_to_back,
-    set_macos_traffic_lights_hidden, set_webview_border_alpha, style_webview_card,
+    pick_import_bookmarks_html_native, pick_save_path_native, register_system_theme_observer,
+    reposition_macos_traffic_lights,
+    send_webview_to_back, set_macos_traffic_lights_hidden, set_webview_border_alpha,
+    set_window_appearance_native,
+    style_webview_card,
 };
 
-use window_chrome::build_navigation_error_html;
+use window_chrome::{
+    build_https_only_warning_html, build_navigation_error_html, style_ns_view_card_on_main,
+};
 
 use super::{ChildWebviewResizeMode, DefaultBrowserStatus};
 use block2::{DynBlock, RcBlock};
@@ -87,12 +102,14 @@ static ALLOW_MIC_PROMPT: AtomicBool = AtomicBool::new(false);
 type PermLookupCb = Arc<dyn Fn(&str, &str) -> Option<String> + Send + Sync>;
 type PermSaveCb = Arc<dyn Fn(&str, &str, &str) + Send + Sync>;
 type NavIdleCb = Arc<dyn Fn(&str) + Send + Sync>;
+type NavHistoryStateCb = Arc<dyn Fn(&str, bool, bool) + Send + Sync>;
 type HttpDownloadCb =
     Arc<dyn Fn(&str, &str, Option<String>, Option<String>, bool) + Send + Sync>;
 
 static SITE_PERM_LOOKUP_CB: Mutex<Option<PermLookupCb>> = Mutex::new(None);
 static SITE_PERM_SAVE_CB: Mutex<Option<PermSaveCb>> = Mutex::new(None);
 static NAV_IDLE_CB: Mutex<Option<NavIdleCb>> = Mutex::new(None);
+static NAV_HISTORY_STATE_CB: Mutex<Option<NavHistoryStateCb>> = Mutex::new(None);
 static HTTP_DOWNLOAD_CB: Mutex<Option<HttpDownloadCb>> = Mutex::new(None);
 
 pub fn register_http_download_callback<F>(cb: F)
@@ -129,9 +146,160 @@ fn notify_navigation_idle(label: &str) {
     }
 }
 
+pub fn register_nav_history_state_callback<F>(cb: F)
+where
+    F: Fn(&str, bool, bool) + Send + Sync + 'static,
+{
+    *NAV_HISTORY_STATE_CB.lock().unwrap() = Some(Arc::new(cb));
+}
+
+pub(crate) fn notify_nav_history_state(label: &str, can_go_back: bool, can_go_forward: bool) {
+    if let Some(cb) = NAV_HISTORY_STATE_CB.lock().unwrap().clone() {
+        cb(label, can_go_back, can_go_forward);
+    }
+}
+
+pub fn sync_webview_nav_state_native(webview: &tauri::Webview) {
+    let label = webview.label().to_string();
+    let _ = webview.with_webview(move |pv| unsafe {
+        let wk = pv.inner() as *const WKWebView;
+        if wk.is_null() {
+            return;
+        }
+        let wk_ref = &*wk;
+        notify_nav_history_state(&label, wk_ref.canGoBack(), wk_ref.canGoForward());
+    });
+}
+
 pub fn set_media_capture_permissions(camera_ask: bool, mic_ask: bool) {
     ALLOW_CAMERA_PROMPT.store(camera_ask, Ordering::SeqCst);
     ALLOW_MIC_PROMPT.store(mic_ask, Ordering::SeqCst);
+}
+
+static HTTPS_ONLY_ENABLED: AtomicBool = AtomicBool::new(false);
+static HTTPS_HTTP_EXCEPTIONS: std::sync::OnceLock<Mutex<std::collections::HashSet<String>>> =
+    std::sync::OnceLock::new();
+static HTTPS_UPGRADE_ATTEMPTS: std::sync::OnceLock<Mutex<HashMap<String, String>>> =
+    std::sync::OnceLock::new();
+static ACCEPTED_CERT_HOSTS: std::sync::OnceLock<Mutex<std::collections::HashSet<String>>> =
+    std::sync::OnceLock::new();
+
+fn https_http_exceptions() -> &'static Mutex<std::collections::HashSet<String>> {
+    HTTPS_HTTP_EXCEPTIONS.get_or_init(|| Mutex::new(std::collections::HashSet::new()))
+}
+
+fn https_upgrade_attempts() -> &'static Mutex<HashMap<String, String>> {
+    HTTPS_UPGRADE_ATTEMPTS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn accepted_cert_hosts() -> &'static Mutex<std::collections::HashSet<String>> {
+    ACCEPTED_CERT_HOSTS.get_or_init(|| Mutex::new(std::collections::HashSet::new()))
+}
+
+pub fn set_https_only_mode_native(enabled: bool) {
+    HTTPS_ONLY_ENABLED.store(enabled, Ordering::SeqCst);
+}
+
+fn is_local_or_private_host(host: &str) -> bool {
+    let h = host.trim().to_ascii_lowercase();
+    let h_no_bracket = h.trim_start_matches('[').trim_end_matches(']');
+    if h_no_bracket == "localhost"
+        || h_no_bracket == "::1"
+        || h_no_bracket.ends_with(".localhost")
+        || h_no_bracket.ends_with(".local")
+    {
+        return true;
+    }
+    if let Ok(ip) = h_no_bracket.parse::<std::net::Ipv4Addr>() {
+        return ip.is_loopback() || ip.is_private() || ip.is_link_local();
+    }
+    if let Ok(ip6) = h_no_bracket.parse::<std::net::Ipv6Addr>() {
+        return ip6.is_loopback();
+    }
+    false
+}
+
+#[link(name = "Security", kind = "framework")]
+extern "C" {
+    fn SecTrustEvaluateWithError(trust: *mut std::ffi::c_void, error: *mut *mut std::ffi::c_void) -> bool;
+}
+
+unsafe fn show_ssl_warning_nsalert(mtm: MainThreadMarker, host: &str) -> bool {
+    let alert = NSAlert::new(mtm);
+    alert.setAlertStyle(NSAlertStyle::Warning);
+    alert.setMessageText(&NSString::from_str("Connection Is Not Private"));
+    let info = format!(
+        "The security certificate for “{host}” is not trusted (it may be self-signed, expired, or for a different domain). Only continue if you trust this server."
+    );
+    alert.setInformativeText(&NSString::from_str(&info));
+    alert.addButtonWithTitle(&NSString::from_str("Cancel"));
+    alert.addButtonWithTitle(&NSString::from_str("Continue Anyway"));
+    let resp = alert.runModal();
+    resp == NSAlertSecondButtonReturn
+}
+
+unsafe fn show_http_auth_nsalert(
+    mtm: MainThreadMarker,
+    host: &str,
+    realm: &str,
+    is_retry: bool,
+) -> Option<(String, String)> {
+    let alert = NSAlert::new(mtm);
+    alert.setAlertStyle(NSAlertStyle::Informational);
+    alert.setMessageText(&NSString::from_str("Sign In Required"));
+    let mut info = if realm.trim().is_empty() {
+        format!("The server “{host}” requires a username and password.")
+    } else {
+        format!("The server “{host}” ({realm}) requires a username and password.")
+    };
+    if is_retry {
+        info.push_str("\nThe previous username or password was rejected.");
+    }
+    alert.setInformativeText(&NSString::from_str(&info));
+
+    let container = NSView::initWithFrame(
+        mtm.alloc::<NSView>(),
+        NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(280.0, 62.0)),
+    );
+
+    let user_field = NSTextField::initWithFrame(
+        mtm.alloc::<NSTextField>(),
+        NSRect::new(NSPoint::new(0.0, 34.0), NSSize::new(280.0, 24.0)),
+    );
+    user_field.setPlaceholderString(Some(&NSString::from_str("Username")));
+    container.addSubview(&user_field);
+
+    let pass_field: Option<Retained<NSTextField>> = AnyClass::get(c"NSSecureTextField").and_then(|cls| {
+        let obj: *mut AnyObject = msg_send![cls, alloc];
+        let rect = NSRect::new(NSPoint::new(0.0, 2.0), NSSize::new(280.0, 24.0));
+        let obj: *mut AnyObject = msg_send![obj, initWithFrame: rect];
+        if obj.is_null() {
+            None
+        } else {
+            Retained::from_raw(obj as *mut NSTextField)
+        }
+    });
+    if let Some(ref pf) = pass_field {
+        pf.setPlaceholderString(Some(&NSString::from_str("Password")));
+        container.addSubview(pf);
+    }
+
+    alert.setAccessoryView(Some(&container));
+    alert.addButtonWithTitle(&NSString::from_str("Sign In"));
+    alert.addButtonWithTitle(&NSString::from_str("Cancel"));
+    let _ = alert.window().makeFirstResponder(Some(&user_field));
+
+    let resp = alert.runModal();
+    if resp == NSAlertFirstButtonReturn {
+        let user = user_field.stringValue().to_string();
+        let pass = pass_field
+            .as_ref()
+            .map(|pf| pf.stringValue().to_string())
+            .unwrap_or_default();
+        Some((user, pass))
+    } else {
+        None
+    }
 }
 
 pub fn register_site_permission_callbacks<L, S>(lookup: L, save: S)
@@ -206,6 +374,29 @@ fn show_permission_nsalert(mtm: MainThreadMarker, display_host: &str, perm_label
     }
 }
 
+fn registrable_site(host: &str) -> String {
+    let clean = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    let parts: Vec<&str> = clean.split('.').collect();
+    if parts.len() <= 2 {
+        return clean;
+    }
+    let last = parts[parts.len() - 1];
+    let second_last = parts[parts.len() - 2];
+    let is_compound_tld = matches!(
+        (second_last, last),
+        ("co" | "com" | "org" | "net" | "gov" | "edu" | "ac", _) if last.len() == 2
+    );
+    let take = if is_compound_tld && parts.len() >= 3 { 3 } else { 2 };
+    parts[parts.len() - take..].join(".")
+}
+
+fn is_same_site_url(a: &Url, b: &Url) -> bool {
+    match (a.host_str(), b.host_str()) {
+        (Some(ha), Some(hb)) => registrable_site(ha) == registrable_site(hb),
+        _ => false,
+    }
+}
+
 struct WbWebViewUIDelegateIvars {
     original: Option<Retained<ProtocolObject<dyn WKUIDelegate>>>,
 }
@@ -228,7 +419,64 @@ define_class!(
             navigation_action: &WKNavigationAction,
             window_features: &WKWindowFeatures,
         ) -> Option<Retained<WKWebView>> {
-            if let Some(orig) = self.ivars().original.as_ref() {
+            let nav_type = navigation_action.navigationType();
+            let target_url_str = navigation_action
+                .request()
+                .URL()
+                .and_then(|u| u.absoluteString())
+                .map(|s| s.to_string())
+                .unwrap_or_default();
+            let has_popup_size =
+                window_features.width().is_some() || window_features.height().is_some();
+
+            let mut block_popup = false;
+
+            // Block script-initiated blank popunders (window.open("", "_blank")) without popup size.
+            if target_url_str.is_empty() || target_url_str.starts_with("about:") {
+                if !has_popup_size {
+                    block_popup = true;
+                }
+            } else if let Ok(parsed_target) = Url::parse(&target_url_str) {
+                let is_http = matches!(parsed_target.scheme(), "http" | "https");
+                if is_http && !crate::should_allow_popup_window(&parsed_target, has_popup_size) {
+                    let main_url = web_view
+                        .URL()
+                        .and_then(|u| u.absoluteString())
+                        .and_then(|s| Url::parse(&s.to_string()).ok());
+                    let source_frame = navigation_action.sourceFrame();
+                    let (source_is_main, frame_url) = if let Some(f) = source_frame.as_deref() {
+                        let url = f
+                            .request()
+                            .URL()
+                            .and_then(|u| u.absoluteString())
+                            .and_then(|s| Url::parse(&s.to_string()).ok());
+                        (f.isMainFrame(), url)
+                    } else {
+                        (true, None)
+                    };
+
+                    let same_as_main = main_url
+                        .as_ref()
+                        .map(|m| is_same_site_url(m, &parsed_target))
+                        .unwrap_or(false);
+                    let same_as_frame = frame_url
+                        .as_ref()
+                        .map(|f| is_same_site_url(f, &parsed_target))
+                        .unwrap_or(false);
+
+                    // Block cross-site script-triggered popunders (e.g. window.open on video click)
+                    // and cross-site popups spawned from third-party subframes (e.g. embedded players).
+                    if (!same_as_main && !same_as_frame)
+                        && (nav_type != WKNavigationType::LinkActivated || !source_is_main)
+                    {
+                        block_popup = true;
+                    }
+                }
+            }
+
+            if block_popup {
+                None
+            } else if let Some(orig) = self.ivars().original.as_ref() {
                 if orig.respondsToSelector(sel!(webView:createWebViewWithConfiguration:forNavigationAction:windowFeatures:)) {
                     WKUIDelegate::webView_createWebViewWithConfiguration_forNavigationAction_windowFeatures(
                         &**orig,
@@ -513,6 +761,33 @@ define_class!(
                 *self.ivars().last_main_url.borrow_mut() = Some(action_url.clone());
             }
 
+            // Handle HTTPS-Only Mode "Continue to HTTP Site" opt-in link.
+            if let Some(encoded_http) = action_url.strip_prefix("navigator-https-allow://") {
+                let decoded = percent_encoding::percent_decode_str(encoded_http)
+                    .decode_utf8_lossy()
+                    .to_string();
+                if let Ok(parsed) = Url::parse(&decoded) {
+                    if parsed.scheme() == "http" {
+                        if let Some(host) = parsed.host_str() {
+                            https_http_exceptions()
+                                .lock()
+                                .unwrap()
+                                .insert(host.to_ascii_lowercase());
+                        }
+                        https_upgrade_attempts()
+                            .lock()
+                            .unwrap()
+                            .remove(&self.ivars().label);
+                        if let Some(ns_url) = NSURL::URLWithString(&NSString::from_str(parsed.as_str())) {
+                            let req = NSURLRequest::requestWithURL(&ns_url);
+                            let _ = web_view.loadRequest(&req);
+                        }
+                    }
+                }
+                decision_handler.call((WKNavigationActionPolicy::Cancel,));
+                return;
+            }
+
             // Always allow WebKit extension scheme and local file:// navigations (e.g.
             // built-in PDF viewer tabs) directly so wry/Tauri's default navigation
             // delegate never rejects them.
@@ -522,6 +797,36 @@ define_class!(
             {
                 decision_handler.call((WKNavigationActionPolicy::Allow,));
                 return;
+            }
+
+            // HTTPS-Only Mode: automatically upgrade top-level HTTP navigations for non-local hosts.
+            if is_main_frame
+                && HTTPS_ONLY_ENABLED.load(Ordering::SeqCst)
+                && action_url.starts_with("http://")
+            {
+                if let Ok(mut parsed) = Url::parse(&action_url) {
+                    if let Some(host) = parsed.host_str() {
+                        let host_lower = host.to_ascii_lowercase();
+                        let allowed = is_local_or_private_host(&host_lower)
+                            || https_http_exceptions().lock().unwrap().contains(&host_lower);
+                        if !allowed {
+                            let orig_http = action_url.clone();
+                            let _ = parsed.set_scheme("https");
+                            if let Some(ns_url) =
+                                NSURL::URLWithString(&NSString::from_str(parsed.as_str()))
+                            {
+                                https_upgrade_attempts()
+                                    .lock()
+                                    .unwrap()
+                                    .insert(self.ivars().label.clone(), orig_http);
+                                let req = NSURLRequest::requestWithURL(&ns_url);
+                                let _ = web_view.loadRequest(&req);
+                                decision_handler.call((WKNavigationActionPolicy::Cancel,));
+                                return;
+                            }
+                        }
+                    }
+                }
             }
 
             // Only honor shouldPerformDownload on explicit user link clicks (<a download>).
@@ -843,6 +1148,11 @@ define_class!(
                     );
                 }
             }
+            notify_nav_history_state(
+                &self.ivars().label,
+                web_view.canGoBack(),
+                web_view.canGoForward(),
+            );
         }
 
         #[unsafe(method(webView:didFinishNavigation:))]
@@ -859,6 +1169,18 @@ define_class!(
                         navigation,
                     );
                 }
+            }
+            https_upgrade_attempts()
+                .lock()
+                .unwrap()
+                .remove(&self.ivars().label);
+            notify_nav_history_state(
+                &self.ivars().label,
+                web_view.canGoBack(),
+                web_view.canGoForward(),
+            );
+            if !web_view.isLoading() {
+                notify_navigation_idle(&self.ivars().label);
             }
         }
 
@@ -887,6 +1209,18 @@ define_class!(
             // (ignore user cancellations -999, policy-change interrupts 102, and plugin loads 204).
             let code = error.code();
             if code != -999 && code != 102 && code != 204 {
+                if let Some(orig_http) = https_upgrade_attempts()
+                    .lock()
+                    .unwrap()
+                    .remove(&self.ivars().label)
+                {
+                    let desc = error.localizedDescription().to_string();
+                    let html = build_https_only_warning_html(&orig_http, &desc);
+                    let ns_html = NSString::from_str(&html);
+                    let base_url = NSURL::URLWithString(&NSString::from_str(&orig_http));
+                    let _ = web_view.loadHTMLString_baseURL(&ns_html, base_url.as_deref());
+                    return;
+                }
                 let failing_url = self
                     .ivars()
                     .last_main_url
@@ -975,6 +1309,116 @@ define_class!(
             }
         }
 
+        #[unsafe(method(webView:didReceiveAuthenticationChallenge:completionHandler:))]
+        unsafe fn webView_didReceiveAuthenticationChallenge_completionHandler(
+            &self,
+            web_view: &WKWebView,
+            challenge: *mut AnyObject,
+            completion_handler: &DynBlock<dyn Fn(isize, *mut AnyObject)>,
+        ) {
+            if challenge.is_null() {
+                completion_handler.call((1, std::ptr::null_mut()));
+                return;
+            }
+            let ps: *mut AnyObject = msg_send![challenge, protectionSpace];
+            if ps.is_null() {
+                completion_handler.call((1, std::ptr::null_mut()));
+                return;
+            }
+            let method_ns: Option<Retained<NSString>> = msg_send![ps, authenticationMethod];
+            let method = method_ns.map(|s| s.to_string()).unwrap_or_default();
+            let host_ns: Option<Retained<NSString>> = msg_send![ps, host];
+            let host = host_ns.map(|s| s.to_string()).unwrap_or_default();
+            let port: isize = msg_send![ps, port];
+
+            if method == "NSURLAuthenticationMethodServerTrust" {
+                let server_trust: *mut std::ffi::c_void = msg_send![ps, serverTrust];
+                if server_trust.is_null() {
+                    completion_handler.call((1, std::ptr::null_mut()));
+                    return;
+                }
+                let host_key = format!("{}:{port}", host.to_ascii_lowercase());
+                let already_accepted = accepted_cert_hosts().lock().unwrap().contains(&host_key);
+                if already_accepted {
+                    if let Some(cred_cls) = AnyClass::get(c"NSURLCredential") {
+                        let cred: Option<Retained<AnyObject>> =
+                            msg_send![cred_cls, credentialForTrust: server_trust];
+                        if let Some(cred) = cred {
+                            completion_handler
+                                .call((0, Retained::as_ptr(&cred) as *mut AnyObject));
+                            return;
+                        }
+                    }
+                    completion_handler.call((1, std::ptr::null_mut()));
+                    return;
+                }
+                let trusted = SecTrustEvaluateWithError(server_trust, std::ptr::null_mut());
+                if trusted {
+                    completion_handler.call((1, std::ptr::null_mut()));
+                    return;
+                }
+                let proceed = MainThreadMarker::new()
+                    .map(|mtm| show_ssl_warning_nsalert(mtm, &host))
+                    .unwrap_or(false);
+                if proceed {
+                    accepted_cert_hosts().lock().unwrap().insert(host_key);
+                    if let Some(cred_cls) = AnyClass::get(c"NSURLCredential") {
+                        let cred: Option<Retained<AnyObject>> =
+                            msg_send![cred_cls, credentialForTrust: server_trust];
+                        if let Some(cred) = cred {
+                            completion_handler
+                                .call((0, Retained::as_ptr(&cred) as *mut AnyObject));
+                            return;
+                        }
+                    }
+                }
+                completion_handler.call((2, std::ptr::null_mut()));
+                return;
+            }
+
+            if method == "NSURLAuthenticationMethodHTTPBasic"
+                || method == "NSURLAuthenticationMethodHTTPDigest"
+            {
+                let realm_ns: Option<Retained<NSString>> = msg_send![ps, realm];
+                let realm = realm_ns.map(|s| s.to_string()).unwrap_or_default();
+                let fail_count: isize = msg_send![challenge, previousFailureCount];
+                let creds = MainThreadMarker::new()
+                    .and_then(|mtm| show_http_auth_nsalert(mtm, &host, &realm, fail_count > 0));
+                if let Some((user, pass)) = creds {
+                    if let Some(cred_cls) = AnyClass::get(c"NSURLCredential") {
+                        let ns_user = NSString::from_str(&user);
+                        let ns_pass = NSString::from_str(&pass);
+                        let cred: Option<Retained<AnyObject>> = msg_send![
+                            cred_cls,
+                            credentialWithUser: &*ns_user,
+                            password: &*ns_pass,
+                            persistence: 1isize
+                        ];
+                        if let Some(cred) = cred {
+                            completion_handler
+                                .call((0, Retained::as_ptr(&cred) as *mut AnyObject));
+                            return;
+                        }
+                    }
+                }
+                completion_handler.call((2, std::ptr::null_mut()));
+                return;
+            }
+
+            if let Some(orig) = self.ivars().original.as_ref() {
+                if orig.respondsToSelector(sel!(webView:didReceiveAuthenticationChallenge:completionHandler:)) {
+                    let _: () = msg_send![
+                        &**orig,
+                        webView: web_view,
+                        didReceiveAuthenticationChallenge: challenge,
+                        completionHandler: completion_handler
+                    ];
+                    return;
+                }
+            }
+            completion_handler.call((1, std::ptr::null_mut()));
+        }
+
         #[unsafe(method(webViewWebContentProcessDidTerminate:))]
         unsafe fn webViewWebContentProcessDidTerminate(&self, web_view: &WKWebView) {
             if let Some(orig) = self.ivars().original.as_ref() {
@@ -1014,6 +1458,7 @@ impl WbWebViewNavigationDelegate {
         mtm: MainThreadMarker,
         label: String,
         original: Option<Retained<ProtocolObject<dyn WKNavigationDelegate>>>,
+        initial_url: Option<String>,
     ) -> Retained<Self> {
         let alloc = mtm
             .alloc::<WbWebViewNavigationDelegate>()
@@ -1022,7 +1467,7 @@ impl WbWebViewNavigationDelegate {
                 original,
                 crash_recoveries: RefCell::new((0, std::time::Instant::now())),
                 sw_recoveries: RefCell::new((0, std::time::Instant::now())),
-                last_main_url: RefCell::new(None),
+                last_main_url: RefCell::new(initial_url),
             });
         unsafe { msg_send![super(alloc), init] }
     }
@@ -1036,18 +1481,56 @@ thread_local! {
         const { RefCell::new(None) };
     static SHARED_EPHEMERAL_DATA_STORE: RefCell<Option<Retained<WKWebsiteDataStore>>> =
         const { RefCell::new(None) };
+    static PREWARM_WEBVIEW: RefCell<Option<Retained<WKWebView>>> = const { RefCell::new(None) };
+}
+
+pub fn prewarm_webkit_networking_native() {
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    PREWARM_WEBVIEW.with(|cell| {
+        if cell.borrow().is_some() {
+            return;
+        }
+        unsafe {
+            let config = WKWebViewConfiguration::new(mtm);
+            let ua_app_name = NSString::from_str(safari_application_name_for_ua());
+            config.setApplicationNameForUserAgent(Some(&ua_app_name));
+            let store = WKWebsiteDataStore::defaultDataStore(mtm);
+            config.setWebsiteDataStore(&store);
+            let frame = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(1.0, 1.0));
+            let wk = WKWebView::initWithFrame_configuration(
+                mtm.alloc::<WKWebView>(),
+                frame,
+                &config,
+            );
+            let empty_html = NSString::from_str("");
+            let _ = wk.loadHTMLString_baseURL(&empty_html, None);
+            *cell.borrow_mut() = Some(wk);
+        }
+    });
+}
+
+pub fn release_prewarm_webkit_webview_native() {
+    PREWARM_WEBVIEW.with(|cell| {
+        cell.borrow_mut().take();
+    });
 }
 
 pub(super) static WK_LABELS: OnceLock<Mutex<HashMap<usize, String>>> = OnceLock::new();
 static HOOKED_KEY_EQUIV_CLASSES: OnceLock<Mutex<HashMap<usize, usize>>> = OnceLock::new();
 
 
-pub unsafe fn install_navigation_delegate_on_wk(wk: &WKWebView, label: &str) {
+pub unsafe fn install_navigation_delegate_on_wk(
+    wk: &WKWebView,
+    label: &str,
+    initial_url: Option<String>,
+) {
     let Some(mtm) = MainThreadMarker::new() else {
         return;
     };
     let original = wk.navigationDelegate();
-    let delegate = WbWebViewNavigationDelegate::new(mtm, label.to_string(), original);
+    let delegate = WbWebViewNavigationDelegate::new(mtm, label.to_string(), original, initial_url);
     wk.setNavigationDelegate(Some(ProtocolObject::from_ref(&*delegate)));
     NAV_DELEGATES.with(|map| {
         map.borrow_mut().insert(label.to_string(), delegate);
@@ -1096,7 +1579,52 @@ pub fn cleanup_webview_native(webview: &tauri::Webview) {
         NAV_DELEGATES.with(|map| {
             map.borrow_mut().remove(&label);
         });
+        BACK_NAV_GUARD.with(|map| {
+            map.borrow_mut().remove(&label);
+        });
     });
+}
+
+unsafe fn apply_smooth_rendering_prefs_on_main(prefs: &objc2_web_kit::WKPreferences) {
+    // Unlock native display refresh rate (120Hz ProMotion) and smooth wheel/keyboard
+    // scroll animation in WKWebView, matching Safari's smooth browsing pipeline.
+    let Some(wk_prefs_cls) = AnyClass::get(c"WKPreferences") else {
+        return;
+    };
+    let has_features: bool = msg_send![wk_prefs_cls, respondsToSelector: sel!(_features)];
+    let has_set_enabled: bool =
+        msg_send![prefs, respondsToSelector: sel!(_setEnabled:forFeature:)];
+    if !has_features || !has_set_enabled {
+        return;
+    }
+    let features: Option<Retained<NSArray<AnyObject>>> = msg_send![wk_prefs_cls, _features];
+    let Some(features) = features else {
+        return;
+    };
+    let key_60fps = NSString::from_str("PreferPageRenderingUpdatesNear60FPSEnabled");
+    let key_scroll_anim = NSString::from_str("ScrollAnimatorEnabled");
+    let key_kbd_scroll = NSString::from_str("EventHandlerDrivenSmoothKeyboardScrollingEnabled");
+    let mut matched = 0u8;
+    let count = features.count();
+    for i in 0..count {
+        let feat = features.objectAtIndex(i);
+        let key_opt: Option<Retained<NSString>> = msg_send![&*feat, key];
+        let Some(key_ns) = key_opt else {
+            continue;
+        };
+        if key_ns.isEqualToString(&key_60fps) {
+            let _: () = msg_send![prefs, _setEnabled: Bool::NO, forFeature: &*feat];
+            matched += 1;
+        } else if key_ns.isEqualToString(&key_scroll_anim)
+            || key_ns.isEqualToString(&key_kbd_scroll)
+        {
+            let _: () = msg_send![prefs, _setEnabled: Bool::YES, forFeature: &*feat];
+            matched += 1;
+        }
+        if matched == 3 {
+            break;
+        }
+    }
 }
 
 pub unsafe fn apply_pip_and_fullscreen_to_config_on_main(
@@ -1104,6 +1632,7 @@ pub unsafe fn apply_pip_and_fullscreen_to_config_on_main(
     allow_pip_and_fullscreen: bool,
 ) {
     let prefs = config.preferences();
+    apply_smooth_rendering_prefs_on_main(&prefs);
     prefs.setElementFullscreenEnabled(allow_pip_and_fullscreen);
     if prefs.respondsToSelector(sel!(_setFullScreenEnabled:)) {
         let _: () = msg_send![&*prefs, _setFullScreenEnabled: Bool::new(allow_pip_and_fullscreen)];
@@ -1134,13 +1663,26 @@ pub fn configure_tab_webview_native(
     allow_pip_and_fullscreen: bool,
     suspend_hidden: bool,
     allow_back_forward_swipe: bool,
+    corner_radius: f64,
+    border_alpha: f64,
+    initial_url: Option<String>,
 ) {
     let zoom = page_zoom.clamp(0.50, 3.00);
     let label = webview.label().to_string();
     let _ = webview.with_webview(move |pv| unsafe {
+        let ns_view = pv.inner() as *const NSView;
+        if !ns_view.is_null() {
+            let view_ref = &*ns_view;
+            view_ref.setAutoresizingMask(
+                NSAutoresizingMaskOptions::ViewWidthSizable
+                    | NSAutoresizingMaskOptions::ViewHeightSizable,
+            );
+            style_ns_view_card_on_main(view_ref, corner_radius, border_alpha);
+        }
         let wk = pv.inner() as *const WKWebView;
         if !wk.is_null() {
             let wk_ref = &*wk;
+            install_child_webview_key_routing_on_wk(wk_ref);
             let config = wk_ref.configuration();
             apply_pip_and_fullscreen_to_config_on_main(&config, allow_pip_and_fullscreen);
             let prefs = config.preferences();
@@ -1163,8 +1705,10 @@ pub fn configure_tab_webview_native(
                 WKInactiveSchedulingPolicy::None
             });
             let _: () = msg_send![wk_ref, setPageZoom: zoom];
+            let _: () = msg_send![wk_ref, setAllowsMagnification: Bool::YES];
             wk_ref.setAllowsBackForwardNavigationGestures(allow_back_forward_swipe);
-            install_navigation_delegate_on_wk(wk_ref, &label);
+            attach_cached_content_blocker_on_main(&config.userContentController());
+            install_navigation_delegate_on_wk(wk_ref, &label, initial_url);
             install_ui_delegate_on_wk(wk_ref, &label);
             install_context_menu_hook_on_wk(wk_ref, &label);
             install_drag_drop_hook_on_wk(wk_ref, &label);
@@ -1235,6 +1779,7 @@ pub fn apply_webview_browser_settings(
                 WKInactiveSchedulingPolicy::Throttle
             });
             let _: () = msg_send![wk_ref, setPageZoom: zoom];
+            let _: () = msg_send![wk_ref, setAllowsMagnification: Bool::YES];
             wk_ref.setAllowsBackForwardNavigationGestures(allow_back_forward_swipe);
         }
     });
@@ -1700,6 +2245,336 @@ pub fn stop_loading_webview_native(webview: &tauri::Webview) {
     });
 }
 
+#[derive(Default, Clone)]
+struct BackNavGuardState {
+    last_back_from: String,
+    last_back_target: String,
+    last_back_at: Option<std::time::Instant>,
+    last_forward_at: Option<std::time::Instant>,
+    last_escape_at: Option<std::time::Instant>,
+}
+
+thread_local! {
+    static BACK_NAV_GUARD: RefCell<HashMap<String, BackNavGuardState>> =
+        RefCell::new(HashMap::new());
+}
+
+pub(crate) fn strip_url_fragment(raw: &str) -> &str {
+    raw.split('#').next().unwrap_or(raw)
+}
+
+pub(crate) fn pick_escape_back_index(
+    current_url: &str,
+    back_urls: &[String],
+    skip_url: Option<&str>,
+) -> Option<usize> {
+    let cur_base = strip_url_fragment(current_url);
+    let skip_base = skip_url.map(strip_url_fragment);
+    for (idx, u) in back_urls.iter().enumerate().rev() {
+        let base = strip_url_fragment(u);
+        if base.is_empty() || base == cur_base {
+            continue;
+        }
+        if let Some(sb) = skip_base {
+            if sb != cur_base && base == sb {
+                continue;
+            }
+        }
+        return Some(idx);
+    }
+    None
+}
+
+unsafe fn read_back_list_urls_on_main(wk_ref: &WKWebView) -> (Vec<String>, *mut AnyObject) {
+    let bf_list: *mut AnyObject = msg_send![wk_ref, backForwardList];
+    if bf_list.is_null() {
+        return (Vec::new(), std::ptr::null_mut());
+    }
+    let back_arr: *mut AnyObject = msg_send![bf_list, backList];
+    if back_arr.is_null() {
+        return (Vec::new(), std::ptr::null_mut());
+    }
+    let count: usize = msg_send![back_arr, count];
+    let mut urls = Vec::with_capacity(count);
+    for i in 0..count {
+        let item: *mut AnyObject = msg_send![back_arr, objectAtIndex: i];
+        let u_str = if !item.is_null() {
+            let url_opt: Option<Retained<NSURL>> = msg_send![item, URL];
+            url_opt
+                .and_then(|u| u.absoluteString())
+                .map(|s| s.to_string())
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
+        urls.push(u_str);
+    }
+    (urls, back_arr)
+}
+
+unsafe fn escape_back_trap_on_wk(
+    wk_ref: &WKWebView,
+    current_url: &str,
+    skip_url: Option<&str>,
+) -> bool {
+    let (back_urls, back_arr) = read_back_list_urls_on_main(wk_ref);
+    if back_arr.is_null() || back_urls.is_empty() {
+        return false;
+    }
+    if let Some(idx) = pick_escape_back_index(current_url, &back_urls, skip_url) {
+        let item: *mut AnyObject = msg_send![back_arr, objectAtIndex: idx];
+        if !item.is_null() {
+            let _: *mut AnyObject = msg_send![wk_ref, goToBackForwardListItem: item];
+            return true;
+        }
+    }
+    // No earlier different-document entry exists (e.g. a hash-trapping SPA like
+    // Speedometer 3.1 was opened as the very first page in this tab). Reload the
+    // oldest non-matching URL cleanly so the trapped JS state resets.
+    if let Some(oldest) = back_urls.first() {
+        if !oldest.is_empty() && oldest != current_url {
+            if let Some(ns_url) = NSURL::URLWithString(&NSString::from_str(oldest)) {
+                let req = NSURLRequest::requestWithURL(&ns_url);
+                let _ = wk_ref.loadRequest(&req);
+                return true;
+            }
+        }
+    }
+    false
+}
+
+pub fn go_back_webview_native(webview: &tauri::Webview) {
+    let label = webview.label().to_string();
+    let _ = webview.with_webview(move |pv| unsafe {
+        let wk = pv.inner() as *const WKWebView;
+        if wk.is_null() {
+            return;
+        }
+        let wk_ref = &*wk;
+        if wk_ref.isLoading() {
+            wk_ref.stopLoading();
+        }
+        if !wk_ref.canGoBack() {
+            return;
+        }
+        let current_url = wk_ref
+            .URL()
+            .and_then(|u| u.absoluteString())
+            .map(|s| s.to_string())
+            .unwrap_or_default();
+        let (back_urls, _) = read_back_list_urls_on_main(wk_ref);
+        let immediate_target = back_urls.last().cloned().unwrap_or_default();
+
+        let now = std::time::Instant::now();
+        let prev_trap_target: Option<String> = BACK_NAV_GUARD.with(|map| {
+            let guard = map.borrow();
+            guard.get(&label).and_then(|st| {
+                let recent = st
+                    .last_back_at
+                    .is_some_and(|t| now.duration_since(t) <= std::time::Duration::from_millis(3500));
+                if recent && !current_url.is_empty() && st.last_back_from == current_url {
+                    Some(st.last_back_target.clone())
+                } else {
+                    None
+                }
+            })
+        });
+
+        if let Some(skip) = prev_trap_target {
+            if escape_back_trap_on_wk(wk_ref, &current_url, Some(skip.as_str())) {
+                BACK_NAV_GUARD.with(|map| {
+                    let mut m = map.borrow_mut();
+                    let st = m.entry(label.clone()).or_default();
+                    st.last_back_from.clear();
+                    st.last_back_target.clear();
+                    st.last_back_at = None;
+                    st.last_escape_at = Some(now);
+                });
+                return;
+            }
+        }
+
+        BACK_NAV_GUARD.with(|map| {
+            let mut m = map.borrow_mut();
+            let st = m.entry(label.clone()).or_default();
+            st.last_back_from = current_url;
+            st.last_back_target = immediate_target;
+            st.last_back_at = Some(now);
+        });
+        let _ = wk_ref.goBack();
+        notify_nav_history_state(&label, wk_ref.canGoBack(), wk_ref.canGoForward());
+    });
+}
+
+pub fn escape_back_trap_webview_native(
+    webview: &tauri::Webview,
+    trapped_url: String,
+    via_url: Option<String>,
+) {
+    let label = webview.label().to_string();
+    let _ = webview.with_webview(move |pv| unsafe {
+        let wk = pv.inner() as *const WKWebView;
+        if wk.is_null() {
+            return;
+        }
+        let wk_ref = &*wk;
+        if !wk_ref.canGoBack() {
+            return;
+        }
+        let now = std::time::Instant::now();
+        let should_skip = BACK_NAV_GUARD.with(|map| {
+            let m = map.borrow();
+            m.get(&label).is_some_and(|st| {
+                st.last_escape_at
+                    .is_some_and(|t| now.duration_since(t) < std::time::Duration::from_millis(650))
+                    || st.last_forward_at.is_some_and(|t| {
+                        now.duration_since(t) < std::time::Duration::from_millis(1200)
+                    })
+            })
+        });
+        if should_skip {
+            return;
+        }
+        let current_url = wk_ref
+            .URL()
+            .and_then(|u| u.absoluteString())
+            .map(|s| s.to_string())
+            .unwrap_or(trapped_url);
+        if escape_back_trap_on_wk(wk_ref, &current_url, via_url.as_deref()) {
+            BACK_NAV_GUARD.with(|map| {
+                let mut m = map.borrow_mut();
+                let st = m.entry(label.clone()).or_default();
+                st.last_back_from.clear();
+                st.last_back_target.clear();
+                st.last_back_at = None;
+                st.last_escape_at = Some(now);
+            });
+        }
+    });
+}
+
+pub fn go_forward_webview_native(webview: &tauri::Webview) {
+    let label = webview.label().to_string();
+    let _ = webview.with_webview(move |pv| unsafe {
+        let wk = pv.inner() as *const WKWebView;
+        if wk.is_null() {
+            return;
+        }
+        let wk_ref = &*wk;
+        if wk_ref.isLoading() {
+            wk_ref.stopLoading();
+        }
+        if wk_ref.canGoForward() {
+            BACK_NAV_GUARD.with(|map| {
+                let mut m = map.borrow_mut();
+                let st = m.entry(label.clone()).or_default();
+                st.last_forward_at = Some(std::time::Instant::now());
+            });
+            let _ = wk_ref.goForward();
+            notify_nav_history_state(&label, wk_ref.canGoBack(), wk_ref.canGoForward());
+        }
+    });
+}
+
+pub fn hard_reload_webview_native(webview: &tauri::Webview, fallback_url: Option<String>) {
+    let _ = webview.with_webview(move |pv| unsafe {
+        let wk = pv.inner() as *const WKWebView;
+        if wk.is_null() {
+            return;
+        }
+        let wk_ref = &*wk;
+        if wk_ref.isLoading() {
+            wk_ref.stopLoading();
+        }
+        let current_url = wk_ref
+            .URL()
+            .and_then(|u| u.absoluteString())
+            .map(|s| s.to_string())
+            .unwrap_or_default();
+        let target = if current_url.is_empty()
+            || current_url == "about:blank"
+            || current_url.starts_with("data:")
+        {
+            fallback_url.as_deref().unwrap_or("")
+        } else {
+            &current_url
+        };
+        if target.starts_with("http://") || target.starts_with("https://") {
+            if let (Some(ns_url), Some(cls)) = (
+                NSURL::URLWithString(&NSString::from_str(target)),
+                AnyClass::get(c"NSMutableURLRequest"),
+            ) {
+                let req: Option<Retained<NSURLRequest>> = msg_send![
+                    cls,
+                    requestWithURL: &*ns_url,
+                    cachePolicy: 4usize,
+                    timeoutInterval: 60.0f64
+                ];
+                if let Some(req) = req {
+                    let _ = wk_ref.loadRequest(&req);
+                    return;
+                }
+            }
+        }
+        let _ = wk_ref.reloadFromOrigin();
+    });
+}
+
+pub fn reload_webview_native(webview: &tauri::Webview, fallback_url: Option<String>) {
+    let _ = webview.with_webview(move |pv| unsafe {
+        let wk = pv.inner() as *const WKWebView;
+        if wk.is_null() {
+            return;
+        }
+        let wk_ref = &*wk;
+        if wk_ref.isLoading() {
+            wk_ref.stopLoading();
+        }
+        let current_url = wk_ref
+            .URL()
+            .and_then(|u| u.absoluteString())
+            .map(|s| s.to_string())
+            .unwrap_or_default();
+
+        let load_fallback = |url_str: &str| -> bool {
+            if url_str.starts_with("http://")
+                || url_str.starts_with("https://")
+                || url_str.starts_with("webkit-extension://")
+                || url_str.starts_with("safari-web-extension://")
+                || url_str.starts_with("file://")
+            {
+                if let Some(ns_url) = NSURL::URLWithString(&NSString::from_str(url_str)) {
+                    let req = NSURLRequest::requestWithURL(&ns_url);
+                    let _ = wk_ref.loadRequest(&req);
+                    return true;
+                }
+            }
+            false
+        };
+
+        if current_url.is_empty()
+            || current_url == "about:blank"
+            || current_url.starts_with("data:")
+        {
+            if let Some(url_str) = fallback_url.as_deref() {
+                if load_fallback(url_str) {
+                    return;
+                }
+            }
+            let _ = wk_ref.reloadFromOrigin();
+            return;
+        }
+
+        if wk_ref.reloadFromOrigin().is_none() {
+            let target = fallback_url
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&current_url);
+            let _ = load_fallback(target);
+        }
+    });
+}
+
 pub fn read_webview_progress_native(
     webview: &tauri::Webview,
 ) -> tokio::sync::oneshot::Receiver<(bool, f64)> {
@@ -2123,6 +2998,66 @@ pub fn trash_file_native(path: &std::path::Path) -> Result<(), String> {
         } else {
             std::fs::remove_file(path).map_err(|e| e.to_string())
         }
+    }
+}
+
+#[cfg(test)]
+mod back_trap_tests {
+    use super::{pick_escape_back_index, strip_url_fragment};
+
+    #[test]
+    fn strip_url_fragment_removes_hash() {
+        assert_eq!(
+            strip_url_fragment("https://browserbench.org/Speedometer3.1/#summary"),
+            "https://browserbench.org/Speedometer3.1/"
+        );
+        assert_eq!(
+            strip_url_fragment("https://example.com/page?a=1"),
+            "https://example.com/page?a=1"
+        );
+    }
+
+    #[test]
+    fn pick_escape_back_index_escapes_speedometer_hash_trap() {
+        let back_list = vec![
+            "https://duckduckgo.com/?q=speedometer+3.1".to_string(),
+            "https://browserbench.org/Speedometer3.1/".to_string(),
+            "https://browserbench.org/Speedometer3.1/#running".to_string(),
+        ];
+        let picked = pick_escape_back_index(
+            "https://browserbench.org/Speedometer3.1/#summary",
+            &back_list,
+            Some("https://browserbench.org/Speedometer3.1/#running"),
+        );
+        assert_eq!(picked, Some(0));
+    }
+
+    #[test]
+    fn pick_escape_back_index_skips_pushstate_redirect_trap() {
+        let back_list = vec![
+            "https://example.org/home".to_string(),
+            "https://trap.example/bounce".to_string(),
+        ];
+        let picked = pick_escape_back_index(
+            "https://trap.example/final",
+            &back_list,
+            Some("https://trap.example/bounce"),
+        );
+        assert_eq!(picked, Some(0));
+    }
+
+    #[test]
+    fn pick_escape_back_index_returns_none_when_only_same_document_exists() {
+        let back_list = vec![
+            "https://browserbench.org/Speedometer3.1/".to_string(),
+            "https://browserbench.org/Speedometer3.1/#running".to_string(),
+        ];
+        let picked = pick_escape_back_index(
+            "https://browserbench.org/Speedometer3.1/#summary",
+            &back_list,
+            None,
+        );
+        assert_eq!(picked, None);
     }
 }
 

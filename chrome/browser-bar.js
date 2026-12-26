@@ -2833,6 +2833,21 @@
       });
     }
   });
+  let pendingInitialUrlFocus = Boolean(window.__WB_AUTO_FOCUS_URL__);
+  if (pendingInitialUrlFocus) {
+    window.__WB_AUTO_FOCUS_URL__ = false;
+    window.addEventListener(
+      'pointerdown',
+      () => {
+        pendingInitialUrlFocus = false;
+      },
+      { once: true, capture: true, passive: true }
+    );
+    setTimeout(() => {
+      pendingInitialUrlFocus = false;
+    }, 1500);
+  }
+
   void listen('window-focus', event => {
     const focused = event.payload !== false;
     if (currentState) currentState.windowFocused = focused;
@@ -2843,6 +2858,9 @@
       if (document.activeElement && typeof document.activeElement.blur === 'function') {
         document.activeElement.blur();
       }
+    } else if (pendingInitialUrlFocus) {
+      pendingInitialUrlFocus = false;
+      focusUrlInputExplicit({ skipEmptySuggestions: true });
     }
   });
   void listen('focus-url', () => {
@@ -3108,7 +3126,17 @@
   void document.fonts?.ready?.then(() => updateUrlWindowDragZone()).catch(() => {});
   void listen('menu-extensions', event => renderToolbarExtensions(event.payload));
   void listen('bookmarks-updated', () => refreshBookmarksBar());
-  void invoke('chrome_get_state').then(renderState).catch(err => console.error(err));
+  void invoke('chrome_get_state')
+    .then(snap => {
+      renderState(snap);
+      if (pendingInitialUrlFocus) {
+        focusUrlInputExplicit({ skipEmptySuggestions: true });
+        if (document.hasFocus()) {
+          pendingInitialUrlFocus = false;
+        }
+      }
+    })
+    .catch(err => console.error(err));
   void invoke('chrome_get_downloads').then(renderDownloadsBadge).catch(() => {});
   void invoke('chrome_get_menu_extensions').then(renderToolbarExtensions).catch(() => {});
 })();

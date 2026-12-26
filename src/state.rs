@@ -16,15 +16,19 @@ use url::Url;
 
 pub const INTERNAL_HISTORY_URL: &str = "navigator://history";
 pub const INTERNAL_BOOKMARKS_URL: &str = "navigator://bookmarks";
+pub const INTERNAL_PASSWORDS_URL: &str = "navigator://passwords";
 pub const INTERNAL_EXTENSIONS_URL: &str = "navigator://extensions";
 pub const INTERNAL_SETTINGS_URL: &str = "navigator://settings";
+pub const INTERNAL_ABOUT_URL: &str = "navigator://about";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InternalPage {
     History,
     Bookmarks,
+    Passwords,
     Extensions,
     Settings,
+    About,
 }
 
 impl InternalPage {
@@ -33,8 +37,10 @@ impl InternalPage {
         match clean.as_str() {
             "navigator://history" => Some(Self::History),
             "navigator://bookmarks" => Some(Self::Bookmarks),
+            "navigator://passwords" => Some(Self::Passwords),
             "navigator://extensions" => Some(Self::Extensions),
             "navigator://settings" => Some(Self::Settings),
+            "navigator://about" => Some(Self::About),
             _ => None,
         }
     }
@@ -43,8 +49,10 @@ impl InternalPage {
         match self {
             Self::History => INTERNAL_HISTORY_URL,
             Self::Bookmarks => INTERNAL_BOOKMARKS_URL,
+            Self::Passwords => INTERNAL_PASSWORDS_URL,
             Self::Extensions => INTERNAL_EXTENSIONS_URL,
             Self::Settings => INTERNAL_SETTINGS_URL,
+            Self::About => INTERNAL_ABOUT_URL,
         }
     }
 
@@ -52,8 +60,10 @@ impl InternalPage {
         match self {
             Self::History => "History",
             Self::Bookmarks => "Bookmarks",
+            Self::Passwords => "Passwords",
             Self::Extensions => "Extensions",
             Self::Settings => "Settings",
+            Self::About => "About Navigator",
         }
     }
 
@@ -61,8 +71,10 @@ impl InternalPage {
         match self {
             Self::History => "browser-history",
             Self::Bookmarks => "browser-bookmarks",
+            Self::Passwords => "browser-passwords",
             Self::Extensions => "browser-extensions",
             Self::Settings => "browser-settings",
+            Self::About => "browser-about",
         }
     }
 
@@ -70,16 +82,20 @@ impl InternalPage {
         match self {
             Self::History => "history.html",
             Self::Bookmarks => "bookmarks.html",
+            Self::Passwords => "passwords.html",
             Self::Extensions => "extensions.html",
             Self::Settings => "settings.html",
+            Self::About => "about.html",
         }
     }
 
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 6] = [
         Self::History,
         Self::Bookmarks,
+        Self::Passwords,
         Self::Extensions,
         Self::Settings,
+        Self::About,
     ];
 }
 
@@ -92,6 +108,9 @@ pub fn default_title_for_url(raw_url: &str) -> String {
         return page.title().to_string();
     }
     if let Ok(parsed) = Url::parse(trimmed) {
+        if parsed.scheme() == "navigator" && parsed.host_str() == Some("view-source") {
+            return "Page Source".to_string();
+        }
         if parsed.scheme() == "navigator" && parsed.host_str() == Some("image") {
             if let Some((_, p)) = parsed.query_pairs().find(|(k, _)| k == "path") {
                 if let Some(name) = std::path::Path::new(p.as_ref())
@@ -149,6 +168,10 @@ pub struct BrowserTab {
     pub reader_mode: bool,
     #[serde(default)]
     pub sleeping: bool,
+    #[serde(default)]
+    pub can_go_back: bool,
+    #[serde(default)]
+    pub can_go_forward: bool,
     #[serde(skip)]
     pub last_active_at: Option<Instant>,
 }
@@ -168,6 +191,8 @@ impl BrowserTab {
             zoom: 1.0,
             reader_mode: false,
             sleeping: false,
+            can_go_back: false,
+            can_go_forward: false,
             last_active_at: Some(Instant::now()),
         }
     }
@@ -186,6 +211,8 @@ impl BrowserTab {
             zoom: 1.0,
             reader_mode: false,
             sleeping: false,
+            can_go_back: false,
+            can_go_forward: false,
             last_active_at: Some(Instant::now()),
         }
     }
@@ -209,6 +236,8 @@ impl BrowserTab {
             zoom: 1.0,
             reader_mode: false,
             sleeping: false,
+            can_go_back: false,
+            can_go_forward: false,
             last_active_at: Some(Instant::now()),
         }
     }
@@ -561,6 +590,8 @@ pub struct AppState {
     pub pending_callbacks: Mutex<HashMap<String, oneshot::Sender<serde_json::Value>>>,
     pub chrome_state_seq: AtomicU64,
     pub last_context_menu_target: Mutex<Option<ContextMenuTarget>>,
+    pub view_source_entries: Mutex<HashMap<String, (String, String)>>,
+    pub updater: crate::updater::UpdaterState,
 }
 
 fn generate_bridge_token() -> String {
@@ -711,6 +742,12 @@ impl AppState {
         let mut windows = HashMap::new();
         windows.insert("main".to_string(), initial_window);
 
+        let updater = crate::updater::UpdaterState::new(
+            env!("CARGO_PKG_VERSION").to_string(),
+            browser_settings.update_repo.clone(),
+            data_dir.clone(),
+        );
+
         Self {
             tab_bridge_tokens: Mutex::new(HashMap::new()),
             data_dir,
@@ -734,6 +771,8 @@ impl AppState {
             pending_callbacks: Mutex::new(HashMap::new()),
             chrome_state_seq: AtomicU64::new(0),
             last_context_menu_target: Mutex::new(None),
+            view_source_entries: Mutex::new(HashMap::new()),
+            updater,
         }
     }
 
@@ -916,7 +955,7 @@ impl AppState {
             }
         };
         if let Some((tabs, active_id)) = to_save {
-            crate::storage::save_session(&self.data_dir, &tabs, active_id.as_deref());
+            crate::storage::schedule_save_session(self.data_dir.clone(), tabs, active_id);
         }
     }
 
@@ -934,7 +973,7 @@ impl AppState {
             }
         };
         if let Some((tabs, active_id)) = to_save {
-            crate::storage::save_session(&self.data_dir, &tabs, active_id.as_deref());
+            crate::storage::schedule_save_session(self.data_dir.clone(), tabs, active_id);
         }
     }
 }
@@ -1065,6 +1104,8 @@ mod tests {
             error: None,
             started_at: chrono::Utc::now().to_rfc3339(),
             finished_at: None,
+            accepts_ranges: false,
+            part_path: None,
         });
         assert!(!dir.join("downloads-history.json").exists());
 

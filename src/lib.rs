@@ -2,6 +2,7 @@ pub mod native;
 pub mod bridge;
 pub mod downloader;
 pub mod downloads;
+pub mod importer;
 pub mod media_remux;
 pub mod performance;
 pub mod scripts;
@@ -9,6 +10,7 @@ pub mod settings;
 pub mod state;
 pub mod storage;
 pub mod suggestions;
+pub mod updater;
 pub mod webext;
 
 use crate::native::ContextDownloadKind;
@@ -385,6 +387,11 @@ pub(crate) fn update_tab_media_flags(
 
     if changed {
         emit_chrome_state_for_window(app, state, win_id);
+        crate::webext::notify_tab_properties_changed_native(
+            app,
+            tab_id.to_string(),
+            crate::webext::tab_props::PLAYING_AUDIO,
+        );
     }
     is_muted
 }
@@ -797,6 +804,57 @@ pub(crate) fn emit_extensions_updated(app: &AppHandle, state: &AppState) {
 }
 
 
+pub(crate) fn resolve_effective_is_light(theme: &str) -> bool {
+    match theme {
+        "light" => true,
+        "system" => !crate::native::detect_system_dark_mode_native(),
+        _ => false,
+    }
+}
+
+pub(crate) fn theme_colors(
+    is_private: bool,
+    is_light: bool,
+) -> (tauri::window::Color, tauri::window::Color, tauri::window::Color) {
+    if is_private {
+        (
+            tauri::window::Color(22, 19, 33, 255),
+            tauri::window::Color(16, 13, 24, 255),
+            tauri::window::Color(22, 19, 33, 255),
+        )
+    } else if is_light {
+        (
+            tauri::window::Color(251, 235, 232, 255),
+            tauri::window::Color(255, 253, 252, 255),
+            tauri::window::Color(255, 249, 248, 255),
+        )
+    } else {
+        (
+            tauri::window::Color(16, 17, 23, 255),
+            tauri::window::Color(9, 10, 15, 255),
+            tauri::window::Color(18, 21, 31, 255),
+        )
+    }
+}
+
+pub(crate) fn build_chrome_init_script(win_id: &str, is_private: bool, is_light: bool) -> String {
+    let wid_json = serde_json::to_string(win_id).unwrap_or_else(|_| "\"main\"".to_string());
+    let effective_light = is_light && !is_private;
+    let theme_str = if effective_light { "light" } else { "dark" };
+    let apply_dom = if effective_light {
+        "if (document.documentElement) { document.documentElement.dataset.theme = \"light\"; }"
+    } else {
+        "if (document.documentElement) { delete document.documentElement.dataset.theme; }"
+    };
+    format!(
+        "window.__WB_PRIVATE__ = {}; window.__WB_WINDOW_ID__ = {}; window.__WB_THEME__ = \"{}\"; {}",
+        if is_private { "true" } else { "false" },
+        wid_json,
+        theme_str,
+        apply_dom
+    )
+}
+
 pub(crate) fn ensure_downloads_window(
     app: &AppHandle,
     visible: bool,
@@ -805,12 +863,22 @@ pub(crate) fn ensure_downloads_window(
         return Ok(win);
     }
 
+    let is_light = app
+        .try_state::<Arc<AppState>>()
+        .map(|s| resolve_effective_is_light(&s.inner.read().unwrap().browser_settings.theme))
+        .unwrap_or(false);
+    let (dl_bg, _, _) = theme_colors(false, is_light);
+    let win_theme = if is_light { tauri::Theme::Light } else { tauri::Theme::Dark };
+    let theme_init = build_chrome_init_script("downloads", false, is_light);
+
     let mut builder =
         WebviewWindowBuilder::new(app, "downloads", WebviewUrl::App("downloads.html".into()))
             .title("Downloads")
             .inner_size(640.0, 460.0)
             .min_inner_size(500.0, 320.0)
-            .background_color(tauri::window::Color(16, 17, 23, 255))
+            .theme(Some(win_theme))
+            .background_color(dl_bg)
+            .initialization_script(&theme_init)
             .resizable(true)
             .visible(visible);
 
@@ -856,6 +924,14 @@ pub(crate) fn ensure_performance_window(
         return Ok(win);
     }
 
+    let is_light = app
+        .try_state::<Arc<AppState>>()
+        .map(|s| resolve_effective_is_light(&s.inner.read().unwrap().browser_settings.theme))
+        .unwrap_or(false);
+    let (_, perf_bg, _) = theme_colors(false, is_light);
+    let win_theme = if is_light { tauri::Theme::Light } else { tauri::Theme::Dark };
+    let theme_init = build_chrome_init_script("performance", false, is_light);
+
     let mut builder = WebviewWindowBuilder::new(
         app,
         "performance",
@@ -864,7 +940,9 @@ pub(crate) fn ensure_performance_window(
     .title("Performance Monitor")
     .inner_size(980.0, 680.0)
     .min_inner_size(740.0, 520.0)
-    .background_color(tauri::window::Color(9, 10, 15, 255))
+    .theme(Some(win_theme))
+    .background_color(perf_bg)
+    .initialization_script(&theme_init)
     .resizable(true)
     .visible(visible);
 
@@ -931,8 +1009,20 @@ pub(crate) fn ensure_internal_webview(
         0.05
     };
     let top_h = top_chrome_height(state);
+    let (is_private, is_light) = {
+        let guard = state.inner.read().unwrap();
+        (
+            guard.window(win_id).map(|w| w.is_private).unwrap_or(false),
+            resolve_effective_is_light(&guard.browser_settings.theme),
+        )
+    };
+    let (_, base_bg, _) = theme_colors(is_private, is_light);
+    let chrome_init = build_chrome_init_script(win_id, is_private, is_light);
     let builder = WebviewBuilder::new(&label, WebviewUrl::App(page.html_path().into()))
-        .disable_drag_drop_handler();
+        .accept_first_mouse(true)
+        .disable_drag_drop_handler()
+        .background_color(base_bg)
+        .initialization_script(&chrome_init);
     let wv = window
         .add_child(
             builder,
@@ -1038,9 +1128,16 @@ pub fn open_or_focus_internal_page_in_window(
         InternalPage::Bookmarks => {
             let _ = app.emit_to(&target_wv, "bookmarks-updated", ());
         }
+        InternalPage::Passwords => {
+            let _ = app.emit_to(&target_wv, "passwords-updated", ());
+        }
         InternalPage::Extensions => {
             let payload = build_extensions_page_payload(state);
             let _ = app.emit_to(&target_wv, "extensions-updated", payload);
+        }
+        InternalPage::About => {
+            let snap = state.updater.snapshot();
+            let _ = app.emit_to(&target_wv, "updater-state-changed", snap);
         }
     }
 
@@ -1224,22 +1321,20 @@ pub(crate) fn handle_context_menu_action(
         ContextMenuAction::Back => {
             if let Some(tid) = tab_id {
                 if let Some(sv) = app.get_webview(&tid) {
-                    let _ = sv.eval("window.history.back();");
+                    crate::native::go_back_webview_native(&sv);
                 }
             }
         }
         ContextMenuAction::Forward => {
             if let Some(tid) = tab_id {
                 if let Some(sv) = app.get_webview(&tid) {
-                    let _ = sv.eval("window.history.forward();");
+                    crate::native::go_forward_webview_native(&sv);
                 }
             }
         }
         ContextMenuAction::Reload => {
             if let Some(tid) = tab_id {
-                if let Some(sv) = app.get_webview(&tid) {
-                    let _ = sv.reload();
-                }
+                let _ = reload_tab_by_id(&app, &state, &tid);
             }
         }
         ContextMenuAction::OpenLinkInNewTab => {
@@ -1400,6 +1495,25 @@ pub(crate) fn handle_context_menu_action(
                 }
             }
         }
+        ContextMenuAction::ViewPageSource => {
+            let target_tid = tab_id.or_else(|| {
+                state
+                    .inner
+                    .read()
+                    .unwrap()
+                    .window(&win_id)
+                    .and_then(|w| w.active_tab())
+                    .map(|t| t.id.clone())
+            });
+            if let Some(tid) = target_tid {
+                let app_c = app.clone();
+                let state_c = state.clone();
+                let wid_c = win_id.clone();
+                tauri::async_runtime::spawn(async move {
+                    let _ = open_view_source_for_tab(&app_c, &state_c, &wid_c, &tid).await;
+                });
+            }
+        }
         ContextMenuAction::TogglePictureInPicture => {
             let target_tid = tab_id.or_else(|| {
                 state
@@ -1451,40 +1565,165 @@ pub(crate) async fn capture_tab_screenshot_to_downloads(
         .get_webview(tab_id)
         .ok_or_else(|| "Tab webview is not open.".to_string())?;
 
-    let query_type = if is_selection {
-        "GET_SELECTION_RECT"
-    } else {
-        "GET_FULL_PAGE_DIMENSIONS"
-    };
-    let rect = match crate::bridge::eval_tab_dispatch_with_timeout(
-        app,
-        state,
-        tab_id,
-        json!({ "type": query_type }),
-        true,
-        5,
-    )
-    .await
-    {
-        Ok(val) if val.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) => {
-            let w = val.get("width").and_then(|v| v.as_f64()).unwrap_or(0.0);
-            let h = val.get("height").and_then(|v| v.as_f64()).unwrap_or(0.0);
-            if w >= 4.0 && h >= 4.0 {
-                let x = val.get("x").and_then(|v| v.as_f64()).unwrap_or(0.0);
-                let y = val.get("y").and_then(|v| v.as_f64()).unwrap_or(0.0);
-                Some((x, y, w, h))
-            } else {
-                None
-            }
-        }
-        _ => None,
-    };
-
-    let rx = crate::native::capture_webview_screenshot_native(&wv, rect);
-    let png_bytes = tokio::time::timeout(std::time::Duration::from_secs(15), rx)
+    let png_bytes = if is_selection {
+        let rect = match crate::bridge::eval_tab_dispatch_with_timeout(
+            app,
+            state,
+            tab_id,
+            json!({ "type": "GET_SELECTION_RECT" }),
+            true,
+            5,
+        )
         .await
-        .map_err(|_| "Timed out capturing screenshot.".to_string())?
-        .map_err(|_| "Screenshot capture channel closed.".to_string())??;
+        {
+            Ok(val) if val.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) => {
+                let w = val.get("width").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                let h = val.get("height").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                if w >= 4.0 && h >= 4.0 {
+                    let x = val.get("x").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                    let y = val.get("y").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                    Some((x, y, w, h))
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        };
+        let rx = crate::native::capture_webview_screenshot_native(&wv, rect);
+        tokio::time::timeout(std::time::Duration::from_secs(15), rx)
+            .await
+            .map_err(|_| "Timed out capturing screenshot.".to_string())?
+            .map_err(|_| "Screenshot capture channel closed.".to_string())??
+    } else {
+        // Scroll-and-stitch capture: WKWebView's takeSnapshotWithConfiguration only paints
+        // tiles inside its live visible viewport, so capturing a full page requires scrolling
+        // through the document viewport-by-viewport and stitching the resulting Retina PNGs.
+        let prep = crate::bridge::eval_tab_dispatch_with_timeout(
+            app,
+            state,
+            tab_id,
+            json!({ "type": "PREPARE_FULL_PAGE_CAPTURE" }),
+            true,
+            5,
+        )
+        .await;
+
+        let capture_res: Result<Vec<u8>, String> = match prep {
+            Ok(val) if val.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) => {
+                let mut viewport_h = val
+                    .get("viewportHeight")
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(0.0)
+                    .max(1.0);
+                let mut total_h = val
+                    .get("totalHeight")
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(viewport_h)
+                    .max(viewport_h);
+
+                let mut tiles: Vec<Vec<u8>> = Vec::new();
+                let mut target_y = 0.0f64;
+                let max_tiles = 24usize;
+                let mut prev_actual_y: Option<f64> = None;
+
+                while target_y < total_h - 0.5 && tiles.len() < max_tiles {
+                    let actual_y = if tiles.is_empty() {
+                        val.get("actualY").and_then(|v| v.as_f64()).unwrap_or(0.0)
+                    } else {
+                        match crate::bridge::eval_tab_dispatch_with_timeout(
+                            app,
+                            state,
+                            tab_id,
+                            json!({
+                                "type": "SCROLL_FULL_PAGE_CAPTURE",
+                                "y": target_y,
+                                "hideFixed": true
+                            }),
+                            true,
+                            5,
+                        )
+                        .await
+                        {
+                            Ok(sv) if sv.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) => {
+                                if let Some(vh) = sv.get("viewportHeight").and_then(|v| v.as_f64()) {
+                                    if vh >= 1.0 {
+                                        viewport_h = vh;
+                                    }
+                                }
+                                if let Some(th) = sv.get("totalHeight").and_then(|v| v.as_f64()) {
+                                    if th >= viewport_h {
+                                        total_h = total_h.min(th).max(target_y + 1.0);
+                                    }
+                                }
+                                sv.get("actualY").and_then(|v| v.as_f64()).unwrap_or(target_y)
+                            }
+                            _ => break,
+                        }
+                    };
+
+                    let crop_top = (target_y - actual_y).max(0.0);
+                    let remaining_doc = (total_h - target_y).max(0.0);
+                    let avail_view = (viewport_h - crop_top).max(0.0);
+                    let slice_h = remaining_doc.min(avail_view);
+                    if slice_h < 1.0 {
+                        break;
+                    }
+
+                    let top_ratio = (crop_top / viewport_h).clamp(0.0, 1.0);
+                    let height_ratio = (slice_h / viewport_h).clamp(0.0, 1.0);
+                    let rx = crate::native::capture_webview_viewport_slice_native(
+                        &wv,
+                        top_ratio,
+                        height_ratio,
+                    );
+                    let tile_bytes = tokio::time::timeout(std::time::Duration::from_secs(10), rx)
+                        .await
+                        .map_err(|_| "Timed out capturing screenshot tile.".to_string())?
+                        .map_err(|_| "Screenshot capture channel closed.".to_string())??;
+                    tiles.push(tile_bytes);
+
+                    target_y += slice_h;
+                    // If the document did not scroll at all on a subsequent tile and we already
+                    // captured the full viewport, stop cleanly to avoid repeating content.
+                    if let Some(prev_y) = prev_actual_y {
+                        if (actual_y - prev_y).abs() < 0.5 && (crop_top + slice_h) >= viewport_h - 1.0 {
+                            break;
+                        }
+                    }
+                    prev_actual_y = Some(actual_y);
+                }
+
+                if tiles.is_empty() {
+                    let rx = crate::native::capture_webview_screenshot_native(&wv, None);
+                    tokio::time::timeout(std::time::Duration::from_secs(15), rx)
+                        .await
+                        .map_err(|_| "Timed out capturing screenshot.".to_string())?
+                        .map_err(|_| "Screenshot capture channel closed.".to_string())?
+                } else {
+                    crate::native::stitch_vertical_png_tiles_native(tiles)
+                }
+            }
+            _ => {
+                let rx = crate::native::capture_webview_screenshot_native(&wv, None);
+                tokio::time::timeout(std::time::Duration::from_secs(15), rx)
+                    .await
+                    .map_err(|_| "Timed out capturing screenshot.".to_string())?
+                    .map_err(|_| "Screenshot capture channel closed.".to_string())?
+            }
+        };
+
+        let _ = crate::bridge::eval_tab_dispatch_with_timeout(
+            app,
+            state,
+            tab_id,
+            json!({ "type": "FINISH_FULL_PAGE_CAPTURE" }),
+            true,
+            3,
+        )
+        .await;
+
+        capture_res?
+    };
 
     let (dl_dir, page_url, is_private) = {
         let guard = state.inner.read().unwrap();
@@ -1540,6 +1779,8 @@ pub(crate) async fn capture_tab_screenshot_to_downloads(
         error: None,
         started_at: now.clone(),
         finished_at: Some(now),
+        accepts_ranges: false,
+        part_path: None,
     });
     emit_downloads_state(app, state);
     show_download_toast_if_enabled(app, state);
@@ -1603,6 +1844,8 @@ pub(crate) fn attach_download_handler<R: tauri::Runtime>(
                 error: None,
                 started_at: chrono::Utc::now().to_rfc3339(),
                 finished_at: None,
+                accepts_ranges: false,
+                part_path: None,
             });
             emit_downloads_state(&app_dl, &state_dl);
             show_download_toast_if_enabled(&app_dl, &state_dl);
@@ -1908,7 +2151,61 @@ pub(crate) fn apply_layout_for_window(app: &AppHandle, state: &AppState, win_id:
     );
 }
 
+pub(crate) fn reload_tab_by_id(
+    app: &AppHandle,
+    state: &Arc<AppState>,
+    tab_id: &str,
+) -> Result<(), String> {
+    let (win_id, tab_url, was_sleeping) = {
+        let guard = state.inner.read().unwrap();
+        let Some(tab) = guard.tab_by_id(tab_id) else {
+            return Ok(());
+        };
+        if !tab.is_web() {
+            return Ok(());
+        }
+        (
+            guard.window_id_for_tab(tab_id),
+            tab.url.clone(),
+            tab.sleeping,
+        )
+    };
+    if let Some(sv) = app.get_webview(tab_id) {
+        if let Some(pdf_path) = extract_local_pdf_path(&tab_url) {
+            crate::native::load_file_url_native(&sv, &pdf_path);
+        } else {
+            crate::native::reload_webview_native(&sv, Some(tab_url));
+        }
+        return Ok(());
+    }
+    if was_sleeping || !tab_url.is_empty() {
+        let is_active = win_id
+            .as_deref()
+            .and_then(|wid| {
+                state
+                    .inner
+                    .read()
+                    .unwrap()
+                    .window(wid)
+                    .map(|w| w.active_tab_id.as_deref() == Some(tab_id))
+            })
+            .unwrap_or(true);
+        ensure_tab_webview(app, state, tab_id, &tab_url, is_active)?;
+        if let Some(tab) = state.inner.write().unwrap().tab_by_id_mut(tab_id) {
+            tab.sleeping = false;
+        }
+        if let Some(wid) = win_id {
+            emit_chrome_state_for_window(app, state, &wid);
+            apply_layout_for_window(app, state, &wid);
+        }
+    }
+    Ok(())
+}
+
 pub fn should_allow_popup_window(url: &Url, has_popup_size: bool) -> bool {
+    if !has_popup_size {
+        return false;
+    }
     let scheme = url.scheme();
     if scheme == "about" {
         return true;
@@ -2023,6 +2320,7 @@ pub fn enforce_max_alive_webviews(app: &AppHandle, state: &AppState) {
         if let Some(wv) = app.get_webview(&id) {
             pause_webview_media(&wv);
             crate::native::cleanup_webview_native(&wv);
+            crate::webext::notify_tab_webview_detached_native(app, id.clone());
             let _ = wv.close();
         }
     }
@@ -2044,6 +2342,13 @@ pub fn apply_browser_settings_live(app: &AppHandle, state: &Arc<AppState>) {
     crate::native::set_media_capture_permissions(
         settings.permissions.camera == "ask",
         settings.permissions.microphone == "ask",
+    );
+    crate::native::set_https_only_mode_native(settings.https_only_mode);
+    crate::native::sync_content_blocker_native(
+        app,
+        settings.content_blocker_enabled,
+        settings.content_blocker_allowlist.clone(),
+        created.clone(),
     );
 
     for tab_id in created {
@@ -2077,14 +2382,143 @@ pub fn apply_browser_settings_live(app: &AppHandle, state: &Arc<AppState>) {
     }
 
     enforce_max_alive_webviews(app, state);
+    let is_light = resolve_effective_is_light(&settings.theme);
+    let (shell_bg, base_bg, popover_bg) = theme_colors(false, is_light);
+    let win_theme = if is_light {
+        tauri::Theme::Light
+    } else {
+        tauri::Theme::Dark
+    };
+    let theme_mode_for_ns = settings.theme.clone();
+    const POPOVER_CARDS: &[(&str, f64, f64)] = &[
+        ("tab-popover", 8.0, 0.16),
+        ("menu-popover", 8.0, 0.16),
+        ("omnibox-popover", 10.0, 0.0),
+        ("find-bar", 8.0, 0.16),
+        ("download-toast", 8.0, 0.16),
+        ("tab-search", 10.0, 0.18),
+        ("site-info-popover", 10.0, 0.18),
+    ];
     for wid in state.all_window_ids() {
+        let is_priv = state
+            .inner
+            .read()
+            .unwrap()
+            .window(&wid)
+            .map(|w| w.is_private)
+            .unwrap_or(false);
+        if !is_priv {
+            if let Some(win) = app.get_window(&wid) {
+                let _ = win.set_theme(Some(win_theme));
+                let _ = win.set_background_color(Some(shell_bg));
+                #[cfg(target_os = "macos")]
+                {
+                    let win_tl = win.clone();
+                    let mode_c = theme_mode_for_ns.clone();
+                    let _ = app.run_on_main_thread(move || {
+                        if let Ok(ns_win) = win_tl.ns_window() {
+                            crate::native::set_window_appearance_native(ns_win, &mode_c);
+                            crate::native::reposition_macos_traffic_lights(
+                                ns_win,
+                                TRAFFIC_LIGHT_X,
+                                TOP_BAR_H,
+                            );
+                        }
+                    });
+                }
+                let is_fs = is_window_fullscreen(&win);
+                let focused = state
+                    .inner
+                    .read()
+                    .unwrap()
+                    .window(&wid)
+                    .map(|w| w.window_focused)
+                    .unwrap_or(true);
+                let radius = if is_fs { 0.0 } else { CARD_RADIUS };
+                let alpha = if is_fs { 0.0 } else if focused { 0.10 } else { 0.05 };
+                if let Some(bar) = app.get_webview(&win_wv_label(&wid, "browser-bar")) {
+                    let _ = bar.set_background_color(Some(shell_bg));
+                }
+                if let Some(home) = app.get_webview(&win_wv_label(&wid, "browser-home")) {
+                    let _ = home.set_background_color(Some(base_bg));
+                    crate::native::style_webview_card(&home, radius, alpha);
+                }
+                for page in InternalPage::ALL {
+                    if let Some(iv) = app.get_webview(&win_wv_label(&wid, page.webview_label())) {
+                        let _ = iv.set_background_color(Some(base_bg));
+                        crate::native::style_webview_card(&iv, radius, alpha);
+                    }
+                }
+                for &(pop_name, pop_radius, pop_alpha) in POPOVER_CARDS {
+                    if let Some(pop) = app.get_webview(&win_wv_label(&wid, pop_name)) {
+                        let _ = pop.set_background_color(Some(popover_bg));
+                        crate::native::style_webview_card(&pop, pop_radius, pop_alpha);
+                    }
+                }
+                let tab_ids: Vec<String> = state
+                    .inner
+                    .read()
+                    .unwrap()
+                    .window(&wid)
+                    .map(|w| w.created_tab_webviews.iter().cloned().collect())
+                    .unwrap_or_default();
+                for tid in tab_ids {
+                    if let Some(twv) = app.get_webview(&tid) {
+                        crate::native::style_webview_card(&twv, radius, alpha);
+                    }
+                }
+            }
+        }
         apply_layout_for_window(app, state, &wid);
         reposition_download_toast_if_visible(app, state, &wid);
         reposition_find_bar_if_visible(app, &wid);
         reposition_tab_search_if_visible(app, state, &wid);
     }
+    if let Some(dl_win) = app.get_webview_window("downloads") {
+        let _ = dl_win.set_theme(Some(win_theme));
+        let _ = dl_win.set_background_color(Some(shell_bg));
+        #[cfg(target_os = "macos")]
+        {
+            let dl_tl = dl_win.clone();
+            let mode_dl = theme_mode_for_ns.clone();
+            let _ = app.run_on_main_thread(move || {
+                if let Ok(ns_win) = dl_tl.ns_window() {
+                    crate::native::set_window_appearance_native(ns_win, &mode_dl);
+                    crate::native::reposition_macos_traffic_lights(
+                        ns_win,
+                        TRAFFIC_LIGHT_X,
+                        TOP_BAR_H,
+                    );
+                }
+            });
+        }
+    }
+    if let Some(perf_win) = app.get_webview_window("performance") {
+        let _ = perf_win.set_theme(Some(win_theme));
+        let _ = perf_win.set_background_color(Some(base_bg));
+        #[cfg(target_os = "macos")]
+        {
+            let perf_tl = perf_win.clone();
+            let mode_perf = theme_mode_for_ns.clone();
+            let _ = app.run_on_main_thread(move || {
+                if let Ok(ns_win) = perf_tl.ns_window() {
+                    crate::native::set_window_appearance_native(ns_win, &mode_perf);
+                    crate::native::reposition_macos_traffic_lights(
+                        ns_win,
+                        TRAFFIC_LIGHT_X,
+                        TOP_BAR_H,
+                    );
+                }
+            });
+        }
+    }
     emit_chrome_state_all_windows(app, state);
     emit_downloads_state(app, state);
+    let effective_str = if is_light { "light" } else { "dark" };
+    let _ = app.emit(
+        "theme-updated",
+        json!({ "theme": effective_str, "setting": settings.theme }),
+    );
     let payload = build_settings_payload(state);
     emit_to_all_windows_chrome(app, state, "browser-settings", "settings-updated", payload);
 }
@@ -2094,17 +2528,18 @@ pub fn reset_all_browser_tabs_to_home_in_window(
     state: &Arc<AppState>,
     win_id: &str,
 ) {
-    let old_webviews: Vec<String> = {
+    let (old_webviews, old_tab_ids, fresh_id): (Vec<String>, Vec<String>, String) = {
         let mut guard = state.inner.write().unwrap();
         let fresh_id = guard.allocate_tab_id();
         let Some(win) = guard.window_mut(win_id) else {
             return;
         };
+        let old_tab_ids: Vec<String> = win.tabs.iter().map(|t| t.id.clone()).collect();
         let created: Vec<String> = win.created_tab_webviews.drain().collect();
         win.tab_lru.clear();
         win.tabs = vec![BrowserTab::new_home(fresh_id.clone())];
-        win.active_tab_id = Some(fresh_id);
-        created
+        win.active_tab_id = Some(fresh_id.clone());
+        (created, old_tab_ids, fresh_id)
     };
     for id in old_webviews {
         clear_webview_frame_cache(&id);
@@ -2114,6 +2549,10 @@ pub fn reset_all_browser_tabs_to_home_in_window(
             let _ = wv.close();
         }
     }
+    for old_tid in old_tab_ids {
+        crate::webext::notify_tab_closed_native(app, old_tid);
+    }
+    crate::webext::notify_tab_opened_native(app, fresh_id, None, true);
     emit_chrome_state_for_window(app, state, win_id);
     apply_layout_for_window(app, state, win_id);
     state.persist_session_for_window(win_id);
@@ -2151,11 +2590,32 @@ pub(crate) fn clear_tab_loading_state(app: &AppHandle, state: &AppState, tab_id:
     }
 }
 
+fn tab_progress_poller_gen() -> &'static std::sync::Mutex<HashMap<String, u64>> {
+    static MAP: std::sync::OnceLock<std::sync::Mutex<HashMap<String, u64>>> =
+        std::sync::OnceLock::new();
+    MAP.get_or_init(|| std::sync::Mutex::new(HashMap::new()))
+}
+
 pub(crate) fn start_tab_progress_poller(app: AppHandle, state: Arc<AppState>, tab_id: String) {
+    let my_gen = {
+        let mut map = tab_progress_poller_gen().lock().unwrap();
+        let next = map.get(&tab_id).copied().unwrap_or(0).wrapping_add(1);
+        map.insert(tab_id.clone(), next);
+        next
+    };
     tauri::async_runtime::spawn(async move {
         let started = std::time::Instant::now();
         let mut last_sent = -1.0_f64;
         while started.elapsed() < std::time::Duration::from_secs(20) {
+            if tab_progress_poller_gen()
+                .lock()
+                .unwrap()
+                .get(&tab_id)
+                .copied()
+                != Some(my_gen)
+            {
+                return;
+            }
             let (still_loading, wid_opt) = {
                 let guard = state.inner.read().unwrap();
                 (
@@ -2164,10 +2624,11 @@ pub(crate) fn start_tab_progress_poller(app: AppHandle, state: Arc<AppState>, ta
                 )
             };
             if !still_loading {
-                break;
+                return;
             }
             let Some(wv) = app.get_webview(&tab_id) else {
-                break;
+                clear_tab_loading_state(&app, &state, &tab_id);
+                return;
             };
             let rx = crate::native::read_webview_progress_native(&wv);
             let (is_loading, prog) = tokio::time::timeout(std::time::Duration::from_millis(250), rx)
@@ -2175,12 +2636,19 @@ pub(crate) fn start_tab_progress_poller(app: AppHandle, state: Arc<AppState>, ta
                 .ok()
                 .and_then(|r| r.ok())
                 .unwrap_or((still_loading, last_sent.max(0.1)));
+            if tab_progress_poller_gen()
+                .lock()
+                .unwrap()
+                .get(&tab_id)
+                .copied()
+                != Some(my_gen)
+            {
+                return;
+            }
             let clamped = prog.clamp(0.06, 1.0);
             if !is_loading {
-                if clamped < 0.995 {
-                    clear_tab_loading_state(&app, &state, &tab_id);
-                }
-                break;
+                clear_tab_loading_state(&app, &state, &tab_id);
+                return;
             }
             if (clamped - last_sent).abs() >= 0.015 {
                 last_sent = clamped;
@@ -2191,14 +2659,22 @@ pub(crate) fn start_tab_progress_poller(app: AppHandle, state: Arc<AppState>, ta
                     let _ = app.emit_to(
                         win_wv_label(&wid, "browser-bar"),
                         "tab-load-progress",
-                        json!({ "tabId": tab_id, "progress": clamped, "loading": is_loading }),
+                        json!({ "tabId": tab_id, "progress": clamped, "loading": true }),
                     );
                 }
             }
-            if clamped >= 0.995 {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(85)).await;
+            tokio::time::sleep(std::time::Duration::from_millis(140)).await;
+        }
+        // Safety net: if a blocked tracker or ad iframe kept WKWebView.isLoading true
+        // past the timeout, clear the spinner so Reload never stays stuck as Stop.
+        if tab_progress_poller_gen()
+            .lock()
+            .unwrap()
+            .get(&tab_id)
+            .copied()
+            == Some(my_gen)
+        {
+            clear_tab_loading_state(&app, &state, &tab_id);
         }
     });
 }
@@ -2249,11 +2725,21 @@ pub fn ensure_tab_webview(
             percent_encoding::NON_ALPHANUMERIC,
         )
         .to_string();
+        let (is_priv, is_light) = {
+            let guard = state.inner.read().unwrap();
+            (
+                guard.window(&win_id).map(|w| w.is_private).unwrap_or(false),
+                resolve_effective_is_light(&guard.browser_settings.theme),
+            )
+        };
+        let (_, base_bg, _) = theme_colors(is_priv, is_light);
         let builder = WebviewBuilder::new(
             tab_id,
             WebviewUrl::App(format!("image-viewer.html?path={encoded}").into()),
         )
-        .disable_drag_drop_handler();
+        .accept_first_mouse(true)
+        .disable_drag_drop_handler()
+        .background_color(base_bg);
         let wv = window
             .add_child(
                 builder,
@@ -2269,6 +2755,72 @@ pub fn ensure_tab_webview(
             crate::native::ChildWebviewResizeMode::ContentFill,
         );
         crate::native::install_webview_drag_drop_hook(&wv);
+        crate::native::style_webview_card(&wv, radius, border_alpha);
+        {
+            let mut guard = state.inner.write().unwrap();
+            if let Some(tab) = guard.tab_by_id_mut(tab_id) {
+                tab.loading = false;
+                tab.progress = 0.0;
+                tab.title = default_title_for_url(initial_url);
+            }
+            if let Some(win) = guard.window_mut(&win_id) {
+                win.created_tab_webviews.insert(tab_id.to_string());
+                win.touch_tab_lru(tab_id);
+            }
+        }
+        enforce_max_alive_webviews(app, state);
+        return Ok(());
+    }
+
+    if let Some(vs_id) = extract_view_source_id(initial_url) {
+        let is_fs = is_window_fullscreen(&window);
+        let inset = if is_fs { 0.0 } else { FRAME_INSET };
+        let radius = if is_fs { 0.0 } else { CARD_RADIUS };
+        let focused_win = state
+            .inner
+            .read()
+            .unwrap()
+            .window(&win_id)
+            .map(|w| w.window_focused)
+            .unwrap_or(true);
+        let border_alpha = if is_fs { 0.0 } else if focused_win { 0.10 } else { 0.05 };
+        let top_h = top_chrome_height(state);
+        let encoded = percent_encoding::utf8_percent_encode(
+            &vs_id,
+            percent_encoding::NON_ALPHANUMERIC,
+        )
+        .to_string();
+        let (is_priv, is_light) = {
+            let guard = state.inner.read().unwrap();
+            (
+                guard.window(&win_id).map(|w| w.is_private).unwrap_or(false),
+                resolve_effective_is_light(&guard.browser_settings.theme),
+            )
+        };
+        let (_, base_bg, _) = theme_colors(is_priv, is_light);
+        let init_js = build_chrome_init_script(&win_id, is_priv, is_light);
+        let builder = WebviewBuilder::new(
+            tab_id,
+            WebviewUrl::App(format!("view-source.html?id={encoded}").into()),
+        )
+        .accept_first_mouse(true)
+        .disable_drag_drop_handler()
+        .background_color(base_bg)
+        .initialization_script(&init_js);
+        let wv = window
+            .add_child(
+                builder,
+                LogicalPosition::new(inset, top_h),
+                LogicalSize::new(600.0, 600.0),
+            )
+            .map_err(|e| e.to_string())?;
+        if !visible_hint {
+            let _ = wv.hide();
+        }
+        crate::native::configure_child_webview_autoresizing(
+            &wv,
+            crate::native::ChildWebviewResizeMode::ContentFill,
+        );
         crate::native::style_webview_card(&wv, radius, border_alpha);
         {
             let mut guard = state.inner.write().unwrap();
@@ -2322,23 +2874,25 @@ pub fn ensure_tab_webview(
     let state_for_nw = state.clone();
     let tab_id_for_nw = tab_id.to_string();
 
-    let is_ext_url = matches!(
-        parsed_url.scheme(),
-        "webkit-extension" | "safari-web-extension"
-    );
-    let initial_webview_url = if is_ext_url {
-        parsed_url.clone()
-    } else {
+    let initial_webview_url = if local_pdf_path.is_some() {
         Url::parse("about:blank").expect("valid about:blank url")
+    } else {
+        parsed_url.clone()
     };
 
     // Each tab webview gets its own bridge token so a leaked token is only
     // valid for the tab it came from.
     let tab_bridge_token = state.issue_tab_bridge_token(tab_id);
+    let media_remux_available = state.media_remux.is_available();
     #[allow(unused_mut)]
     let mut raw_builder = WebviewBuilder::new(tab_id, WebviewUrl::External(initial_webview_url))
+        .accept_first_mouse(true)
         .disable_drag_drop_handler()
-        .initialization_script(build_tab_init_script(&tab_bridge_token, &perms));
+        .initialization_script(build_tab_init_script(
+            &tab_bridge_token,
+            &perms,
+            media_remux_available,
+        ));
 
     let persistent_store = keep_signed_in && !is_private_win;
     let mut attached_custom_cfg = false;
@@ -2470,6 +3024,16 @@ pub fn ensure_tab_webview(
                         "tab-load-progress",
                         json!({ "tabId": tab_id_for_load, "progress": 1.0, "loading": false }),
                     );
+                    if let Ok(parsed) = Url::parse(&url_str) {
+                        if let Some(host) = parsed.host_str() {
+                            if host.eq_ignore_ascii_case("chromewebstore.google.com")
+                                || host.eq_ignore_ascii_case("chrome.google.com")
+                                || host.eq_ignore_ascii_case("addons.mozilla.org")
+                            {
+                                let _ = webview.eval(crate::scripts::store_ext_helper_script());
+                            }
+                        }
+                    }
                     if let Some((h_url, h_title, h_fav)) = record_hist {
                         if state_for_load.record_history_visit_for_window(
                             &owner_win_id,
@@ -2512,11 +3076,22 @@ pub fn ensure_tab_webview(
         0.05
     };
     let top_h = top_chrome_height(state);
+    let (init_w, init_h) = window
+        .inner_size()
+        .ok()
+        .map(|phys| {
+            let scale = window.scale_factor().unwrap_or(1.0);
+            let logical: LogicalSize<f64> = phys.to_logical(scale);
+            let w = (logical.width.max(480.0) - 2.0 * inset).max(320.0);
+            let h = (logical.height.max(360.0) - top_h - inset).max(120.0);
+            (w, h)
+        })
+        .unwrap_or((1000.0, 700.0));
     let wv = window
         .add_child(
             builder,
             LogicalPosition::new(inset, top_h),
-            LogicalSize::new(600.0, 600.0),
+            LogicalSize::new(init_w, init_h),
         )
         .map_err(|e| e.to_string())?;
 
@@ -2524,18 +3099,16 @@ pub fn ensure_tab_webview(
         let _ = wv.hide();
     }
 
-    crate::native::configure_child_webview_autoresizing(
-        &wv,
-        crate::native::ChildWebviewResizeMode::ContentFill,
-    );
     crate::native::configure_tab_webview_native(
         &wv,
         page_zoom,
         allow_pip_fs,
         suspend_hidden,
         true,
+        radius,
+        border_alpha,
+        Some(initial_url.to_string()),
     );
-    crate::native::style_webview_card(&wv, radius, border_alpha);
     crate::webext::notify_tab_opened_native(
         app,
         tab_id.to_string(),
@@ -2544,8 +3117,6 @@ pub fn ensure_tab_webview(
     );
     if let Some(ref pdf_path) = local_pdf_path {
         crate::native::load_file_url_native(&wv, pdf_path);
-    } else if !is_ext_url {
-        wv.navigate(parsed_url).map_err(|e| e.to_string())?;
     }
 
     {
@@ -2555,7 +3126,12 @@ pub fn ensure_tab_webview(
             win.touch_tab_lru(tab_id);
         }
     }
-    enforce_max_alive_webviews(app, state);
+    let evict_app = app.clone();
+    let evict_state = state.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+        enforce_max_alive_webviews(&evict_app, &evict_state);
+    });
     Ok(())
 }
 
@@ -2608,6 +3184,30 @@ pub fn run() {
             crate::native::register_navigation_idle_callback(move |tab_id| {
                 clear_tab_loading_state(&app_nav_idle, &state_nav_idle, tab_id);
             });
+            let app_nav_hist = app.handle().clone();
+            let state_nav_hist = state.clone();
+            crate::native::register_nav_history_state_callback(
+                move |tab_id, can_go_back, can_go_forward| {
+                    let changed_win = {
+                        let mut guard = state_nav_hist.inner.write().unwrap();
+                        let wid = guard.window_id_for_tab(tab_id);
+                        if let Some(tab) = guard.tab_by_id_mut(tab_id) {
+                            if tab.can_go_back != can_go_back || tab.can_go_forward != can_go_forward {
+                                tab.can_go_back = can_go_back;
+                                tab.can_go_forward = can_go_forward;
+                                wid
+                            } else {
+                                None
+                            }
+                        } else {
+                            None
+                        }
+                    };
+                    if let Some(wid) = changed_win {
+                        emit_chrome_state_for_window(&app_nav_hist, &state_nav_hist, &wid);
+                    }
+                },
+            );
             let app_http_dl = app.handle().clone();
             let state_http_dl = state.clone();
             crate::native::register_http_download_callback(
@@ -2716,6 +3316,7 @@ pub fn run() {
                 "main",
                 launch_opts.is_private,
                 initial_pos,
+                true,
             )
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
 
@@ -2723,14 +3324,28 @@ pub fn run() {
                 let handle = app.handle();
                 let pkg_info = app.package_info();
                 let config = app.config();
+                let about_icon = crate::native::decode_png_rgba_native(include_bytes!(
+                    "../icons/128x128@2x.png"
+                ))
+                .map(|(rgba, w, h)| tauri::image::Image::new_owned(rgba, w, h));
                 let about_metadata = AboutMetadata {
                     name: Some("Navigator".to_string()),
                     version: Some(pkg_info.version.to_string()),
+                    short_version: Some(pkg_info.version.to_string()),
                     copyright: config.bundle.copyright.clone(),
                     authors: config.bundle.publisher.clone().map(|p| vec![p]),
+                    comments: config.bundle.short_description.clone(),
+                    icon: about_icon,
                     ..Default::default()
                 };
 
+                let check_updates_item = MenuItem::with_id(
+                    handle,
+                    "menu_check_for_updates",
+                    "Check for Updates…",
+                    true,
+                    None::<&str>,
+                )?;
                 let settings_item = MenuItem::with_id(
                     handle,
                     "menu_settings",
@@ -2802,6 +3417,41 @@ pub fn run() {
                     "Show Bookmarks",
                     true,
                     Some("CmdOrCtrl+Alt+B"),
+                )?;
+                let passwords_item = MenuItem::with_id(
+                    handle,
+                    "menu_passwords",
+                    "Passwords",
+                    true,
+                    None::<&str>,
+                )?;
+                let save_page_item = MenuItem::with_id(
+                    handle,
+                    "menu_save_page",
+                    "Save Page As…",
+                    true,
+                    Some("CmdOrCtrl+S"),
+                )?;
+                let print_item = MenuItem::with_id(
+                    handle,
+                    "menu_print",
+                    "Print…",
+                    true,
+                    Some("CmdOrCtrl+P"),
+                )?;
+                let view_source_item = MenuItem::with_id(
+                    handle,
+                    "menu_view_source",
+                    "View Page Source",
+                    true,
+                    Some("CmdOrCtrl+Alt+U"),
+                )?;
+                let hard_reload_item = MenuItem::with_id(
+                    handle,
+                    "menu_hard_reload",
+                    "Hard Reload (Bypass Cache)",
+                    true,
+                    Some("CmdOrCtrl+Alt+R"),
                 )?;
                 let toggle_bookmark_item = MenuItem::with_id(
                     handle,
@@ -2915,6 +3565,7 @@ pub fn run() {
                             Some("About Navigator"),
                             Some(about_metadata.clone()),
                         )?,
+                        &check_updates_item,
                         &PredefinedMenuItem::separator(handle)?,
                         &settings_item,
                         &PredefinedMenuItem::separator(handle)?,
@@ -2936,6 +3587,9 @@ pub fn run() {
                         &new_window_item,
                         &new_private_window_item,
                         &reopen_tab_item,
+                        &PredefinedMenuItem::separator(handle)?,
+                        &save_page_item,
+                        &print_item,
                         &PredefinedMenuItem::separator(handle)?,
                         &reveal_finder_item,
                         #[cfg(not(target_os = "macos"))]
@@ -3029,6 +3683,7 @@ pub fn run() {
                         &PredefinedMenuItem::separator(handle)?,
                         &reader_mode_item,
                         &pip_item,
+                        &view_source_item,
                         &PredefinedMenuItem::separator(handle)?,
                         &devtools_item,
                         &performance_item,
@@ -3050,9 +3705,11 @@ pub fn run() {
                         &browser_back_item,
                         &browser_forward_item,
                         &browser_reload_item,
+                        &hard_reload_item,
                         &PredefinedMenuItem::separator(handle)?,
                         &history_item,
                         &bookmarks_item,
+                        &passwords_item,
                         &toggle_bookmark_item,
                         &downloads_item,
                         &PredefinedMenuItem::separator(handle)?,
@@ -3318,7 +3975,7 @@ pub fn run() {
                             if active_is_web {
                                 if let Some(tid) = active_tab_id {
                                     if let Some(sv) = app_handle.get_webview(&tid) {
-                                        let _ = sv.eval("window.history.back();");
+                                        crate::native::go_back_webview_native(&sv);
                                     }
                                 }
                             }
@@ -3327,7 +3984,7 @@ pub fn run() {
                             if active_is_web {
                                 if let Some(tid) = active_tab_id {
                                     if let Some(sv) = app_handle.get_webview(&tid) {
-                                        let _ = sv.eval("window.history.forward();");
+                                        crate::native::go_forward_webview_native(&sv);
                                     }
                                 }
                             }
@@ -3335,9 +3992,7 @@ pub fn run() {
                         "menu_browser_reload" => {
                             if active_is_web {
                                 if let Some(tid) = active_tab_id {
-                                    if let Some(sv) = app_handle.get_webview(&tid) {
-                                        let _ = sv.reload();
-                                    }
+                                    let _ = reload_tab_by_id(app_handle, &menu_state, &tid);
                                 }
                             }
                         }
@@ -3385,6 +4040,63 @@ pub fn run() {
                         "menu_open_devtools" => {
                             open_devtools_in_window(app_handle, &menu_state, &wid);
                         }
+                        "menu_passwords" => {
+                            let _ = open_or_focus_internal_page_in_window(
+                                app_handle,
+                                &menu_state,
+                                &wid,
+                                InternalPage::Passwords,
+                            );
+                        }
+                        "menu_check_for_updates" => {
+                            let _ = open_or_focus_internal_page_in_window(
+                                app_handle,
+                                &menu_state,
+                                &wid,
+                                InternalPage::About,
+                            );
+                            let app_u = app_handle.clone();
+                            let state_u = menu_state.clone();
+                            tauri::async_runtime::spawn(async move {
+                                let _ = crate::updater::check_for_updates(app_u, state_u).await;
+                            });
+                        }
+                        "menu_print" => {
+                            if let Some(tid) = active_tab_id.as_deref() {
+                                if let Some(sv) = app_handle.get_webview(tid) {
+                                    let _ = sv.eval("window.print();");
+                                }
+                            }
+                        }
+                        "menu_save_page" => {
+                            if let Some(tid) = active_tab_id.clone() {
+                                let app_c = app_handle.clone();
+                                let state_c = menu_state.clone();
+                                tauri::async_runtime::spawn(async move {
+                                    let _ = save_active_page_as(&app_c, &state_c, &tid).await;
+                                });
+                            }
+                        }
+                        "menu_view_source" => {
+                            if let Some(tid) = active_tab_id.clone() {
+                                if active_is_web {
+                                    let app_c = app_handle.clone();
+                                    let state_c = menu_state.clone();
+                                    let wid_c = wid.clone();
+                                    tauri::async_runtime::spawn(async move {
+                                        let _ = open_view_source_for_tab(
+                                            &app_c, &state_c, &wid_c, &tid,
+                                        )
+                                        .await;
+                                    });
+                                }
+                            }
+                        }
+                        "menu_hard_reload" => {
+                            if let Some(tid) = active_tab_id.as_deref() {
+                                let _ = hard_reload_tab_by_id(app_handle, &menu_state, tid);
+                            }
+                        }
                         "menu_performance_monitor" => {
                             let _ = open_or_focus_performance_window(app_handle);
                         }
@@ -3405,6 +4117,35 @@ pub fn run() {
             }
 
             crate::webext::init_web_extension_host(app.handle().clone(), state.clone());
+            // Start loading enabled WebExtensions immediately so contexts are registered
+            // as early as possible during startup.
+            {
+                let ext_app = app.handle().clone();
+                let ext_state = state.clone();
+                tauri::async_runtime::spawn(async move {
+                    let webext_on = ext_state
+                        .inner
+                        .read()
+                        .unwrap()
+                        .browser_settings
+                        .extensions
+                        .experimental_web_extensions;
+                    if webext_on {
+                        let _ = sync_web_extensions_async(ext_app, ext_state).await;
+                    }
+                });
+            }
+            {
+                let upd_app = app.handle().clone();
+                let upd_state = state.clone();
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_secs(7)).await;
+                    let repo = upd_state.updater.snapshot().repo;
+                    if !repo.is_empty() {
+                        let _ = crate::updater::check_for_updates(upd_app, upd_state).await;
+                    }
+                });
+            }
             {
                 let (initial_tabs, active_id, initial_web, initial_internal) = {
                     let guard = state.inner.read().unwrap();
@@ -3421,6 +4162,9 @@ pub fn run() {
                     )
                 };
                 for tid in initial_tabs {
+                    if initial_web.as_ref().is_some_and(|(web_tid, _)| web_tid == &tid) {
+                        continue;
+                    }
                     let is_active = active_id.as_deref() == Some(tid.as_str());
                     crate::webext::notify_tab_opened_native(app.handle(), tid, None, is_active);
                 }
@@ -3441,22 +4185,48 @@ pub fn run() {
                 crate::native::activate_app_native(app.handle());
                 let _ = window.set_focus();
             }
+            if let Some(bar) = app.handle().get_webview(&win_wv_label("main", "browser-bar")) {
+                let _ = bar.set_focus();
+            }
 
             let hide_app = app.handle().clone();
             let hide_state = state.clone();
             {
-                let perms = state
-                    .inner
-                    .read()
-                    .unwrap()
-                    .browser_settings
-                    .permissions
-                    .clone();
+                let (perms, https_only, cb_on, cb_allow) = {
+                    let g = state.inner.read().unwrap();
+                    (
+                        g.browser_settings.permissions.clone(),
+                        g.browser_settings.https_only_mode,
+                        g.browser_settings.content_blocker_enabled,
+                        g.browser_settings.content_blocker_allowlist.clone(),
+                    )
+                };
                 crate::native::set_media_capture_permissions(
                     perms.camera == "ask",
                     perms.microphone == "ask",
                 );
+                crate::native::set_https_only_mode_native(https_only);
+                crate::native::sync_content_blocker_native(
+                    app.handle(),
+                    cb_on,
+                    cb_allow,
+                    Vec::new(),
+                );
             }
+            let theme_app = app.handle().clone();
+            let theme_state = state.clone();
+            crate::native::register_system_theme_observer(move || {
+                let is_sys = theme_state
+                    .inner
+                    .read()
+                    .unwrap()
+                    .browser_settings
+                    .theme
+                    == "system";
+                if is_sys {
+                    apply_browser_settings_live(&theme_app, &theme_state);
+                }
+            });
             crate::native::register_app_hide_observers(move || {
                 if hide_state
                     .inner
@@ -3483,27 +4253,14 @@ pub fn run() {
 
             let prewarm_app = app.handle().clone();
             tauri::async_runtime::spawn(async move {
-                tokio::time::sleep(std::time::Duration::from_millis(250)).await;
-                let app_main = prewarm_app.clone();
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
                 let _ = prewarm_app.run_on_main_thread(move || {
-                    let _ = ensure_downloads_window(&app_main, false);
+                    crate::native::prewarm_webkit_networking_native();
                 });
-            });
-
-            // Load any enabled WebExtensions on startup.
-            let ext_app = app.handle().clone();
-            let ext_state = state.clone();
-            tauri::async_runtime::spawn(async move {
-                let webext_on = ext_state
-                    .inner
-                    .read()
-                    .unwrap()
-                    .browser_settings
-                    .extensions
-                    .experimental_web_extensions;
-                if webext_on {
-                    let _ = sync_web_extensions_async(ext_app, ext_state).await;
-                }
+                tokio::time::sleep(std::time::Duration::from_secs(4)).await;
+                let _ = prewarm_app.run_on_main_thread(move || {
+                    crate::native::release_prewarm_webkit_webview_native();
+                });
             });
 
             // Periodic background task to sleep inactive tabs when Memory Saver is configured.
@@ -3575,6 +4332,8 @@ pub fn run() {
             commands::chrome_omnibox_pick,
             commands::chrome_go_back,
             commands::chrome_go_forward,
+            commands::chrome_show_nav_history_menu,
+            commands::chrome_show_closed_tabs_menu,
             commands::chrome_reload,
             commands::chrome_stop_loading,
             commands::chrome_open_find_bar,
@@ -3639,15 +4398,39 @@ pub fn run() {
             commands::chrome_sleep_idle_tabs_now,
             commands::chrome_toggle_site_info_popover,
             commands::chrome_hide_site_info_popover,
+            commands::chrome_resize_site_info_popover,
             commands::chrome_get_site_info,
             commands::chrome_show_site_certificate,
             commands::chrome_set_site_permission,
             commands::chrome_forget_site,
             commands::chrome_delete_saved_credential,
+            commands::chrome_list_all_credentials,
+            commands::chrome_reveal_credential,
+            commands::chrome_save_credential,
+            commands::chrome_update_credential,
+            commands::chrome_print_active_tab,
+            commands::chrome_save_active_page,
+            commands::chrome_view_active_page_source,
+            commands::chrome_get_page_source,
+            commands::chrome_hard_reload,
+            commands::chrome_toggle_site_content_blocker,
+            commands::chrome_close_tabs,
+            commands::chrome_pin_tabs,
+            commands::chrome_mute_tabs,
+            commands::chrome_reload_tabs,
+            commands::chrome_duplicate_tabs,
+            commands::chrome_pause_download,
+            commands::chrome_resume_download,
+            commands::chrome_detect_importable_browsers,
+            commands::chrome_import_browser_data,
             commands::chrome_open_dropped_text_in_new_tab,
             commands::chrome_read_local_image,
             commands::chrome_reveal_local_file,
             commands::chrome_open_local_file_externally,
+            commands::chrome_get_updater_state,
+            commands::chrome_check_for_updates,
+            commands::chrome_install_update,
+            commands::chrome_set_update_repo,
             tab_bridge_request,
         ])
         .build(tauri::generate_context!())
@@ -3656,6 +4439,7 @@ pub fn run() {
             if matches!(event, tauri::RunEvent::Exit) {
                 if let Some(state_arc) = app_handle.try_state::<Arc<AppState>>() {
                     state_arc.history.flush_now();
+                    crate::storage::flush_pending_session();
                     state_arc.media_remux.shutdown_all();
                 }
             }
@@ -3737,14 +4521,16 @@ mod tests {
         let google_auth =
             Url::parse("https://accounts.google.com/o/oauth2/v2/auth?client_id=abc").unwrap();
         assert!(should_allow_popup_window(&google_auth, true));
-        assert!(should_allow_popup_window(&google_auth, false));
+        assert!(!should_allow_popup_window(&google_auth, false));
 
         let apple_auth =
             Url::parse("https://appleid.apple.com/auth/authorize?client_id=xyz").unwrap();
-        assert!(should_allow_popup_window(&apple_auth, false));
+        assert!(should_allow_popup_window(&apple_auth, true));
+        assert!(!should_allow_popup_window(&apple_auth, false));
 
         let blank_popup = Url::parse("about:blank").unwrap();
         assert!(should_allow_popup_window(&blank_popup, true));
+        assert!(!should_allow_popup_window(&blank_popup, false));
 
         let generic_oauth_popup =
             Url::parse("https://sso.example.com/oauth/authorize?redirect_uri=https://app.example.com")

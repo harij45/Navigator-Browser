@@ -1,5 +1,50 @@
 use crate::*;
 
+#[allow(clippy::too_many_arguments)]
+fn ensure_popover_webview(
+    app: &AppHandle,
+    state: &AppState,
+    win_id: &str,
+    base_label: &str,
+    html_path: &str,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    radius: f64,
+    border_alpha: f64,
+    extra_init_js: Option<&str>,
+    disable_drag_drop: bool,
+) -> Option<tauri::Webview> {
+    let label = win_wv_label(win_id, base_label);
+    if let Some(existing) = app.get_webview(&label) {
+        return Some(existing);
+    }
+    let window = app.get_window(win_id)?;
+    let is_private = state.is_window_private(win_id);
+    let is_light = resolve_effective_is_light(&state.inner.read().unwrap().browser_settings.theme);
+    let (_, _, popover_bg) = theme_colors(is_private, is_light);
+    let mut init = build_chrome_init_script(win_id, is_private, is_light);
+    if let Some(extra) = extra_init_js {
+        init.push('\n');
+        init.push_str(extra);
+    }
+    let mut builder = WebviewBuilder::new(&label, WebviewUrl::App(html_path.into()))
+        .background_color(popover_bg)
+        .initialization_script(&init);
+    if disable_drag_drop {
+        builder = builder.disable_drag_drop_handler();
+    }
+    let created = window
+        .add_child(builder, LogicalPosition::new(x, y), LogicalSize::new(w, h))
+        .ok()?;
+    if disable_drag_drop {
+        crate::native::install_webview_drag_drop_hook(&created);
+    }
+    crate::native::style_webview_card(&created, radius, border_alpha);
+    Some(created)
+}
+
 #[derive(Default)]
 pub(crate) struct MenuPopoverState {
     pub(crate) visible: bool,
@@ -40,9 +85,9 @@ pub(crate) fn menu_popover_desired_height(ext_count: usize, win_h: f64) -> f64 {
         0.0
     } else {
         // Divider + section header + rows
-        32.0 + (ext_count as f64) * 32.0
+        30.0 + (ext_count as f64) * 28.0
     };
-    (556.0 + extra).min((win_h - TOP_BAR_H - 16.0).max(160.0))
+    (526.0 + extra).min((win_h - TOP_BAR_H - 16.0).max(160.0))
 }
 
 pub(crate) fn resize_menu_popover_if_visible(app: &AppHandle, win_id: &str, ext_count: usize) {
@@ -123,7 +168,21 @@ pub(crate) fn show_menu_popover(app: &AppHandle, state: &AppState, win_id: &str)
     };
 
     let pop_label = win_wv_label(win_id, "menu-popover");
-    if let Some(pop) = app.get_webview(&pop_label) {
+    if let Some(pop) = ensure_popover_webview(
+        app,
+        state,
+        win_id,
+        "menu-popover",
+        "menu-popover.html",
+        x,
+        y,
+        pop_w,
+        pop_h,
+        8.0,
+        0.16,
+        None,
+        false,
+    ) {
         set_webview_frame(&pop, x, y, pop_w, pop_h);
         crate::native::bring_webview_to_front(&pop);
         if should_animate {
@@ -204,7 +263,26 @@ pub(crate) fn position_find_bar(app: &AppHandle, win_id: &str, animate: bool) {
         .unwrap_or(TOP_BAR_H);
     let y = top_h + 8.0;
 
-    if let Some(wv) = app.get_webview(&win_wv_label(win_id, "find-bar")) {
+    let wv_opt = if let Some(state_arc) = app.try_state::<Arc<AppState>>() {
+        ensure_popover_webview(
+            app,
+            state_arc.inner(),
+            win_id,
+            "find-bar",
+            "find-bar.html",
+            x,
+            y,
+            bar_w,
+            bar_h,
+            8.0,
+            0.16,
+            None,
+            true,
+        )
+    } else {
+        app.get_webview(&win_wv_label(win_id, "find-bar"))
+    };
+    if let Some(wv) = wv_opt {
         set_webview_frame(&wv, x, y, bar_w, bar_h);
         crate::native::bring_webview_to_front(&wv);
         if animate {
@@ -356,10 +434,41 @@ pub(crate) fn position_and_show_omnibox_popover(
     hide_tab_search_popover_now(app, win_id);
     hide_site_info_popover_now(app, win_id);
     let pop_label = win_wv_label(win_id, "omnibox-popover");
+    let existed = app.get_webview(&pop_label).is_some();
+    let initial_js = if !existed {
+        payload.as_ref().and_then(|p| {
+            serde_json::to_string(p).ok().map(|s| {
+                // Escape `</` so serialized JSON can never interfere with script parsing.
+                let safe = s.replace("</", "<\\/");
+                format!("window.__WB_INITIAL_OMNIBOX__ = {safe};")
+            })
+        })
+    } else {
+        None
+    };
+    let pop_opt = if let Some(state_arc) = app.try_state::<Arc<AppState>>() {
+        ensure_popover_webview(
+            app,
+            state_arc.inner(),
+            win_id,
+            "omnibox-popover",
+            "omnibox-popover.html",
+            x,
+            y,
+            pop_w,
+            pop_h,
+            10.0,
+            0.0,
+            initial_js.as_deref(),
+            false,
+        )
+    } else {
+        app.get_webview(&pop_label)
+    };
     if let Some(p) = payload {
         let _ = app.emit_to(&pop_label, "omnibox-update", p);
     }
-    if let Some(pop) = app.get_webview(&pop_label) {
+    if let Some(pop) = pop_opt {
         // Deliberately do NOT call pop.set_focus() so #urlInput retains keyboard focus
         set_webview_frame(&pop, x, y, pop_w, pop_h);
         crate::native::bring_webview_to_front(&pop);
@@ -518,7 +627,21 @@ pub(crate) fn position_and_show_tab_popover(
     hide_omnibox_popover_now(app, win_id);
     hide_site_info_popover_now(app, win_id);
     let pop_label = win_wv_label(win_id, "tab-popover");
-    if let Some(pop) = app.get_webview(&pop_label) {
+    if let Some(pop) = ensure_popover_webview(
+        app,
+        state,
+        win_id,
+        "tab-popover",
+        "tab-popover.html",
+        x,
+        y,
+        pop_w,
+        pop_h,
+        8.0,
+        0.16,
+        None,
+        false,
+    ) {
         set_webview_frame(&pop, x, y, pop_w, pop_h);
         crate::native::bring_webview_to_front(&pop);
         if should_animate {
@@ -666,15 +789,13 @@ pub(crate) fn position_tab_search_popover(
         existing
     } else {
         let is_private = state.is_window_private(win_id);
-        let wid_json = serde_json::to_string(win_id).unwrap_or_else(|_| "\"main\"".to_string());
-        let init = format!(
-            "window.__WB_PRIVATE__ = {}; window.__WB_WINDOW_ID__ = {};",
-            if is_private { "true" } else { "false" },
-            wid_json
-        );
+        let is_light = resolve_effective_is_light(&state.inner.read().unwrap().browser_settings.theme);
+        let (_, _, popover_bg) = theme_colors(is_private, is_light);
+        let init = build_chrome_init_script(win_id, is_private, is_light);
         let created = window
             .add_child(
                 WebviewBuilder::new(&label, WebviewUrl::App("tab-search.html".into()))
+                    .background_color(popover_bg)
                     .initialization_script(&init),
                 LogicalPosition::new(x, y),
                 LogicalSize::new(pop_w, pop_h),
@@ -728,6 +849,7 @@ pub(crate) fn reposition_tab_search_if_visible(app: &AppHandle, state: &AppState
 pub(crate) struct SiteInfoPopoverState {
     pub(crate) visible: bool,
     pub(crate) anchor_x: f64,
+    pub(crate) content_height: Option<f64>,
     pub(crate) last_hidden_at: Option<std::time::Instant>,
 }
 
@@ -760,6 +882,42 @@ pub(crate) fn hide_site_info_popover_now(app: &AppHandle, win_id: &str) {
     }
 }
 
+pub(crate) fn resize_site_info_popover_to_height(app: &AppHandle, win_id: &str, content_height: f64) {
+    let anchor_opt = {
+        let mut map = site_info_popover_map().lock().unwrap();
+        let Some(st) = map.get_mut(win_id) else {
+            return;
+        };
+        if !st.visible {
+            return;
+        }
+        st.content_height = Some(content_height);
+        Some(st.anchor_x)
+    };
+    let Some(anchor_x) = anchor_opt else {
+        return;
+    };
+    let Some(window) = app.get_window(win_id) else {
+        return;
+    };
+    let Ok(phys) = window.inner_size() else {
+        return;
+    };
+    let scale = window.scale_factor().unwrap_or(1.0);
+    let logical: LogicalSize<f64> = phys.to_logical(scale);
+    let win_w = logical.width.max(480.0);
+    let win_h = logical.height.max(360.0);
+
+    let pop_w = 316.0_f64.min((win_w - 16.0).max(260.0));
+    let pop_h = content_height.clamp(120.0, (win_h - TOP_BAR_H - 16.0).max(160.0));
+    let x = anchor_x.clamp(8.0, (win_w - pop_w - 8.0).max(8.0));
+    let y = TOP_BAR_H - 2.0;
+
+    if let Some(pop) = app.get_webview(&win_wv_label(win_id, "site-info-popover")) {
+        set_webview_frame(&pop, x, y, pop_w, pop_h);
+    }
+}
+
 pub(crate) fn position_site_info_popover(
     app: &AppHandle,
     state: &AppState,
@@ -774,8 +932,14 @@ pub(crate) fn position_site_info_popover(
     let win_w = logical.width.max(480.0);
     let win_h = logical.height.max(360.0);
 
+    let desired_h = {
+        let map = site_info_popover_map().lock().unwrap();
+        map.get(win_id)
+            .and_then(|s| s.content_height)
+            .unwrap_or(456.0)
+    };
     let pop_w = 316.0_f64.min((win_w - 16.0).max(260.0));
-    let pop_h = 416.0_f64.min((win_h - TOP_BAR_H - 20.0).max(240.0));
+    let pop_h = desired_h.clamp(120.0, (win_h - TOP_BAR_H - 16.0).max(160.0));
     let x = anchor_x.clamp(8.0, (win_w - pop_w - 8.0).max(8.0));
     let y = TOP_BAR_H - 2.0;
 
@@ -784,15 +948,13 @@ pub(crate) fn position_site_info_popover(
         existing
     } else {
         let is_private = state.is_window_private(win_id);
-        let wid_json = serde_json::to_string(win_id).unwrap_or_else(|_| "\"main\"".to_string());
-        let init = format!(
-            "window.__WB_PRIVATE__ = {}; window.__WB_WINDOW_ID__ = {};",
-            if is_private { "true" } else { "false" },
-            wid_json
-        );
+        let is_light = resolve_effective_is_light(&state.inner.read().unwrap().browser_settings.theme);
+        let (_, _, popover_bg) = theme_colors(is_private, is_light);
+        let init = build_chrome_init_script(win_id, is_private, is_light);
         let created = window
             .add_child(
                 WebviewBuilder::new(&label, WebviewUrl::App("site-info-popover.html".into()))
+                    .background_color(popover_bg)
                     .initialization_script(&init),
                 LogicalPosition::new(x, y),
                 LogicalSize::new(pop_w, pop_h),
@@ -924,8 +1086,15 @@ pub(crate) fn cleanup_window_overlay_states(win_id: &str) {
 pub(crate) fn emit_downloads_state(app: &AppHandle, state: &AppState) {
     let snap = state.downloads_snapshot();
     emit_to_all_windows_chrome(app, state, "browser-bar", "downloads-state", snap.clone());
-    let _ = app.emit_to("downloads", "downloads-state", snap.clone());
-    emit_to_all_windows_chrome(app, state, "download-toast", "downloads-state", snap.clone());
+    if app.get_webview_window("downloads").is_some() {
+        let _ = app.emit_to("downloads", "downloads-state", snap.clone());
+    }
+    for wid in state.all_window_ids() {
+        let toast_lbl = win_wv_label(&wid, "download-toast");
+        if app.get_webview(&toast_lbl).is_some() {
+            let _ = app.emit_to(&toast_lbl, "downloads-state", snap.clone());
+        }
+    }
     let desired_h = download_toast_height(&snap);
     let visible_wins: Vec<String> = {
         let map = download_toast_map().lock().unwrap();
@@ -1013,7 +1182,21 @@ pub(crate) fn position_download_toast(app: &AppHandle, state: &AppState, win_id:
     };
 
     let toast_label = win_wv_label(win_id, "download-toast");
-    if let Some(wv) = app.get_webview(&toast_label) {
+    if let Some(wv) = ensure_popover_webview(
+        app,
+        state,
+        win_id,
+        "download-toast",
+        "download-toast.html",
+        x,
+        y,
+        toast_w,
+        toast_h,
+        8.0,
+        0.16,
+        None,
+        false,
+    ) {
         set_webview_frame(&wv, x, y, toast_w, toast_h);
         crate::native::bring_webview_to_front(&wv);
         if should_animate {
@@ -1063,8 +1246,6 @@ pub(crate) fn show_download_toast_if_enabled(app: &AppHandle, state: &AppState) 
     }
     let wid = state.focused_window_id();
     let app_c = app.clone();
-    let snap = state.downloads_snapshot();
-    let _ = app.emit_to(win_wv_label(&wid, "download-toast"), "downloads-state", snap);
     let state_arc = app.state::<Arc<AppState>>().inner().clone();
     let _ = app.run_on_main_thread(move || {
         position_download_toast(&app_c, &state_arc, &wid, true);

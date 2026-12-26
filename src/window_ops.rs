@@ -602,21 +602,26 @@ pub(crate) fn attach_browser_window_chrome_and_events(
     win_id: &str,
     is_private: bool,
     pos: Option<(f64, f64)>,
+    auto_focus_url: bool,
 ) -> Result<tauri::Window, String> {
     let win_title = if is_private {
         "Private Browsing — Navigator"
     } else {
         "Navigator"
     };
-    let win_bg = if is_private {
-        tauri::window::Color(22, 19, 33, 255)
+    let theme_setting = state.inner.read().unwrap().browser_settings.theme.clone();
+    let is_light = !is_private && resolve_effective_is_light(&theme_setting);
+    let (win_bg, base_bg, _) = theme_colors(is_private, is_light);
+    let win_theme = if is_private || !is_light {
+        tauri::Theme::Dark
     } else {
-        tauri::window::Color(16, 17, 23, 255)
+        tauri::Theme::Light
     };
     let mut win_builder = WindowBuilder::new(app, win_id)
         .title(win_title)
         .inner_size(1280.0, 820.0)
         .min_inner_size(640.0, 480.0)
+        .theme(Some(win_theme))
         .background_color(win_bg);
     if let Some((wx, wy)) = pos {
         if wx.is_finite() && wy.is_finite() {
@@ -643,14 +648,18 @@ pub(crate) fn attach_browser_window_chrome_and_events(
                 handle_window_fullscreen_event(&app_fs, &state_fs, &wid_fs, kind);
             },
         );
+        crate::native::set_window_appearance_native(
+            ns_win,
+            if is_private { "dark" } else { theme_setting.as_str() },
+        );
     }
 
-    let wid_json = serde_json::to_string(win_id).unwrap_or_else(|_| "\"main\"".to_string());
-    let chrome_init = format!(
-        "window.__WB_PRIVATE__ = {}; window.__WB_WINDOW_ID__ = {};",
-        if is_private { "true" } else { "false" },
-        wid_json
-    );
+    let chrome_init = build_chrome_init_script(win_id, is_private, is_light);
+    let bar_init = if auto_focus_url {
+        format!("{chrome_init}\nwindow.__WB_AUTO_FOCUS_URL__ = true;")
+    } else {
+        chrome_init.clone()
+    };
 
     let top_h = top_chrome_height(state);
     let home_wv = window
@@ -659,7 +668,9 @@ pub(crate) fn attach_browser_window_chrome_and_events(
                 win_wv_label(win_id, "browser-home"),
                 WebviewUrl::App("browser-home.html".into()),
             )
+            .accept_first_mouse(true)
             .disable_drag_drop_handler()
+            .background_color(base_bg)
             .initialization_script(&chrome_init),
             LogicalPosition::new(FRAME_INSET, top_h),
             LogicalSize::new(1280.0 - 2.0 * FRAME_INSET, 820.0 - top_h - FRAME_INSET),
@@ -678,8 +689,10 @@ pub(crate) fn attach_browser_window_chrome_and_events(
                 win_wv_label(win_id, "browser-bar"),
                 WebviewUrl::App("browser-bar.html".into()),
             )
+            .accept_first_mouse(true)
             .disable_drag_drop_handler()
-            .initialization_script(&chrome_init),
+            .background_color(win_bg)
+            .initialization_script(&bar_init),
             LogicalPosition::new(0.0, 0.0),
             LogicalSize::new(1280.0, top_h),
         )
@@ -690,77 +703,9 @@ pub(crate) fn attach_browser_window_chrome_and_events(
     );
     crate::native::install_webview_drag_drop_hook(&bar_wv);
 
-    let tab_popover_wv = window
-        .add_child(
-            WebviewBuilder::new(
-                win_wv_label(win_id, "tab-popover"),
-                WebviewUrl::App("tab-popover.html".into()),
-            )
-            .initialization_script(&chrome_init),
-            LogicalPosition::new(80.0, TOP_BAR_H),
-            LogicalSize::new(276.0, 120.0),
-        )
-        .map_err(|e| e.to_string())?;
-    crate::native::style_webview_card(&tab_popover_wv, 8.0, 0.16);
-    let _ = tab_popover_wv.hide();
-
-    let menu_popover_wv = window
-        .add_child(
-            WebviewBuilder::new(
-                win_wv_label(win_id, "menu-popover"),
-                WebviewUrl::App("menu-popover.html".into()),
-            )
-            .initialization_script(&chrome_init),
-            LogicalPosition::new(1030.0, TOP_BAR_H),
-            LogicalSize::new(236.0, 302.0),
-        )
-        .map_err(|e| e.to_string())?;
-    crate::native::style_webview_card(&menu_popover_wv, 8.0, 0.16);
-    let _ = menu_popover_wv.hide();
-
-    let omnibox_popover_wv = window
-        .add_child(
-            WebviewBuilder::new(
-                win_wv_label(win_id, "omnibox-popover"),
-                WebviewUrl::App("omnibox-popover.html".into()),
-            )
-            .initialization_script(&chrome_init),
-            LogicalPosition::new(120.0, TOP_BAR_H - 2.0),
-            LogicalSize::new(520.0, 220.0),
-        )
-        .map_err(|e| e.to_string())?;
-    crate::native::style_webview_card(&omnibox_popover_wv, 10.0, 0.0);
-    let _ = omnibox_popover_wv.hide();
-
-    let find_bar_wv = window
-        .add_child(
-            WebviewBuilder::new(
-                win_wv_label(win_id, "find-bar"),
-                WebviewUrl::App("find-bar.html".into()),
-            )
-            .disable_drag_drop_handler()
-            .initialization_script(&chrome_init),
-            LogicalPosition::new(920.0, TOP_BAR_H + 8.0),
-            LogicalSize::new(332.0, 42.0),
-        )
-        .map_err(|e| e.to_string())?;
-    crate::native::install_webview_drag_drop_hook(&find_bar_wv);
-    crate::native::style_webview_card(&find_bar_wv, 8.0, 0.16);
-    let _ = find_bar_wv.hide();
-
-    let download_toast_wv = window
-        .add_child(
-            WebviewBuilder::new(
-                win_wv_label(win_id, "download-toast"),
-                WebviewUrl::App("download-toast.html".into()),
-            )
-            .initialization_script(&chrome_init),
-            LogicalPosition::new(940.0, TOP_BAR_H + 8.0),
-            LogicalSize::new(324.0, 118.0),
-        )
-        .map_err(|e| e.to_string())?;
-    crate::native::style_webview_card(&download_toast_wv, 8.0, 0.16);
-    let _ = download_toast_wv.hide();
+    // Popovers (`tab-popover`, `menu-popover`, `omnibox-popover`, `find-bar`,
+    // `download-toast`, `tab-search`, `site-info-popover`) are created lazily on first use
+    // in `popovers.rs` to keep idle RAM and window startup latency minimal.
 
     let app_handle = app.clone();
     let state_handle = state.clone();
@@ -1000,7 +945,15 @@ pub fn create_browser_window(
         (wid, tid, web, internal, muted)
     };
 
-    let window = attach_browser_window_chrome_and_events(app, state, &win_id, is_private, pos)?;
+    let auto_focus_url = initial_web.is_none() && initial_internal.is_none();
+    let window = attach_browser_window_chrome_and_events(
+        app,
+        state,
+        &win_id,
+        is_private,
+        pos,
+        auto_focus_url,
+    )?;
     crate::webext::notify_window_opened_native(app, win_id.clone());
 
     if let Some(page) = initial_internal {
@@ -1020,6 +973,12 @@ pub fn create_browser_window(
     emit_chrome_state_for_window(app, state, &win_id);
     let _ = window.show();
     let _ = window.set_focus();
+    if auto_focus_url {
+        let bar_lbl = win_wv_label(&win_id, "browser-bar");
+        if let Some(bar) = app.get_webview(&bar_lbl) {
+            let _ = bar.set_focus();
+        }
+    }
     Ok(win_id)
 }
 

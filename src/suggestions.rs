@@ -100,9 +100,83 @@ pub fn build_suggest_endpoint_url(engine: &str, query: &str) -> Result<Url, Stri
 /// Returns `true` when the input should NOT be sent to a remote suggestion service:
 /// empty queries, URLs with a scheme, anything containing a dot with no spaces,
 /// `localhost[:port]`, or IPv6 literals.
+pub struct SearchShortcut {
+    pub keyword: &'static str,
+    pub label: &'static str,
+    pub base_url: &'static str,
+    pub query_param: &'static str,
+}
+
+pub const SEARCH_SHORTCUTS: &[SearchShortcut] = &[
+    SearchShortcut {
+        keyword: "g",
+        label: "Google",
+        base_url: "https://www.google.com/search",
+        query_param: "q",
+    },
+    SearchShortcut {
+        keyword: "ddg",
+        label: "DuckDuckGo",
+        base_url: "https://duckduckgo.com/",
+        query_param: "q",
+    },
+    SearchShortcut {
+        keyword: "yt",
+        label: "YouTube",
+        base_url: "https://www.youtube.com/results",
+        query_param: "search_query",
+    },
+    SearchShortcut {
+        keyword: "gh",
+        label: "GitHub",
+        base_url: "https://github.com/search",
+        query_param: "q",
+    },
+    SearchShortcut {
+        keyword: "w",
+        label: "Wikipedia",
+        base_url: "https://en.wikipedia.org/w/index.php",
+        query_param: "search",
+    },
+    SearchShortcut {
+        keyword: "r",
+        label: "Reddit",
+        base_url: "https://www.reddit.com/search/",
+        query_param: "q",
+    },
+    SearchShortcut {
+        keyword: "mdn",
+        label: "MDN",
+        base_url: "https://developer.mozilla.org/en-US/search",
+        query_param: "q",
+    },
+    SearchShortcut {
+        keyword: "amz",
+        label: "Amazon",
+        base_url: "https://www.amazon.com/s",
+        query_param: "k",
+    },
+];
+
+pub fn resolve_search_shortcut(raw: &str) -> Option<(&'static str, &'static str, String, String)> {
+    let trimmed = raw.trim();
+    let (kw_raw, rest) = trimmed.split_once(char::is_whitespace)?;
+    let query = rest.trim();
+    if query.is_empty() {
+        return None;
+    }
+    let kw_lower = kw_raw.to_ascii_lowercase();
+    let sc = SEARCH_SHORTCUTS.iter().find(|s| s.keyword == kw_lower)?;
+    let url = Url::parse_with_params(sc.base_url, &[(sc.query_param, query)]).ok()?;
+    Some((sc.keyword, sc.label, query.to_string(), url.to_string()))
+}
+
 pub fn should_skip_remote_suggestions(raw: &str) -> bool {
     let trimmed = raw.trim();
-    if trimmed.is_empty() {
+    if trimmed.is_empty() || trimmed.starts_with('@') {
+        return true;
+    }
+    if resolve_search_shortcut(trimmed).is_some() {
         return true;
     }
     let has_space = trimmed.chars().any(char::is_whitespace);
@@ -585,6 +659,181 @@ pub fn build_local_suggestions(
     }
 
     let q_lower = trimmed.to_ascii_lowercase();
+
+    // Omnibox @ scope filters (@tabs, @bookmarks, @history, @passwords)
+    if q_lower == "@" {
+        let hints = vec![
+            SuggestionItem {
+                kind: SuggestionKind::Search,
+                text: "@tabs — Search open tabs".into(),
+                url: None,
+                display_url: Some("@tabs ".into()),
+                favicon: None,
+                tab_id: None,
+                score: 100.0,
+            },
+            SuggestionItem {
+                kind: SuggestionKind::Search,
+                text: "@bookmarks — Search bookmarks".into(),
+                url: None,
+                display_url: Some("@bookmarks ".into()),
+                favicon: None,
+                tab_id: None,
+                score: 99.0,
+            },
+            SuggestionItem {
+                kind: SuggestionKind::Search,
+                text: "@history — Search history".into(),
+                url: None,
+                display_url: Some("@history ".into()),
+                favicon: None,
+                tab_id: None,
+                score: 98.0,
+            },
+            SuggestionItem {
+                kind: SuggestionKind::Search,
+                text: "@passwords — Open Passwords".into(),
+                url: Some("navigator://passwords".into()),
+                display_url: Some("navigator://passwords".into()),
+                favicon: None,
+                tab_id: None,
+                score: 97.0,
+            },
+        ];
+        return (hints, None);
+    }
+
+    if let Some((scope, sub_q)) = {
+        let mut parts = q_lower.splitn(2, char::is_whitespace);
+        let first = parts.next().unwrap_or("");
+        let rest = parts.next().unwrap_or("").trim();
+        match first {
+            "@tabs" | "@t" => Some(("tabs", rest)),
+            "@bookmarks" | "@b" => Some(("bookmarks", rest)),
+            "@history" | "@h" => Some(("history", rest)),
+            "@passwords" | "@p" => Some(("passwords", rest)),
+            _ => None,
+        }
+    } {
+        if scope == "passwords" {
+            return (
+                vec![SuggestionItem {
+                    kind: SuggestionKind::Search,
+                    text: "Open Passwords Manager".into(),
+                    url: Some("navigator://passwords".into()),
+                    display_url: Some("navigator://passwords".into()),
+                    favicon: None,
+                    tab_id: None,
+                    score: 120.0,
+                }],
+                None,
+            );
+        }
+        let sub_terms: Vec<&str> = sub_q.split_whitespace().collect();
+        let mut scoped = Vec::new();
+        match scope {
+            "tabs" => {
+                for tab in tabs {
+                    if tab.url.trim().is_empty() {
+                        continue;
+                    }
+                    let disp = format_display_url(&tab.url);
+                    let title = if tab.title.trim().is_empty() {
+                        disp.clone()
+                    } else {
+                        tab.title.clone()
+                    };
+                    let ok = sub_q.is_empty()
+                        || match_score(sub_q, &sub_terms, &title, &tab.url, &disp).is_some();
+                    if ok {
+                        scoped.push(SuggestionItem {
+                            kind: SuggestionKind::Tab,
+                            text: title,
+                            url: Some(tab.url.clone()),
+                            display_url: Some(disp),
+                            favicon: tab.favicon.clone(),
+                            tab_id: Some(tab.id.clone()),
+                            score: 100.0,
+                        });
+                    }
+                }
+            }
+            "bookmarks" => {
+                for b in bookmarks {
+                    let disp = format_display_url(&b.url);
+                    let title = if b.title.trim().is_empty() {
+                        disp.clone()
+                    } else {
+                        b.title.clone()
+                    };
+                    let ok = sub_q.is_empty()
+                        || match_score(sub_q, &sub_terms, &title, &b.url, &disp).is_some();
+                    if ok {
+                        scoped.push(SuggestionItem {
+                            kind: SuggestionKind::Bookmark,
+                            text: title,
+                            url: Some(b.url.clone()),
+                            display_url: Some(disp),
+                            favicon: b.favicon.clone(),
+                            tab_id: None,
+                            score: 90.0,
+                        });
+                    }
+                }
+            }
+            "history" => {
+                for h in hist_map.values() {
+                    let disp = format_display_url(&h.url);
+                    let title = if h.title.trim().is_empty() {
+                        disp.clone()
+                    } else {
+                        h.title.clone()
+                    };
+                    let m = if sub_q.is_empty() {
+                        Some(0.0)
+                    } else {
+                        match_score(sub_q, &sub_terms, &title, &h.url, &disp)
+                    };
+                    if let Some(ms) = m {
+                        let score = compute_frecency(h.visit_count, &h.last_visited, now) + ms;
+                        scoped.push(SuggestionItem {
+                            kind: SuggestionKind::History,
+                            text: title,
+                            url: Some(h.url.clone()),
+                            display_url: Some(disp),
+                            favicon: h.favicon.clone(),
+                            tab_id: None,
+                            score,
+                        });
+                    }
+                }
+                scoped.sort_by(|a, b| {
+                    b.score
+                        .partial_cmp(&a.score)
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                });
+            }
+            _ => {}
+        }
+        scoped.truncate(MAX_SUGGESTIONS);
+        return (scoped, None);
+    }
+
+    if let Some((_kw, label, query_text, target_url)) = resolve_search_shortcut(trimmed) {
+        return (
+            vec![SuggestionItem {
+                kind: SuggestionKind::Search,
+                text: format!("Search {label} for “{query_text}”"),
+                url: Some(target_url),
+                display_url: Some(label.to_string()),
+                favicon: None,
+                tab_id: None,
+                score: 200.0,
+            }],
+            None,
+        );
+    }
+
     let terms: Vec<&str> = q_lower.split_whitespace().collect();
     if terms.is_empty() {
         return (Vec::new(), None);
@@ -1020,5 +1269,29 @@ mod tests {
             inline.as_ref().map(|c| c.completion.as_str()),
             Some("github.com")
         );
+    }
+
+    #[test]
+    fn resolves_search_shortcuts_and_scope_filters() {
+        let now = Utc::now();
+        let sc = resolve_search_shortcut("yt lofi beats").expect("yt shortcut");
+        assert_eq!(sc.0, "yt");
+        assert_eq!(sc.1, "YouTube");
+        assert_eq!(sc.2, "lofi beats");
+        assert!(sc.3.starts_with("https://www.youtube.com/results?search_query=lofi"));
+        assert!(should_skip_remote_suggestions("yt lofi beats"));
+        assert!(should_skip_remote_suggestions("@tabs foo"));
+
+        let tabs = vec![BrowserTab::for_url("tab-1".into(), "https://docs.rs/tauri")];
+        let (hints, _) = build_local_suggestions("@", &tabs, None, &[], &[], now);
+        assert_eq!(hints.len(), 4);
+
+        let (scoped, _) = build_local_suggestions("@tabs docs", &tabs, None, &[], &[], now);
+        assert_eq!(scoped.len(), 1);
+        assert_eq!(scoped[0].kind, SuggestionKind::Tab);
+
+        let (pw, _) = build_local_suggestions("@passwords", &tabs, None, &[], &[], now);
+        assert_eq!(pw.len(), 1);
+        assert_eq!(pw[0].url.as_deref(), Some("navigator://passwords"));
     }
 }

@@ -8,11 +8,15 @@ mod stub;
 #[cfg(test)]
 mod tests;
 
-pub use compat::{ensure_extension_compat_files, CHROME_EXT_COMPAT_FILENAME, CHROME_EXT_COMPAT_JS};
+pub use compat::{
+    ensure_extension_compat_files, CHROME_EXT_COMPAT_FILENAME, CHROME_EXT_COMPAT_JS,
+    CONTENT_EXT_COMPAT_FILENAME, CONTENT_EXT_COMPAT_JS,
+};
 pub use native_messaging::{
-    encode_native_message, is_valid_native_host_name, match_allowed_native_origin,
-    native_messaging_search_dirs, read_native_message, resolve_native_host_manifest,
-    NativeHostManifest, NATIVE_MSG_MAX_FROM_HOST, NATIVE_MSG_MAX_TO_HOST,
+    encode_native_message, is_valid_native_host_name, match_allowed_native_extension,
+    match_allowed_native_origin, native_messaging_search_dirs, read_native_message,
+    resolve_native_host_for_candidates, resolve_native_host_manifest, NativeHostManifest,
+    NATIVE_MSG_MAX_FROM_HOST, NATIVE_MSG_MAX_TO_HOST,
 };
 pub use package::{
     download_and_install_store_extension, extract_crx_zip_payload, install_web_extension_bytes,
@@ -24,14 +28,15 @@ pub use package::{
 #[cfg(target_os = "macos")]
 pub use mac::{
     cached_menu_extensions, clear_extension_diagnostics_native,
-    collect_extension_context_menu_items_on_main, create_tab_webview_configuration_native,
+    collect_extension_context_menu_groups_on_main, create_tab_webview_configuration_native,
     get_extension_diagnostics_native, get_web_extension_runtime_status_native,
     init_web_extension_host, is_web_extension_supported_native, list_menu_extensions_native,
     notify_tab_activated_native, notify_tab_closed_native, notify_tab_opened_native,
-    notify_tab_properties_changed_native, notify_window_closed_native, notify_window_focus_native,
+    notify_tab_properties_changed_native, notify_tab_webview_detached_native,
+    notify_window_closed_native, notify_window_focus_native,
     notify_window_opened_native, open_extension_options_native, open_extension_popup_native,
     pick_web_extension_source_native, refresh_menu_extensions_native, sync_web_extensions_native,
-    unload_extension_context_native,
+    unload_extension_context_native, ExtensionContextMenuGroup,
 };
 
 #[cfg(not(target_os = "macos"))]

@@ -1,7 +1,8 @@
 use super::super::{
-    ContextDownloadKind, ContextMenuAction, ContextMenuPageInfo, TabContextMenuAction,
+    ClosedTabMenuAction, ClosedTabMenuEntry, ContextDownloadKind, ContextMenuAction,
+    ContextMenuPageInfo, TabContextMenuAction,
 };
-use super::WK_LABELS;
+use super::{notify_nav_history_state, WK_LABELS};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, Bool, Imp, NSObject, Sel};
 use objc2::{define_class, msg_send, sel, DefinedClass, MainThreadMarker, MainThreadOnly};
@@ -248,6 +249,11 @@ define_class!(
             dispatch_context_action(ContextMenuAction::PrintPage);
         }
 
+        #[unsafe(method(wbViewPageSource:))]
+        unsafe fn wbViewPageSource(&self, _sender: *mut AnyObject) {
+            dispatch_context_action(ContextMenuAction::ViewPageSource);
+        }
+
         #[unsafe(method(wbTogglePictureInPicture:))]
         unsafe fn wbTogglePictureInPicture(&self, _sender: *mut AnyObject) {
             dispatch_context_action(ContextMenuAction::TogglePictureInPicture);
@@ -435,6 +441,7 @@ unsafe fn build_browser_context_menu(
 
     const CMD_MASK: usize = 1 << 20;
     const SHIFT_CMD_MASK: usize = (1 << 17) | (1 << 20);
+    const OPT_CMD_MASK: usize = (1 << 19) | (1 << 20);
     let mut top_items: Vec<Retained<AnyObject>> = Vec::new();
 
     // 1. Selected text quick search
@@ -761,6 +768,17 @@ unsafe fn build_browser_context_menu(
         ) {
             top_items.push(it);
         }
+        if let Some(it) = make_menu_item(
+            "View Page Source",
+            sel!(wbViewPageSource:),
+            handler_ptr,
+            "u",
+            OPT_CMD_MASK,
+            page_url.is_some(),
+            Some("chevron.left.forwardslash.chevron.right"),
+        ) {
+            top_items.push(it);
+        }
         if let Some(sep) = make_separator_item() {
             top_items.push(sep);
         }
@@ -770,23 +788,196 @@ unsafe fn build_browser_context_menu(
         let _: () = msg_send![menu, insertItem: &*item, atIndex: idx as isize];
     }
 
-    // 5. Functional extension command shortcuts (e.g. Element Zapper / Picker).
-    // WebKit automatically injects matching `chrome.contextMenus` items on its own.
-    let ext_cmd_items =
-        crate::webext::collect_extension_context_menu_items_on_main(&existing_titles, label);
-    if !ext_cmd_items.is_empty() {
-        let mut ext_section: Vec<Retained<AnyObject>> = Vec::new();
-        if let Some(sep) = make_separator_item() {
-            ext_section.push(sep);
-        }
-        ext_section.extend(ext_cmd_items);
-        if let Some(sep) = make_separator_item() {
-            ext_section.push(sep);
-        }
+    // 5. Group all extension actions (both WebKit-injected `chrome.contextMenus` items
+    // and manifest command shortcuts) under a single compact `Extensions` submenu so the
+    // page context menu stays short and clean.
+    let (ext_groups, loaded_ext_names) =
+        crate::webext::collect_extension_context_menu_groups_on_main(&existing_titles, label);
 
-        let insert_at = find_inspect_or_autofill_index(menu);
-        for (offset, item) in ext_section.into_iter().enumerate() {
-            let _: () = msg_send![menu, insertItem: &*item, atIndex: insert_at + (offset as isize)];
+    let loaded_name_set: std::collections::HashSet<String> =
+        loaded_ext_names.into_iter().collect();
+
+    // Pull any WebKit-injected top-level extension item/submenu (e.g. "Bitwarden >")
+    // out of the root menu so we can merge it cleanly into the `Extensions` submenu.
+    let mut webkit_ext_items: Vec<(String, Retained<AnyObject>)> = Vec::new();
+    if !loaded_name_set.is_empty() {
+        let mut to_remove: Vec<isize> = Vec::new();
+        let cur_count: isize = msg_send![menu, numberOfItems];
+        for i in 0..cur_count {
+            let item: Option<Retained<AnyObject>> = msg_send![menu, itemAtIndex: i];
+            let Some(item) = item else { continue };
+            let is_sep: bool = msg_send![&*item, isSeparatorItem];
+            if is_sep {
+                continue;
+            }
+            let title_opt: Option<Retained<NSString>> = msg_send![&*item, title];
+            let t_low = title_opt
+                .map(|s| s.to_string().trim().to_ascii_lowercase())
+                .unwrap_or_default();
+            if !t_low.is_empty() && loaded_name_set.contains(&t_low) {
+                webkit_ext_items.push((t_low, item));
+                to_remove.push(i);
+            }
+        }
+        for idx in to_remove.into_iter().rev() {
+            let _: () = msg_send![menu, removeItemAtIndex: idx];
+        }
+    }
+
+    if !ext_groups.is_empty() || !webkit_ext_items.is_empty() {
+        if let (Some(menu_cls), Some(item_cls)) =
+            (AnyClass::get(c"NSMenu"), AnyClass::get(c"NSMenuItem"))
+        {
+            let ext_menu_alloc: *mut AnyObject = msg_send![menu_cls, alloc];
+            let ext_menu_title = NSString::from_str("Extensions");
+            let ext_menu_ptr: *mut AnyObject =
+                msg_send![ext_menu_alloc, initWithTitle: &*ext_menu_title];
+            if let Some(ext_submenu) = Retained::from_raw(ext_menu_ptr) {
+                let mut merged_webkit_indices: std::collections::HashSet<usize> =
+                    std::collections::HashSet::new();
+
+                for group in ext_groups {
+                    let group_key = group.name.trim().to_ascii_lowercase();
+                    // Check if WebKit already created a top-level item/submenu for this extension.
+                    let matched_wk = webkit_ext_items
+                        .iter()
+                        .enumerate()
+                        .find(|(idx, (k, _))| {
+                            !merged_webkit_indices.contains(idx)
+                                && (*k == group_key
+                                    || k.starts_with(&group_key)
+                                    || group_key.starts_with(k.as_str()))
+                        })
+                        .map(|(idx, _)| idx);
+
+                    if let Some(wk_idx) = matched_wk {
+                        merged_webkit_indices.insert(wk_idx);
+                        let wk_item = &webkit_ext_items[wk_idx].1;
+                        if let Some(ref icon) = group.icon {
+                            let existing_img: *mut AnyObject = msg_send![&**wk_item, image];
+                            if existing_img.is_null() {
+                                let _: () = msg_send![&**wk_item, setImage: &**icon];
+                            }
+                        }
+                        let existing_sub: *mut AnyObject = msg_send![&**wk_item, submenu];
+                        if !existing_sub.is_null() {
+                            if let Some(sep) = make_separator_item() {
+                                let _: () = msg_send![existing_sub, addItem: &*sep];
+                            }
+                            for cmd_item in group.items {
+                                let _: () = msg_send![existing_sub, addItem: &*cmd_item];
+                            }
+                            let _: () = msg_send![&*ext_submenu, addItem: &**wk_item];
+                        } else {
+                            // Wrap the single WebKit item + command items under a per-extension submenu.
+                            let sub_alloc: *mut AnyObject = msg_send![menu_cls, alloc];
+                            let ns_name = NSString::from_str(&group.name);
+                            let sub_ptr: *mut AnyObject =
+                                msg_send![sub_alloc, initWithTitle: &*ns_name];
+                            if let Some(sub) = Retained::from_raw(sub_ptr) {
+                                let _: () = msg_send![&*sub, addItem: &**wk_item];
+                                if let Some(sep) = make_separator_item() {
+                                    let _: () = msg_send![&*sub, addItem: &*sep];
+                                }
+                                for cmd_item in group.items {
+                                    let _: () = msg_send![&*sub, addItem: &*cmd_item];
+                                }
+                                let parent_alloc: *mut AnyObject = msg_send![item_cls, alloc];
+                                let empty_k = NSString::from_str("");
+                                let parent_ptr: *mut AnyObject = msg_send![
+                                    parent_alloc,
+                                    initWithTitle: &*ns_name,
+                                    action: Option::<Sel>::None,
+                                    keyEquivalent: &*empty_k
+                                ];
+                                if let Some(parent_item) = Retained::from_raw(parent_ptr) {
+                                    if let Some(ref icon) = group.icon {
+                                        let _: () = msg_send![&*parent_item, setImage: &**icon];
+                                    }
+                                    let _: () = msg_send![&*parent_item, setSubmenu: &*sub];
+                                    let _: () = msg_send![&*ext_submenu, addItem: &*parent_item];
+                                }
+                            }
+                        }
+                    } else {
+                        // Create a clean per-extension submenu (e.g. "uBlock Origin Lite >").
+                        let sub_alloc: *mut AnyObject = msg_send![menu_cls, alloc];
+                        let ns_name = NSString::from_str(&group.name);
+                        let sub_ptr: *mut AnyObject =
+                            msg_send![sub_alloc, initWithTitle: &*ns_name];
+                        if let Some(sub) = Retained::from_raw(sub_ptr) {
+                            for cmd_item in group.items {
+                                let _: () = msg_send![&*sub, addItem: &*cmd_item];
+                            }
+                            let parent_alloc: *mut AnyObject = msg_send![item_cls, alloc];
+                            let empty_k = NSString::from_str("");
+                            let parent_ptr: *mut AnyObject = msg_send![
+                                parent_alloc,
+                                initWithTitle: &*ns_name,
+                                action: Option::<Sel>::None,
+                                keyEquivalent: &*empty_k
+                            ];
+                            if let Some(parent_item) = Retained::from_raw(parent_ptr) {
+                                if let Some(ref icon) = group.icon {
+                                    let _: () = msg_send![&*parent_item, setImage: &**icon];
+                                }
+                                let _: () = msg_send![&*parent_item, setSubmenu: &*sub];
+                                let _: () = msg_send![&*ext_submenu, addItem: &*parent_item];
+                            }
+                        }
+                    }
+                }
+
+                // Append any remaining WebKit-injected extension items that had no manifest commands.
+                for (idx, (_, wk_item)) in webkit_ext_items.into_iter().enumerate() {
+                    if !merged_webkit_indices.contains(&idx) {
+                        let _: () = msg_send![&*ext_submenu, addItem: &*wk_item];
+                    }
+                }
+
+                let sub_count: isize = msg_send![&*ext_submenu, numberOfItems];
+                if sub_count > 0 {
+                    let root_alloc: *mut AnyObject = msg_send![item_cls, alloc];
+                    let empty_k = NSString::from_str("");
+                    let root_ptr: *mut AnyObject = msg_send![
+                        root_alloc,
+                        initWithTitle: &*ext_menu_title,
+                        action: Option::<Sel>::None,
+                        keyEquivalent: &*empty_k
+                    ];
+                    if let Some(root_item) = Retained::from_raw(root_ptr) {
+                        if let Some(img_cls) = AnyClass::get(c"NSImage") {
+                            let sym = NSString::from_str("puzzlepiece.extension");
+                            let img: *mut AnyObject = msg_send![
+                                img_cls,
+                                imageWithSystemSymbolName: &*sym,
+                                accessibilityDescription: std::ptr::null::<NSString>()
+                            ];
+                            if !img.is_null() {
+                                let _: () = msg_send![&*root_item, setImage: img];
+                            }
+                        }
+                        let _: () = msg_send![&*root_item, setSubmenu: &*ext_submenu];
+
+                        let mut ext_section: Vec<Retained<AnyObject>> = Vec::new();
+                        if let Some(sep) = make_separator_item() {
+                            ext_section.push(sep);
+                        }
+                        ext_section.push(root_item);
+                        if let Some(sep) = make_separator_item() {
+                            ext_section.push(sep);
+                        }
+                        let insert_at = find_inspect_or_autofill_index(menu);
+                        for (offset, item) in ext_section.into_iter().enumerate() {
+                            let _: () = msg_send![
+                                menu,
+                                insertItem: &*item,
+                                atIndex: insert_at + (offset as isize)
+                            ];
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -947,6 +1138,7 @@ pub fn show_tab_context_menu_native(
     can_sleep: bool,
     can_close_others: bool,
     can_close_right: bool,
+    selected_count: usize,
 ) -> tokio::sync::oneshot::Receiver<Option<TabContextMenuAction>> {
     let (tx, rx) = tokio::sync::oneshot::channel();
     let tx_cell = Arc::new(Mutex::new(Some(tx)));
@@ -1005,28 +1197,68 @@ pub fn show_tab_context_menu_native(
                         let _: () = msg_send![item, release];
                     };
 
-                    add_item(
-                        if is_pinned { "Unpin Tab" } else { "Pin Tab" },
-                        1,
-                        true,
-                        if is_pinned { "pin.slash" } else { "pin" },
-                    );
-                    add_item("Duplicate Tab", 2, true, "plus.square.on.square");
-                    add_item("Reload Tab", 3, is_web, "arrow.clockwise");
-                    add_item(
-                        if is_muted { "Unmute Tab" } else { "Mute Tab" },
-                        4,
-                        is_web,
-                        if is_muted { "speaker.wave.2" } else { "speaker.slash" },
-                    );
-                    add_item("Put Tab to Sleep", 8, can_sleep, "moon.zzz");
+                    if selected_count > 1 {
+                        let pin_label = if is_pinned {
+                            format!("Unpin {selected_count} Tabs")
+                        } else {
+                            format!("Pin {selected_count} Tabs")
+                        };
+                        let mute_label = if is_muted {
+                            format!("Unmute {selected_count} Tabs")
+                        } else {
+                            format!("Mute {selected_count} Tabs")
+                        };
+                        add_item(
+                            &pin_label,
+                            1,
+                            true,
+                            if is_pinned { "pin.slash" } else { "pin" },
+                        );
+                        add_item(
+                            &format!("Duplicate {selected_count} Tabs"),
+                            2,
+                            true,
+                            "plus.square.on.square",
+                        );
+                        add_item(
+                            &format!("Reload {selected_count} Tabs"),
+                            3,
+                            true,
+                            "arrow.clockwise",
+                        );
+                        add_item(
+                            &mute_label,
+                            4,
+                            true,
+                            if is_muted { "speaker.wave.2" } else { "speaker.slash" },
+                        );
+                        let sep: *mut AnyObject = msg_send![item_cls, separatorItem];
+                        let _: () = msg_send![menu, addItem: sep];
+                        add_item(&format!("Close {selected_count} Tabs"), 5, true, "xmark");
+                    } else {
+                        add_item(
+                            if is_pinned { "Unpin Tab" } else { "Pin Tab" },
+                            1,
+                            true,
+                            if is_pinned { "pin.slash" } else { "pin" },
+                        );
+                        add_item("Duplicate Tab", 2, true, "plus.square.on.square");
+                        add_item("Reload Tab", 3, is_web, "arrow.clockwise");
+                        add_item(
+                            if is_muted { "Unmute Tab" } else { "Mute Tab" },
+                            4,
+                            is_web,
+                            if is_muted { "speaker.wave.2" } else { "speaker.slash" },
+                        );
+                        add_item("Put Tab to Sleep", 8, can_sleep, "moon.zzz");
 
-                    let sep: *mut AnyObject = msg_send![item_cls, separatorItem];
-                    let _: () = msg_send![menu, addItem: sep];
+                        let sep: *mut AnyObject = msg_send![item_cls, separatorItem];
+                        let _: () = msg_send![menu, addItem: sep];
 
-                    add_item("Close Tab", 5, true, "xmark");
-                    add_item("Close Other Tabs", 6, can_close_others, "xmark.square");
-                    add_item("Close Tabs to the Right", 7, can_close_right, "arrow.right.to.line");
+                        add_item("Close Tab", 5, true, "xmark");
+                        add_item("Close Other Tabs", 6, can_close_others, "xmark.square");
+                        add_item("Close Tabs to the Right", 7, can_close_right, "arrow.right.to.line");
+                    }
 
                     let win_pt = window.mouseLocationOutsideOfEventStream();
                     let local_pt = view_ref.convertPoint_fromView(win_pt, None);
@@ -1049,6 +1281,306 @@ pub fn show_tab_context_menu_native(
                         Some(8) => Some(TabContextMenuAction::PutToSleep),
                         _ => None,
                     };
+                }
+            }
+        }
+        if let Some(sender) = tx_cell.lock().unwrap().take() {
+            let _ = sender.send(result);
+        }
+    });
+    if scheduled.is_err() {
+        if let Some(sender) = tx_fallback.lock().unwrap().take() {
+            let _ = sender.send(None);
+        }
+    }
+    rx
+}
+
+pub fn show_back_forward_menu_native(webview: &tauri::Webview, is_back: bool) {
+    let label = webview.label().to_string();
+    let _ = webview.with_webview(move |pv| unsafe {
+        let Some(mtm) = MainThreadMarker::new() else {
+            return;
+        };
+        let wk = pv.inner() as *const WKWebView;
+        let ns_view = pv.inner() as *const NSView;
+        if wk.is_null() || ns_view.is_null() {
+            return;
+        }
+        let wk_ref = &*wk;
+        let view_ref = &*ns_view;
+        let Some(window) = view_ref.window() else {
+            return;
+        };
+        let bf_list: *mut AnyObject = msg_send![wk_ref, backForwardList];
+        if bf_list.is_null() {
+            return;
+        }
+        let list_arr: *mut AnyObject = if is_back {
+            msg_send![bf_list, backList]
+        } else {
+            msg_send![bf_list, forwardList]
+        };
+        if list_arr.is_null() {
+            return;
+        }
+        let count: usize = msg_send![list_arr, count];
+        if count == 0 {
+            return;
+        }
+        let Some(menu_cls) = AnyClass::get(c"NSMenu") else {
+            return;
+        };
+        let Some(item_cls) = AnyClass::get(c"NSMenuItem") else {
+            return;
+        };
+
+        let indices: Vec<usize> = if is_back {
+            (0..count).rev().take(15).collect()
+        } else {
+            (0..count).take(15).collect()
+        };
+
+        let mut retained_items: Vec<Retained<AnyObject>> = Vec::with_capacity(indices.len());
+        let target = WbTabContextMenuTarget::new(mtm);
+        let menu: *mut AnyObject = msg_send![menu_cls, alloc];
+        let title_empty = NSString::from_str("");
+        let menu: *mut AnyObject = msg_send![menu, initWithTitle: &*title_empty];
+        let _: () = msg_send![menu, setAutoenablesItems: Bool::NO];
+
+        for (pos, &orig_idx) in indices.iter().enumerate() {
+            let bf_item: Option<Retained<AnyObject>> = msg_send![list_arr, objectAtIndex: orig_idx];
+            let Some(bf_item) = bf_item else {
+                continue;
+            };
+            let title_opt: Option<Retained<NSString>> = msg_send![&*bf_item, title];
+            let url_opt: Option<Retained<NSURL>> = msg_send![&*bf_item, URL];
+            let url_str = url_opt
+                .and_then(|u| u.absoluteString())
+                .map(|s| s.to_string())
+                .unwrap_or_default();
+            let raw_title = title_opt
+                .map(|s| s.to_string())
+                .unwrap_or_default();
+            let display = if !raw_title.trim().is_empty() {
+                raw_title.trim().to_string()
+            } else if !url_str.is_empty() {
+                url_str.clone()
+            } else {
+                "Untitled".to_string()
+            };
+            let truncated = if display.chars().count() > 64 {
+                let mut s: String = display.chars().take(63).collect();
+                s.push('…');
+                s
+            } else {
+                display
+            };
+            retained_items.push(bf_item);
+
+            let menu_item: *mut AnyObject = msg_send![item_cls, alloc];
+            let ns_t = NSString::from_str(&truncated);
+            let ns_k = NSString::from_str("");
+            let menu_item: *mut AnyObject = msg_send![
+                menu_item,
+                initWithTitle: &*ns_t,
+                action: sel!(wbPickTabMenuItem:),
+                keyEquivalent: &*ns_k
+            ];
+            let _: () = msg_send![menu_item, setTarget: &*target];
+            let _: () = msg_send![menu_item, setTag: (pos as isize) + 1];
+            let _: () = msg_send![menu_item, setEnabled: Bool::YES];
+            if !url_str.is_empty() {
+                let ns_tip = NSString::from_str(&url_str);
+                let _: () = msg_send![menu_item, setToolTip: &*ns_tip];
+            }
+            let _: () = msg_send![menu, addItem: menu_item];
+            let _: () = msg_send![menu_item, release];
+        }
+
+        if retained_items.is_empty() {
+            let _: () = msg_send![menu, release];
+            return;
+        }
+
+        let content_view = window.contentView();
+        let popup_view: &NSView = content_view.as_deref().unwrap_or(view_ref);
+        let win_pt = window.mouseLocationOutsideOfEventStream();
+        let local_pt = popup_view.convertPoint_fromView(win_pt, None);
+        let _: Bool = msg_send![
+            menu,
+            popUpMenuPositioningItem: std::ptr::null::<AnyObject>(),
+            atLocation: local_pt,
+            inView: popup_view
+        ];
+        let _: () = msg_send![menu, release];
+
+        let picked_tag = *target.ivars().picked.borrow();
+        if let Some(tag) = picked_tag {
+            if tag >= 1 {
+                let idx = (tag - 1) as usize;
+                if let Some(picked_bf) = retained_items.get(idx) {
+                    if wk_ref.isLoading() {
+                        wk_ref.stopLoading();
+                    }
+                    let _: *mut AnyObject =
+                        msg_send![wk_ref, goToBackForwardListItem: &**picked_bf];
+                    notify_nav_history_state(&label, wk_ref.canGoBack(), wk_ref.canGoForward());
+                }
+            }
+        }
+    });
+}
+
+pub fn show_closed_tabs_menu_native(
+    webview: &tauri::Webview,
+    entries: Vec<ClosedTabMenuEntry>,
+) -> tokio::sync::oneshot::Receiver<Option<ClosedTabMenuAction>> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let tx_cell = Arc::new(Mutex::new(Some(tx)));
+    let tx_fallback = tx_cell.clone();
+    let scheduled = webview.with_webview(move |pv| unsafe {
+        let mut result: Option<ClosedTabMenuAction> = None;
+        if let Some(mtm) = MainThreadMarker::new() {
+            let ns_view = pv.inner() as *const NSView;
+            if !ns_view.is_null() {
+                let view_ref = &*ns_view;
+                if let Some(window) = view_ref.window() {
+                    if let (Some(menu_cls), Some(item_cls)) =
+                        (AnyClass::get(c"NSMenu"), AnyClass::get(c"NSMenuItem"))
+                    {
+                        let target = WbTabContextMenuTarget::new(mtm);
+                        let menu: *mut AnyObject = msg_send![menu_cls, alloc];
+                        let title_empty = NSString::from_str("");
+                        let menu: *mut AnyObject = msg_send![menu, initWithTitle: &*title_empty];
+                        let _: () = msg_send![menu, setAutoenablesItems: Bool::NO];
+
+                        const SHIFT_CMD_MASK: usize = (1 << 17) | (1 << 20);
+                        let add_item = |title: &str,
+                                        tag: isize,
+                                        enabled: bool,
+                                        key_equiv: &str,
+                                        mask: usize,
+                                        symbol: Option<&str>,
+                                        tooltip: Option<&str>| {
+                            let item: *mut AnyObject = msg_send![item_cls, alloc];
+                            let ns_t = NSString::from_str(title);
+                            let ns_k = NSString::from_str(key_equiv);
+                            let item: *mut AnyObject = msg_send![
+                                item,
+                                initWithTitle: &*ns_t,
+                                action: sel!(wbPickTabMenuItem:),
+                                keyEquivalent: &*ns_k
+                            ];
+                            if mask != 0 {
+                                let _: () = msg_send![item, setKeyEquivalentModifierMask: mask];
+                            }
+                            let _: () = msg_send![item, setTarget: &*target];
+                            let _: () = msg_send![item, setTag: tag];
+                            let _: () = msg_send![item, setEnabled: Bool::new(enabled)];
+                            if let Some(sym_name) = symbol {
+                                if let Some(img_cls) = AnyClass::get(c"NSImage") {
+                                    let ns_sym = NSString::from_str(sym_name);
+                                    let img: *mut AnyObject = msg_send![
+                                        img_cls,
+                                        imageWithSystemSymbolName: &*ns_sym,
+                                        accessibilityDescription: std::ptr::null::<NSString>()
+                                    ];
+                                    if !img.is_null() {
+                                        let _: () = msg_send![item, setImage: img];
+                                    }
+                                }
+                            }
+                            if let Some(tip) = tooltip {
+                                if !tip.is_empty() {
+                                    let ns_tip = NSString::from_str(tip);
+                                    let _: () = msg_send![item, setToolTip: &*ns_tip];
+                                }
+                            }
+                            let _: () = msg_send![menu, addItem: item];
+                            let _: () = msg_send![item, release];
+                        };
+
+                        if entries.is_empty() {
+                            add_item(
+                                "No Recently Closed Tabs",
+                                0,
+                                false,
+                                "",
+                                0,
+                                Some("clock.arrow.circlepath"),
+                                None,
+                            );
+                        } else {
+                            add_item(
+                                "Reopen Last Closed Tab",
+                                -1,
+                                true,
+                                "t",
+                                SHIFT_CMD_MASK,
+                                Some("arrow.uturn.backward"),
+                                None,
+                            );
+                            let sep1: *mut AnyObject = msg_send![item_cls, separatorItem];
+                            let _: () = msg_send![menu, addItem: sep1];
+
+                            for (pos, entry) in entries.iter().take(10).enumerate() {
+                                let raw = if !entry.title.trim().is_empty() {
+                                    entry.title.trim()
+                                } else {
+                                    entry.url.trim()
+                                };
+                                let truncated = if raw.chars().count() > 56 {
+                                    let mut s: String = raw.chars().take(55).collect();
+                                    s.push('…');
+                                    s
+                                } else {
+                                    raw.to_string()
+                                };
+                                add_item(
+                                    &truncated,
+                                    (pos as isize) + 1,
+                                    true,
+                                    "",
+                                    0,
+                                    Some("globe"),
+                                    Some(&entry.url),
+                                );
+                            }
+
+                            let sep2: *mut AnyObject = msg_send![item_cls, separatorItem];
+                            let _: () = msg_send![menu, addItem: sep2];
+                            add_item(
+                                "Clear Recently Closed",
+                                -2,
+                                true,
+                                "",
+                                0,
+                                Some("trash"),
+                                None,
+                            );
+                        }
+
+                        let win_pt = window.mouseLocationOutsideOfEventStream();
+                        let local_pt = view_ref.convertPoint_fromView(win_pt, None);
+                        let _: Bool = msg_send![
+                            menu,
+                            popUpMenuPositioningItem: std::ptr::null::<AnyObject>(),
+                            atLocation: local_pt,
+                            inView: view_ref
+                        ];
+                        let _: () = msg_send![menu, release];
+
+                        let picked_tag = *target.ivars().picked.borrow();
+                        result = match picked_tag {
+                            Some(-1) => Some(ClosedTabMenuAction::ReopenLast),
+                            Some(-2) => Some(ClosedTabMenuAction::ClearAll),
+                            Some(tag) if tag >= 1 => entries
+                                .get((tag - 1) as usize)
+                                .map(|e| ClosedTabMenuAction::Reopen(e.closed_index)),
+                            _ => None,
+                        };
+                    }
                 }
             }
         }

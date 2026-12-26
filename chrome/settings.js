@@ -535,8 +535,8 @@
     }
     if (homeBgDesc) {
       const label = hasImage
-        ? `${res.name || 'Custom image'} · fills home page, text adapts automatically.`
-        : 'No image selected. Greeting text adjusts automatically for contrast.';
+        ? `${res.name || 'Custom image'} · fills home page.`
+        : 'No image selected.';
       homeBgDesc.textContent = label;
       homeBgDesc.title = hasImage ? (res.name || '') : '';
     }

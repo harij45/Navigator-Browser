@@ -261,7 +261,7 @@ pub fn extract_crx_zip_payload(bytes: &[u8]) -> Result<&[u8], String> {
         return Ok(bytes);
     }
     if !bytes.starts_with(b"Cr24") {
-        return Err("Not a valid .crx or .zip extension archive.".to_string());
+        return Err("Not a valid .crx, .xpi, or .zip extension archive.".to_string());
     }
 
     let version = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]);
@@ -421,7 +421,7 @@ pub fn normalize_manifest_for_wkwebextension(manifest: &mut serde_json::Value) -
         .and_then(|v| v.as_u64())
         .unwrap_or(0);
 
-    // 1. Strip Chromium-only metadata keys that trigger WKWebExtension warnings/errors.
+    // 1. Strip Chromium- and Firefox-only metadata keys that trigger WKWebExtension warnings/errors.
     const STRIP_TOP_KEYS: &[&str] = &[
         "update_url",
         "key",
@@ -443,6 +443,16 @@ pub fn normalize_manifest_for_wkwebextension(manifest: &mut serde_json::Value) -
         "file_system_provider_capabilities",
         "import",
         "export",
+        "browser_specific_settings",
+        "applications",
+        "sidebar_action",
+        "theme",
+        "theme_experiment",
+        "experiment_apis",
+        "protocol_handlers",
+        "dictionaries",
+        "l10n_resources",
+        "user_scripts",
     ];
     let mut stripped_keys: Vec<&str> = Vec::new();
     for k in STRIP_TOP_KEYS {
@@ -471,6 +481,11 @@ pub fn normalize_manifest_for_wkwebextension(manifest: &mut serde_json::Value) -
     // 3. Normalize background declarations for MV2 and MV3.
     if let Some(bg) = root.get_mut("background").and_then(|v| v.as_object_mut()) {
         if mv == 2 {
+            // macOS WKWebExtension natively supports persistent MV2 background pages
+            // (`WKWebExtensionErrorInvalidBackgroundPersistence` only applies to iOS/iPadOS/visionOS).
+            // Keeping `persistent: true` prevents WebKit from unloading extensions like
+            // uBlock Origin MV2 and wiping their in-memory filter engines and dynamic registrations.
+            #[cfg(not(target_os = "macos"))]
             if bg.get("persistent").and_then(|v| v.as_bool()) == Some(true) {
                 bg.insert("persistent".to_string(), serde_json::Value::Bool(false));
                 notes.push("Converted MV2 persistent background page to event page".to_string());
@@ -522,15 +537,82 @@ pub fn normalize_manifest_for_wkwebextension(manifest: &mut serde_json::Value) -
         }
     }
 
-    // 5. Filter unsupported permissions that aren't in WKWebExtensionPermission
+    // 5. Sanitize `commands` entries (Firefox MV2/MV3 manifests such as uBlock Origin
+    //    sometimes include empty `suggested_key` strings like `""`, which causes
+    //    WKWebExtension to report "Empty or invalid command in the 'commands' manifest").
+    if let Some(cmds) = root.get_mut("commands").and_then(|v| v.as_object_mut()) {
+        let mut cmds_modified = false;
+        let keys: Vec<String> = cmds.keys().cloned().collect();
+        for key in keys {
+            if key.trim().is_empty() {
+                cmds.remove(&key);
+                cmds_modified = true;
+                continue;
+            }
+            let Some(cmd_obj) = cmds.get_mut(&key).and_then(|v| v.as_object_mut()) else {
+                cmds.remove(&key);
+                cmds_modified = true;
+                continue;
+            };
+            if let Some(sk) = cmd_obj.get_mut("suggested_key") {
+                match sk {
+                    serde_json::Value::String(s) => {
+                        if s.trim().is_empty() {
+                            cmd_obj.remove("suggested_key");
+                            cmds_modified = true;
+                        }
+                    }
+                    serde_json::Value::Object(sk_map) => {
+                        let before = sk_map.len();
+                        sk_map.retain(|_, v| {
+                            v.as_str().is_some_and(|s| !s.trim().is_empty())
+                        });
+                        if sk_map.len() != before {
+                            cmds_modified = true;
+                        }
+                        if sk_map.is_empty() {
+                            cmd_obj.remove("suggested_key");
+                            cmds_modified = true;
+                        }
+                    }
+                    _ => {
+                        cmd_obj.remove("suggested_key");
+                        cmds_modified = true;
+                    }
+                }
+            }
+            let has_desc = cmd_obj
+                .get("description")
+                .and_then(|v| v.as_str())
+                .is_some_and(|s| !s.trim().is_empty());
+            let has_key = cmd_obj.contains_key("suggested_key");
+            if cmd_obj.is_empty() || (!has_desc && !has_key) {
+                cmds.remove(&key);
+                cmds_modified = true;
+            }
+        }
+        if cmds.is_empty() {
+            root.remove("commands");
+            cmds_modified = true;
+        }
+        if cmds_modified {
+            notes.push("Sanitized invalid or empty entries in manifest commands".to_string());
+        }
+    }
+
+    // 6. Filter unsupported permissions that aren't in WKWebExtensionPermission
     //    so extensions still load and run their supported features cleanly.
     let mut dropped_perms: Vec<String> = Vec::new();
+    let mut had_web_request_blocking = false;
     for field in ["permissions", "optional_permissions"] {
         if let Some(arr) = root.get_mut(field).and_then(|v| v.as_array_mut()) {
             arr.retain(|item| {
                 let Some(p) = item.as_str() else {
                     return true;
                 };
+                if p == "webRequestBlocking" {
+                    had_web_request_blocking = true;
+                }
                 if is_supported_wk_permission(p) || is_host_match_pattern(p) {
                     true
                 } else {
@@ -540,6 +622,27 @@ pub fn normalize_manifest_for_wkwebextension(manifest: &mut serde_json::Value) -
                     false
                 }
             });
+        }
+    }
+    if mv == 2 && had_web_request_blocking {
+        let perms_entry = root
+            .entry("permissions".to_string())
+            .or_insert_with(|| serde_json::Value::Array(Vec::new()));
+        if let Some(arr) = perms_entry.as_array_mut() {
+            let has_dnr_perm = arr.iter().any(|v| {
+                v.as_str().is_some_and(|s| {
+                    s == "declarativeNetRequest"
+                        || s == "declarativeNetRequestWithHostAccess"
+                })
+            });
+            if !has_dnr_perm {
+                arr.push(serde_json::Value::String(
+                    "declarativeNetRequest".to_string(),
+                ));
+                notes.push(
+                    "Enabled declarativeNetRequest bridge for MV2 webRequestBlocking".to_string(),
+                );
+            }
         }
     }
     if !dropped_perms.is_empty() {
@@ -570,10 +673,11 @@ pub fn resolve_extension_resource_dir(ext_root: &Path, stored_rel: &str) -> Resu
         return Err("Extension folder does not contain manifest.json.".to_string());
     }
     let is_archive = full_path.is_file()
-        && full_path
-            .extension()
-            .and_then(|e| e.to_str())
-            .is_some_and(|e| e.eq_ignore_ascii_case("zip") || e.eq_ignore_ascii_case("crx"));
+        && full_path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+            e.eq_ignore_ascii_case("zip")
+                || e.eq_ignore_ascii_case("crx")
+                || e.eq_ignore_ascii_case("xpi")
+        });
     if is_archive {
         let stem = full_path
             .file_stem()
@@ -680,7 +784,7 @@ fn finalize_unpacked_extension_dir(
     let normalized_notes = ensure_extension_compat_files(dest);
 
     let warning = if uses_web_request_blocking && !has_dnr {
-        "Uses MV2 webRequestBlocking, which WKWebView does not support. Prefer an MV3 declarativeNetRequest version (e.g. uBlock Origin Lite) if blocking doesn't trigger.".to_string()
+        "MV2 extension using webRequestBlocking (bridged via declarativeNetRequest). Complex dynamic filtering may differ from Firefox; an MV3 version (e.g. uBlock Origin Lite) is recommended for full native DNR.".to_string()
     } else if manifest_version == 2 {
         "Manifest V2 extension — normalized for WKWebExtension; some Chromium-only APIs may be limited.".to_string()
     } else {
@@ -758,7 +862,7 @@ pub fn install_web_extension_package(
         .and_then(|e| e.to_str())
         .unwrap_or("")
         .to_ascii_lowercase();
-    let is_archive = source_path.is_file() && matches!(ext_lower.as_str(), "zip" | "crx");
+    let is_archive = source_path.is_file() && matches!(ext_lower.as_str(), "zip" | "crx" | "xpi");
 
     if source_path.is_dir() {
         let Some(src_root) = find_manifest_root(source_path) else {
@@ -785,7 +889,7 @@ pub fn install_web_extension_package(
         }
     } else {
         return Err(
-            "Select an unpacked extension folder (containing manifest.json) or a .crx or .zip archive."
+            "Select an unpacked extension folder (containing manifest.json) or a .crx, .xpi, or .zip archive."
                 .to_string(),
         );
     }
@@ -796,6 +900,7 @@ pub fn install_web_extension_package(
         .unwrap_or("WebExtension");
     let store_source = match ext_lower.as_str() {
         "crx" => "chrome",
+        "xpi" => "firefox",
         _ => "local",
     };
     finalize_unpacked_extension_dir(&dest, id, fallback_name, store_source, "")
@@ -804,6 +909,7 @@ pub fn install_web_extension_package(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StoreInstallTarget {
     Chrome { ext_id: String },
+    Firefox { slug: String },
     DirectUrl { url: String },
 }
 
@@ -826,12 +932,41 @@ fn extract_chrome_ext_id_from_url(u: &url::Url) -> Option<String> {
     None
 }
 
-/// Parses a Chrome Web Store URL, bare Chrome extension ID, or direct `.crx`/`.zip` URL
-/// into a concrete download target.
+fn is_valid_firefox_slug(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 128
+        && !s.contains("..")
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
+fn extract_firefox_addon_slug_from_url(u: &url::Url) -> Option<String> {
+    let host = u.host_str()?.to_ascii_lowercase();
+    if host != "addons.mozilla.org" {
+        return None;
+    }
+    let segments: Vec<&str> = u.path_segments()?.filter(|s| !s.is_empty()).collect();
+    for i in 0..segments.len() {
+        if segments[i].eq_ignore_ascii_case("addon") {
+            if let Some(slug_raw) = segments.get(i + 1) {
+                let slug = slug_raw.trim().to_ascii_lowercase();
+                if is_valid_firefox_slug(&slug) {
+                    return Some(slug);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Parses a Chrome Web Store URL, Firefox Add-ons URL, bare Chrome extension ID,
+/// or direct `.crx`/`.xpi`/`.zip` URL into a concrete download target.
 pub fn parse_store_install_input(raw: &str) -> Result<StoreInstallTarget, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        return Err("Enter a Chrome Web Store URL or extension ID.".to_string());
+        return Err(
+            "Enter a Chrome Web Store URL, Firefox Add-ons URL, or extension ID.".to_string(),
+        );
     }
     let lower = trimmed.to_ascii_lowercase();
     if is_chrome_ext_id(&lower) {
@@ -840,7 +975,8 @@ pub fn parse_store_install_input(raw: &str) -> Result<StoreInstallTarget, String
     let parsed = url::Url::parse(trimmed)
         .or_else(|_| url::Url::parse(&format!("https://{trimmed}")))
         .map_err(|_| {
-            "Enter a valid Chrome Web Store URL or 32-character Chrome extension ID.".to_string()
+            "Enter a valid Chrome Web Store URL, Firefox Add-ons URL, or 32-character Chrome extension ID."
+                .to_string()
         })?;
     if parsed.scheme() != "https" && parsed.scheme() != "http" {
         return Err("Only http/https extension URLs are supported.".to_string());
@@ -848,14 +984,17 @@ pub fn parse_store_install_input(raw: &str) -> Result<StoreInstallTarget, String
     if let Some(ext_id) = extract_chrome_ext_id_from_url(&parsed) {
         return Ok(StoreInstallTarget::Chrome { ext_id });
     }
+    if let Some(slug) = extract_firefox_addon_slug_from_url(&parsed) {
+        return Ok(StoreInstallTarget::Firefox { slug });
+    }
     let path_lower = parsed.path().to_ascii_lowercase();
-    if path_lower.ends_with(".crx") || path_lower.ends_with(".zip") {
+    if path_lower.ends_with(".crx") || path_lower.ends_with(".xpi") || path_lower.ends_with(".zip") {
         return Ok(StoreInstallTarget::DirectUrl {
             url: parsed.to_string(),
         });
     }
     Err(
-        "Unrecognized extension URL. Paste a Chrome Web Store page URL, Chrome extension ID, or direct .crx/.zip link."
+        "Unrecognized extension URL. Paste a Chrome Web Store URL, Firefox Add-ons URL, Chrome extension ID, or direct .crx/.xpi/.zip link."
             .to_string(),
     )
 }
@@ -894,6 +1033,84 @@ async fn fetch_bytes_checked(client: &reqwest::Client, url: &str) -> Result<Vec<
     Ok(bytes.to_vec())
 }
 
+async fn fetch_firefox_addon_xpi(
+    client: &reqwest::Client,
+    slug: &str,
+) -> Result<(Vec<u8>, String), String> {
+    let api_url = format!("https://addons.mozilla.org/api/v5/addons/addon/{slug}/");
+    let resp = client
+        .get(&api_url)
+        .send()
+        .await
+        .map_err(|e| format!("Failed to reach Firefox Add-ons API: {e}"))?;
+    let status = resp.status();
+    if status == reqwest::StatusCode::NOT_FOUND {
+        return Err(format!(
+            "Firefox add-on '{slug}' was not found on addons.mozilla.org."
+        ));
+    }
+    if !status.is_success() {
+        return Err(format!(
+            "Firefox Add-ons API returned HTTP {}.",
+            status.as_u16()
+        ));
+    }
+    let meta: serde_json::Value = resp
+        .json()
+        .await
+        .map_err(|e| format!("Invalid response from Firefox Add-ons API: {e}"))?;
+
+    let xpi_url = meta
+        .get("current_version")
+        .and_then(|cv| {
+            cv.get("file")
+                .and_then(|f| f.get("url"))
+                .and_then(|u| u.as_str())
+                .or_else(|| {
+                    cv.get("files")
+                        .and_then(|arr| arr.as_array())
+                        .and_then(|arr| arr.first())
+                        .and_then(|f| f.get("url"))
+                        .and_then(|u| u.as_str())
+                })
+        })
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            format!("Firefox add-on '{slug}' has no downloadable .xpi package.")
+        })?;
+
+    let parsed_xpi = url::Url::parse(xpi_url)
+        .map_err(|_| "Firefox Add-ons API returned an invalid download URL.".to_string())?;
+    let host_ok = parsed_xpi.host_str().is_some_and(|h| {
+        let hl = h.to_ascii_lowercase();
+        hl == "addons.mozilla.org"
+            || hl.ends_with(".mozilla.org")
+            || hl.ends_with(".mozilla.net")
+    });
+    if parsed_xpi.scheme() != "https" || !host_ok {
+        return Err("Blocked unexpected Firefox add-on download host.".to_string());
+    }
+
+    let display_name = meta
+        .get("name")
+        .and_then(|n| {
+            n.as_str().map(str::to_string).or_else(|| {
+                let obj = n.as_object()?;
+                obj.get("en-US")
+                    .or_else(|| obj.get("en"))
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string)
+                    .or_else(|| obj.values().find_map(|v| v.as_str().map(str::to_string)))
+            })
+        })
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| slug.to_string());
+
+    let bytes = fetch_bytes_checked(client, xpi_url).await?;
+    Ok((bytes, display_name))
+}
+
 pub async fn download_and_install_store_extension(
     data_dir: PathBuf,
     raw_input: String,
@@ -913,6 +1130,10 @@ pub async fn download_and_install_store_extension(
             );
             let bytes = fetch_bytes_checked(&client, &crx_url).await?;
             (bytes, ext_id.clone(), "chrome".to_string(), ext_id)
+        }
+        StoreInstallTarget::Firefox { slug } => {
+            let (bytes, display_name) = fetch_firefox_addon_xpi(&client, &slug).await?;
+            (bytes, display_name, "firefox".to_string(), slug)
         }
         StoreInstallTarget::DirectUrl { url } => {
             let bytes = fetch_bytes_checked(&client, &url).await?;

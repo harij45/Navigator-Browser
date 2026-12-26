@@ -358,6 +358,68 @@ impl HistoryStore {
         self.inner.dirty.store(true, Ordering::Release);
         self.flush_now();
     }
+
+    /// Bulk-imports history entries `(url, title, visit_count, visited_at_rfc3339)`.
+    pub fn import_entries(&self, items: Vec<(String, String, u32, String)>) -> usize {
+        if items.is_empty() {
+            return 0;
+        }
+        let mut added = 0usize;
+        {
+            let mut entries = self.inner.entries.write().unwrap();
+            let mut existing: std::collections::HashSet<String> =
+                entries.iter().map(|e| normalize_bookmark_url(&e.url)).collect();
+            for (raw_url, raw_title, visit_count, visited_at) in items {
+                let Ok(parsed) = Url::parse(raw_url.trim()) else {
+                    continue;
+                };
+                if !matches!(parsed.scheme(), "http" | "https") {
+                    continue;
+                }
+                let clean_url = parsed.to_string();
+                let norm = normalize_bookmark_url(&clean_url);
+                if !existing.insert(norm) {
+                    continue;
+                }
+                let clean_title = {
+                    let t = raw_title.trim();
+                    if t.is_empty() {
+                        parsed
+                            .host_str()
+                            .map(|h| h.strip_prefix("www.").unwrap_or(h).to_string())
+                            .unwrap_or_else(|| clean_url.clone())
+                    } else {
+                        t.chars().take(240).collect()
+                    }
+                };
+                let ts = if chrono::DateTime::parse_from_rfc3339(&visited_at).is_ok() {
+                    visited_at
+                } else {
+                    chrono::Utc::now().to_rfc3339()
+                };
+                entries.push(HistoryEntry {
+                    id: uuid::Uuid::new_v4().to_string(),
+                    url: clean_url,
+                    title: clean_title,
+                    favicon: None,
+                    visited_at: ts,
+                    visit_count: visit_count.max(1),
+                });
+                added += 1;
+            }
+            if added > 0 {
+                entries.sort_by(|a, b| b.visited_at.cmp(&a.visited_at));
+                if entries.len() > MAX_HISTORY_ENTRIES {
+                    entries.truncate(MAX_HISTORY_ENTRIES);
+                }
+            }
+        }
+        if added > 0 {
+            self.inner.dirty.store(true, Ordering::Release);
+            self.flush_now();
+        }
+        added
+    }
 }
 
 // ── Bookmarks ────────────────────────────────────────────────────────────────
@@ -606,10 +668,8 @@ impl BookmarkStore {
         out
     }
 
-    /// Imports bookmarks from standard Netscape Bookmark HTML (Chrome, Safari, Firefox, Arc).
-    /// Returns `(added_count, skipped_duplicates)`.
-    pub fn import_netscape_html(&self, html: &str) -> (usize, usize) {
-        let parsed_items = parse_netscape_bookmarks_html(html);
+    /// Bulk-imports bookmark entries `(url, title, folder)`. Returns `(added, skipped)`.
+    pub fn import_entries(&self, parsed_items: Vec<(String, String, String)>) -> (usize, usize) {
         if parsed_items.is_empty() {
             return (0, 0);
         }
@@ -674,6 +734,13 @@ impl BookmarkStore {
             let _ = write_json_atomic(&self.path, &snap);
         }
         (added, skipped)
+    }
+
+    /// Imports bookmarks from standard Netscape Bookmark HTML (Chrome, Safari, Firefox, Arc).
+    /// Returns `(added_count, skipped_duplicates)`.
+    pub fn import_netscape_html(&self, html: &str) -> (usize, usize) {
+        let parsed_items = parse_netscape_bookmarks_html(html);
+        self.import_entries(parsed_items)
     }
 }
 
@@ -827,7 +894,75 @@ pub fn save_session(data_dir: &Path, tabs: &[BrowserTab], active_tab_id: Option<
     let _ = write_json_atomic(&session_file_path(data_dir), &session);
 }
 
+struct PendingSessionWrite {
+    data_dir: PathBuf,
+    tabs: Vec<BrowserTab>,
+    active_tab_id: Option<String>,
+}
+
+struct SessionWriter {
+    pending: Mutex<Option<PendingSessionWrite>>,
+    cv: Condvar,
+}
+
+impl SessionWriter {
+    fn global() -> &'static Arc<Self> {
+        static WRITER: std::sync::OnceLock<Arc<SessionWriter>> = std::sync::OnceLock::new();
+        WRITER.get_or_init(|| {
+            let writer = Arc::new(SessionWriter {
+                pending: Mutex::new(None),
+                cv: Condvar::new(),
+            });
+            let bg = Arc::clone(&writer);
+            let _ = std::thread::Builder::new()
+                .name("wb-session-flush".to_string())
+                .spawn(move || {
+                    let mut guard = bg.pending.lock().unwrap();
+                    loop {
+                        while guard.is_none() {
+                            guard = bg.cv.wait(guard).unwrap();
+                        }
+                        // Coalesce bursts of tab/navigation updates before writing to disk.
+                        let (g, _) = bg
+                            .cv
+                            .wait_timeout(guard, Duration::from_millis(350))
+                            .unwrap();
+                        guard = g;
+                        if let Some(job) = guard.take() {
+                            drop(guard);
+                            save_session(&job.data_dir, &job.tabs, job.active_tab_id.as_deref());
+                            guard = bg.pending.lock().unwrap();
+                        }
+                    }
+                });
+            writer
+        })
+    }
+}
+
+pub fn schedule_save_session(data_dir: PathBuf, tabs: Vec<BrowserTab>, active_tab_id: Option<String>) {
+    let writer = SessionWriter::global();
+    {
+        let mut guard = writer.pending.lock().unwrap();
+        *guard = Some(PendingSessionWrite {
+            data_dir,
+            tabs,
+            active_tab_id,
+        });
+    }
+    writer.cv.notify_one();
+}
+
+pub fn flush_pending_session() {
+    let writer = SessionWriter::global();
+    let job = writer.pending.lock().unwrap().take();
+    if let Some(job) = job {
+        save_session(&job.data_dir, &job.tabs, job.active_tab_id.as_deref());
+    }
+}
+
 pub fn clear_session(data_dir: &Path) {
+    let _ = SessionWriter::global().pending.lock().unwrap().take();
     let _ = std::fs::remove_file(session_file_path(data_dir));
 }
 

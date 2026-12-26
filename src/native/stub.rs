@@ -52,6 +52,13 @@ pub fn sample_tab_page_metrics_native(
 
 pub fn set_macos_traffic_lights_hidden(_ns_window_ptr: *mut std::ffi::c_void, _hidden: bool) {}
 
+pub fn reposition_macos_traffic_lights(
+    _ns_window_ptr: *mut std::ffi::c_void,
+    _x_inset: f64,
+    _bar_height: f64,
+) {
+}
+
 pub fn configure_macos_traffic_lights(
     _ns_window_ptr: *mut std::ffi::c_void,
     _x_inset: f64,
@@ -129,12 +136,19 @@ pub fn send_webview_to_back(_webview: &tauri::Webview) {}
 
 pub fn cleanup_webview_native(_webview: &tauri::Webview) {}
 
+pub fn prewarm_webkit_networking_native() {}
+
+pub fn release_prewarm_webkit_webview_native() {}
+
 pub fn configure_tab_webview_native(
     _webview: &tauri::Webview,
     _page_zoom: f64,
     _allow_pip_and_fullscreen: bool,
     _suspend_hidden: bool,
     _allow_back_forward_swipe: bool,
+    _corner_radius: f64,
+    _border_alpha: f64,
+    _initial_url: Option<String>,
 ) {
 }
 
@@ -161,6 +175,23 @@ where
 {
 }
 
+pub fn register_nav_history_state_callback<F>(_cb: F)
+where
+    F: Fn(&str, bool, bool) + Send + Sync + 'static,
+{
+}
+
+pub fn sync_webview_nav_state_native(_webview: &tauri::Webview) {}
+
+pub fn show_closed_tabs_menu_native(
+    _webview: &tauri::Webview,
+    _entries: Vec<super::ClosedTabMenuEntry>,
+) -> tokio::sync::oneshot::Receiver<Option<super::ClosedTabMenuAction>> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let _ = tx.send(None);
+    rx
+}
+
 pub fn register_site_permission_callbacks<L, S>(_lookup: L, _save: S)
 where
     L: Fn(&str, &str) -> Option<String> + Send + Sync + 'static,
@@ -169,6 +200,28 @@ where
 }
 
 pub fn stop_loading_webview_native(_webview: &tauri::Webview) {}
+
+pub fn go_back_webview_native(webview: &tauri::Webview) {
+    let _ = webview.eval("window.history.back();");
+}
+
+pub fn escape_back_trap_webview_native(
+    webview: &tauri::Webview,
+    _trapped_url: String,
+    _via_url: Option<String>,
+) {
+    let _ = webview.eval("window.history.go(-2);");
+}
+
+pub fn show_back_forward_menu_native(_webview: &tauri::Webview, _is_back: bool) {}
+
+pub fn go_forward_webview_native(webview: &tauri::Webview) {
+    let _ = webview.eval("window.history.forward();");
+}
+
+pub fn reload_webview_native(webview: &tauri::Webview, _fallback_url: Option<String>) {
+    let _ = webview.reload();
+}
 
 pub fn read_webview_progress_native(
     _webview: &tauri::Webview,
@@ -371,10 +424,41 @@ pub fn show_tab_context_menu_native(
     _can_sleep: bool,
     _can_close_others: bool,
     _can_close_right: bool,
+    _selected_count: usize,
 ) -> tokio::sync::oneshot::Receiver<Option<TabContextMenuAction>> {
     let (tx, rx) = tokio::sync::oneshot::channel();
     let _ = tx.send(None);
     rx
+}
+
+pub fn attach_cached_content_blocker_on_main() {}
+
+pub fn detect_system_dark_mode_native() -> bool {
+    false
+}
+
+pub fn set_window_appearance_native(_ns_window_ptr: *mut std::ffi::c_void, _mode: &str) {}
+
+pub fn register_system_theme_observer<F: Fn() + Send + Sync + 'static>(_on_change: F) {}
+
+pub fn hard_reload_webview_native(_webview: &tauri::Webview, _fallback_url: Option<String>) {}
+
+pub fn sync_content_blocker_native(
+    _app: &tauri::AppHandle,
+    _enabled: bool,
+    _allowlist: Vec<String>,
+    _webview_labels: Vec<String>,
+) {
+}
+
+pub fn set_https_only_mode_native(_enabled: bool) {}
+
+pub fn keychain_list_all_credentials_native() -> Vec<SavedCredentialSummary> {
+    Vec::new()
+}
+
+pub fn keychain_get_credential_password_native(_host: &str, _username: &str) -> Option<String> {
+    None
 }
 
 pub fn pick_import_bookmarks_html_native(
@@ -400,6 +484,24 @@ pub fn capture_webview_screenshot_native(
     let (tx, rx) = tokio::sync::oneshot::channel();
     let _ = tx.send(Err("Screenshots are only available on macOS.".to_string()));
     rx
+}
+
+pub fn capture_webview_viewport_slice_native(
+    _webview: &tauri::Webview,
+    _top_ratio: f64,
+    _height_ratio: f64,
+) -> tokio::sync::oneshot::Receiver<Result<Vec<u8>, String>> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let _ = tx.send(Err("Screenshots are only available on macOS.".to_string()));
+    rx
+}
+
+pub fn stitch_vertical_png_tiles_native(_tiles: Vec<Vec<u8>>) -> Result<Vec<u8>, String> {
+    Err("Screenshots are only available on macOS.".to_string())
+}
+
+pub fn decode_png_rgba_native(_png_bytes: &[u8]) -> Option<(Vec<u8>, u32, u32)> {
+    None
 }
 
 pub fn inspect_webview_certificate_native(

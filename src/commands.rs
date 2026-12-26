@@ -260,6 +260,58 @@ pub(crate) fn chrome_reopen_closed_tab(
 }
 
 #[tauri::command]
+pub(crate) async fn chrome_show_closed_tabs_menu(
+    app: AppHandle,
+    webview: tauri::Webview,
+    state: State<'_, Arc<AppState>>,
+) -> Result<ChromeStateSnapshot, String> {
+    let win_id = window_id_for_webview(&webview, state.inner());
+    let entries: Vec<crate::native::ClosedTabMenuEntry> = {
+        let guard = state.inner.read().unwrap();
+        guard
+            .window(&win_id)
+            .filter(|w| !w.is_private)
+            .map(|w| {
+                w.closed_tabs
+                    .iter()
+                    .enumerate()
+                    .rev()
+                    .take(10)
+                    .map(|(idx, ct)| crate::native::ClosedTabMenuEntry {
+                        title: ct.title.clone(),
+                        url: ct.url.clone(),
+                        closed_index: idx,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+
+    let rx = crate::native::show_closed_tabs_menu_native(&webview, entries);
+    let action = rx.await.ok().flatten();
+    match action {
+        Some(crate::native::ClosedTabMenuAction::ReopenLast) => {
+            reopen_closed_tab_in_window(&app, state.inner(), &win_id)
+        }
+        Some(crate::native::ClosedTabMenuAction::Reopen(closed_idx)) => {
+            reopen_closed_tab_at_index_in_window(&app, state.inner(), &win_id, &win_id, closed_idx)
+        }
+        Some(crate::native::ClosedTabMenuAction::ClearAll) => {
+            {
+                let mut guard = state.inner.write().unwrap();
+                if let Some(w) = guard.window_mut(&win_id) {
+                    w.closed_tabs.clear();
+                }
+            }
+            let snap = state.snapshot_for_window(&win_id);
+            emit_chrome_state_snapshot_for_window(&app, state.inner(), &win_id, &snap);
+            Ok(snap)
+        }
+        None => Ok(state.snapshot_for_window(&win_id)),
+    }
+}
+
+#[tauri::command]
 pub(crate) fn chrome_select_tab_index(
     app: AppHandle,
     webview: tauri::Webview,
@@ -722,6 +774,8 @@ pub(crate) fn chrome_open_internal_page(
     let target = match base {
         "history" | "navigator://history" => InternalPage::History,
         "bookmarks" | "navigator://bookmarks" => InternalPage::Bookmarks,
+        "passwords" | "navigator://passwords" => InternalPage::Passwords,
+        "about" | "navigator://about" => InternalPage::About,
         "extensions" | "navigator://extensions" => InternalPage::Extensions,
         "settings" | "navigator://settings" => InternalPage::Settings,
         _ => return Err("Unknown internal page.".to_string()),
@@ -804,6 +858,11 @@ pub(crate) fn chrome_toggle_tab_mute(
         if let Some(wv) = app.get_webview(&id) {
             apply_tab_muted_to_webview(&wv, next_muted);
         }
+        crate::webext::notify_tab_properties_changed_native(
+            &app,
+            id,
+            crate::webext::tab_props::MUTED,
+        );
     }
     let snap = state.snapshot_for_window(&win_id);
     emit_chrome_state_snapshot_for_window(&app, state.inner(), &win_id, &snap);
@@ -979,6 +1038,9 @@ pub(crate) fn navigate_active_tab_to_url_in_window(
     let snap = state.snapshot_for_window(win_id);
     emit_chrome_state_snapshot_for_window(app, state, win_id, &snap);
     apply_layout_for_window(app, state, win_id);
+    if let Some(wv) = app.get_webview(&tab_id) {
+        let _ = wv.set_focus();
+    }
     Ok(snap)
 }
 
@@ -1000,6 +1062,9 @@ pub(crate) fn navigate_input_in_window(
         guard.browser_settings.search_engine.clone()
     };
     let parsed = normalize_user_navigation_input(&input, &search_engine)?;
+    if let Some(page) = InternalPage::from_url(parsed.as_str()) {
+        return open_or_focus_internal_page_in_window(app, state, win_id, page);
+    }
     navigate_active_tab_to_url_in_window(app, state, win_id, parsed.to_string())
 }
 
@@ -1304,6 +1369,9 @@ pub(crate) fn chrome_omnibox_pick(
             Ok(state.snapshot_for_window(&win_id))
         }
         "search" => {
+            if let Some(u) = url.filter(|s| !s.trim().is_empty()) {
+                return navigate_input_in_window(&app, state.inner(), &win_id, u);
+            }
             let q = text.unwrap_or_default();
             navigate_search_in_window(&app, state.inner(), &win_id, q)
         }
@@ -1333,7 +1401,7 @@ pub(crate) fn chrome_go_back(
         return Ok(());
     };
     if let Some(sv) = app.get_webview(&id) {
-        sv.eval("window.history.back();").map_err(|e| e.to_string())?;
+        crate::native::go_back_webview_native(&sv);
     }
     Ok(())
 }
@@ -1357,8 +1425,33 @@ pub(crate) fn chrome_go_forward(
         return Ok(());
     };
     if let Some(sv) = app.get_webview(&id) {
-        sv.eval("window.history.forward();")
-            .map_err(|e| e.to_string())?;
+        crate::native::go_forward_webview_native(&sv);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub(crate) fn chrome_show_nav_history_menu(
+    app: AppHandle,
+    webview: tauri::Webview,
+    state: State<'_, Arc<AppState>>,
+    direction: String,
+) -> Result<(), String> {
+    let win_id = window_id_for_webview(&webview, state.inner());
+    let tab_id = {
+        let guard = state.inner.read().unwrap();
+        guard
+            .window(&win_id)
+            .and_then(|w| w.active_tab())
+            .filter(|t| t.is_web())
+            .map(|t| t.id.clone())
+    };
+    let Some(id) = tab_id else {
+        return Ok(());
+    };
+    let is_back = !direction.eq_ignore_ascii_case("forward");
+    if let Some(sv) = app.get_webview(&id) {
+        crate::native::show_back_forward_menu_native(&sv, is_back);
     }
     Ok(())
 }
@@ -1381,10 +1474,7 @@ pub(crate) fn chrome_reload(
     let Some(id) = tab_id else {
         return Ok(());
     };
-    if let Some(sv) = app.get_webview(&id) {
-        sv.reload().map_err(|e| e.to_string())?;
-    }
-    Ok(())
+    reload_tab_by_id(&app, state.inner(), &id)
 }
 
 #[tauri::command]
@@ -2153,9 +2243,7 @@ pub(crate) async fn chrome_clear_site_data(
             .collect()
     };
     for id in reload_ids {
-        if let Some(wv) = app.get_webview(&id) {
-            let _ = wv.reload();
-        }
+        let _ = reload_tab_by_id(&app, state.inner(), &id);
     }
 
     let domains_rx = crate::native::list_website_data_domains_native(&app);
@@ -2253,9 +2341,10 @@ pub(crate) async fn chrome_show_tab_context_menu(
     webview: tauri::Webview,
     state: State<'_, Arc<AppState>>,
     tab_id: String,
+    selected_tab_ids: Option<Vec<String>>,
 ) -> Result<ChromeStateSnapshot, String> {
     let tid = tab_id.trim().to_string();
-    let (win_id, is_pinned, is_muted, is_web, can_close_others, can_close_right) = {
+    let (win_id, is_pinned, is_muted, is_web, can_close_others, can_close_right, multi_ids) = {
         let guard = state.inner.read().unwrap();
         let Some(wid) = guard.window_id_for_tab(&tid) else {
             return Err("Tab not found.".to_string());
@@ -2267,11 +2356,22 @@ pub(crate) async fn chrome_show_tab_context_menu(
         let tab = &win.tabs[pos];
         let others = win.tabs.iter().any(|t| t.id != tid && !t.pinned);
         let right = win.tabs.iter().skip(pos + 1).any(|t| !t.pinned);
-        (wid, tab.pinned, tab.muted, tab.is_web(), others, right)
+        let valid_multi: Vec<String> = selected_tab_ids
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|id| win.tabs.iter().any(|t| t.id == *id))
+            .collect();
+        let multi = if valid_multi.len() > 1 && valid_multi.iter().any(|id| id == &tid) {
+            valid_multi
+        } else {
+            Vec::new()
+        };
+        (wid, tab.pinned, tab.muted, tab.is_web(), others, right, multi)
     };
 
     hide_tab_popover_now(&app, &win_id);
     let can_sleep = can_sleep_tab(state.inner(), &tid);
+    let selected_count = multi_ids.len();
     let rx = crate::native::show_tab_context_menu_native(
         &webview,
         is_pinned,
@@ -2280,9 +2380,56 @@ pub(crate) async fn chrome_show_tab_context_menu(
         can_sleep,
         can_close_others,
         can_close_right,
+        selected_count,
     );
     let picked = rx.await.ok().flatten();
     if let Some(action) = picked {
+        if selected_count > 1 {
+            match action {
+                crate::native::TabContextMenuAction::TogglePin => {
+                    return pin_tabs_by_ids(&app, state.inner(), &win_id, &multi_ids, !is_pinned);
+                }
+                crate::native::TabContextMenuAction::Duplicate => {
+                    return duplicate_tabs_by_ids(&app, state.inner(), &win_id, &multi_ids);
+                }
+                crate::native::TabContextMenuAction::Reload => {
+                    return reload_tabs_by_ids(&app, state.inner(), &win_id, &multi_ids);
+                }
+                crate::native::TabContextMenuAction::ToggleMute => {
+                    let target_muted = !is_muted;
+                    for mid in &multi_ids {
+                        let updated = {
+                            let mut guard = state.inner.write().unwrap();
+                            guard.tab_by_id_mut(mid).and_then(|t| {
+                                if t.is_home() {
+                                    None
+                                } else {
+                                    t.muted = target_muted;
+                                    Some(target_muted)
+                                }
+                            })
+                        };
+                        if let Some(m) = updated {
+                            let _ = eval_tab_dispatch(
+                                &app,
+                                state.inner(),
+                                mid,
+                                json!({ "type": "SET_TAB_MUTED", "muted": m }),
+                                false,
+                            )
+                            .await;
+                        }
+                    }
+                    let snap = state.snapshot_for_window(&win_id);
+                    emit_chrome_state_snapshot_for_window(&app, state.inner(), &win_id, &snap);
+                    return Ok(snap);
+                }
+                crate::native::TabContextMenuAction::Close => {
+                    return close_tabs_by_ids(&app, state.inner(), &win_id, &multi_ids);
+                }
+                _ => {}
+            }
+        }
         match action {
             crate::native::TabContextMenuAction::TogglePin => {
                 return pin_tab_by_id(&app, state.inner(), &tid, !is_pinned);
@@ -2291,9 +2438,7 @@ pub(crate) async fn chrome_show_tab_context_menu(
                 return duplicate_tab_by_id(&app, state.inner(), &tid);
             }
             crate::native::TabContextMenuAction::Reload => {
-                if let Some(sv) = app.get_webview(&tid) {
-                    let _ = sv.reload();
-                }
+                let _ = reload_tab_by_id(&app, state.inner(), &tid);
             }
             crate::native::TabContextMenuAction::ToggleMute => {
                 let next_muted = {
@@ -2529,6 +2674,23 @@ pub(crate) fn chrome_hide_site_info_popover(
 }
 
 #[tauri::command]
+pub(crate) fn chrome_resize_site_info_popover(
+    app: AppHandle,
+    webview: tauri::Webview,
+    state: State<'_, Arc<AppState>>,
+    height: f64,
+) -> Result<(), String> {
+    if !webview.label().ends_with("site-info-popover") {
+        return Err("Only the site info popover can resize itself.".to_string());
+    }
+    let win_id = window_id_for_webview(&webview, state.inner());
+    if height.is_finite() {
+        crate::resize_site_info_popover_to_height(&app, &win_id, height);
+    }
+    Ok(())
+}
+
+#[tauri::command]
 pub(crate) async fn chrome_get_site_info(
     app: AppHandle,
     webview: tauri::Webview,
@@ -2604,6 +2766,17 @@ pub(crate) async fn chrome_get_site_info(
     .await
     .unwrap_or_default();
 
+    let (content_blocker_enabled, content_blocker_paused) = {
+        let guard = state.inner.read().unwrap();
+        let enabled = guard.browser_settings.content_blocker_enabled;
+        let paused = guard
+            .browser_settings
+            .content_blocker_allowlist
+            .iter()
+            .any(|h| h.eq_ignore_ascii_case(&host));
+        (enabled, paused)
+    };
+
     Ok(json!({
         "isWeb": true,
         "tabId": tab.id,
@@ -2617,6 +2790,8 @@ pub(crate) async fn chrome_get_site_info(
         "cookieCount": cookie_count,
         "permissions": permissions,
         "savedCredentials": saved_credentials,
+        "contentBlockerEnabled": content_blocker_enabled,
+        "contentBlockerPaused": content_blocker_paused,
     }))
 }
 
@@ -2731,9 +2906,7 @@ pub(crate) async fn chrome_forget_site(
             .map(|t| t.id.clone())
     };
     if let Some(tid) = active_tab_id {
-        if let Some(tab_wv) = app.get_webview(&tid) {
-            let _ = tab_wv.reload();
-        }
+        let _ = reload_tab_by_id(&app, state.inner(), &tid);
     }
 
     Ok(json!({
@@ -2852,5 +3025,398 @@ pub(crate) fn chrome_open_local_file_externally(path: String) -> Result<(), Stri
         return Err("File not found.".to_string());
     }
     open_downloaded_file(p)
+}
+
+#[tauri::command]
+pub(crate) async fn chrome_list_all_credentials() -> Vec<crate::native::SavedCredentialSummary> {
+    tokio::task::spawn_blocking(crate::native::keychain_list_all_credentials_native)
+        .await
+        .unwrap_or_default()
+}
+
+#[tauri::command]
+pub(crate) async fn chrome_reveal_credential(
+    host: String,
+    username: String,
+) -> Result<String, String> {
+    tokio::task::spawn_blocking(move || {
+        crate::native::keychain_get_credential_password_native(&host, &username)
+            .ok_or_else(|| "Password not found in Keychain.".to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub(crate) async fn chrome_save_credential(
+    host: String,
+    username: String,
+    password: String,
+) -> Result<(), String> {
+    let clean_host = host
+        .trim()
+        .trim_start_matches("http://")
+        .trim_start_matches("https://")
+        .split('/')
+        .next()
+        .unwrap_or("")
+        .to_string();
+    tokio::task::spawn_blocking(move || {
+        crate::native::keychain_save_credential_native(&clean_host, &username, &password, true)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub(crate) async fn chrome_update_credential(
+    old_host: String,
+    old_username: String,
+    host: String,
+    username: String,
+    password: String,
+) -> Result<(), String> {
+    let clean_host = host
+        .trim()
+        .trim_start_matches("http://")
+        .trim_start_matches("https://")
+        .split('/')
+        .next()
+        .unwrap_or("")
+        .to_string();
+    tokio::task::spawn_blocking(move || {
+        if !old_host.eq_ignore_ascii_case(&clean_host) || old_username != username {
+            let _ = crate::native::keychain_delete_credential_native(&old_host, &old_username);
+        }
+        crate::native::keychain_save_credential_native(&clean_host, &username, &password, true)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub(crate) fn chrome_print_active_tab(
+    app: AppHandle,
+    webview: tauri::Webview,
+    state: State<'_, Arc<AppState>>,
+) -> Result<(), String> {
+    let win_id = window_id_for_webview(&webview, state.inner());
+    hide_menu_popover_now(&app, &win_id);
+    let tid = state
+        .inner
+        .read()
+        .unwrap()
+        .window(&win_id)
+        .and_then(|w| w.active_tab())
+        .map(|t| t.id.clone());
+    if let Some(tid) = tid {
+        if let Some(sv) = app.get_webview(&tid) {
+            let _ = sv.eval("window.print();");
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub(crate) async fn chrome_save_active_page(
+    app: AppHandle,
+    webview: tauri::Webview,
+    state: State<'_, Arc<AppState>>,
+) -> Result<bool, String> {
+    let win_id = window_id_for_webview(&webview, state.inner());
+    hide_menu_popover_now(&app, &win_id);
+    let tid = state
+        .inner
+        .read()
+        .unwrap()
+        .window(&win_id)
+        .and_then(|w| w.active_tab())
+        .filter(|t| t.is_web())
+        .map(|t| t.id.clone())
+        .ok_or_else(|| "No web page active.".to_string())?;
+    save_active_page_as(&app, state.inner(), &tid).await
+}
+
+#[tauri::command]
+pub(crate) async fn chrome_view_active_page_source(
+    app: AppHandle,
+    webview: tauri::Webview,
+    state: State<'_, Arc<AppState>>,
+) -> Result<(), String> {
+    let win_id = window_id_for_webview(&webview, state.inner());
+    hide_menu_popover_now(&app, &win_id);
+    let tid = state
+        .inner
+        .read()
+        .unwrap()
+        .window(&win_id)
+        .and_then(|w| w.active_tab())
+        .filter(|t| t.is_web())
+        .map(|t| t.id.clone())
+        .ok_or_else(|| "No web page active.".to_string())?;
+    open_view_source_for_tab(&app, state.inner(), &win_id, &tid).await
+}
+
+#[tauri::command]
+pub(crate) fn chrome_get_page_source(
+    state: State<'_, Arc<AppState>>,
+    id: String,
+) -> Value {
+    let found = state.view_source_entries.lock().unwrap().get(&id).cloned();
+    match found {
+        Some((url, html)) => json!({ "ok": true, "url": url, "html": html }),
+        None => json!({ "ok": false, "url": "", "html": "" }),
+    }
+}
+
+#[tauri::command]
+pub(crate) fn chrome_hard_reload(
+    app: AppHandle,
+    webview: tauri::Webview,
+    state: State<'_, Arc<AppState>>,
+) -> Result<(), String> {
+    let win_id = window_id_for_webview(&webview, state.inner());
+    let tid = state
+        .inner
+        .read()
+        .unwrap()
+        .window(&win_id)
+        .and_then(|w| w.active_tab())
+        .map(|t| t.id.clone());
+    if let Some(tid) = tid {
+        hard_reload_tab_by_id(&app, state.inner(), &tid)?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub(crate) fn chrome_toggle_site_content_blocker(
+    app: AppHandle,
+    webview: tauri::Webview,
+    state: State<'_, Arc<AppState>>,
+    host: String,
+) -> Result<Value, String> {
+    let clean = host
+        .trim()
+        .trim_start_matches('.')
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    if clean.is_empty() {
+        return Err("Invalid host.".to_string());
+    }
+    let (settings, paused_now) = {
+        let mut guard = state.inner.write().unwrap();
+        let list = &mut guard.browser_settings.content_blocker_allowlist;
+        let paused = if let Some(pos) = list.iter().position(|h| h.eq_ignore_ascii_case(&clean)) {
+            list.remove(pos);
+            false
+        } else {
+            list.push(clean.clone());
+            true
+        };
+        guard.browser_settings.sanitize();
+        (guard.browser_settings.clone(), paused)
+    };
+    save_browser_settings(&state.data_dir, &settings)?;
+    apply_browser_settings_live(&app, state.inner());
+    let win_id = window_id_for_webview(&webview, state.inner());
+    if let Some(tid) = state
+        .inner
+        .read()
+        .unwrap()
+        .window(&win_id)
+        .and_then(|w| w.active_tab())
+        .map(|t| t.id.clone())
+    {
+        let _ = reload_tab_by_id(&app, state.inner(), &tid);
+    }
+    Ok(json!({ "ok": true, "host": clean, "paused": paused_now }))
+}
+
+#[tauri::command]
+pub(crate) fn chrome_close_tabs(
+    app: AppHandle,
+    webview: tauri::Webview,
+    state: State<'_, Arc<AppState>>,
+    tab_ids: Vec<String>,
+) -> Result<ChromeStateSnapshot, String> {
+    let win_id = window_id_for_webview(&webview, state.inner());
+    close_tabs_by_ids(&app, state.inner(), &win_id, &tab_ids)
+}
+
+#[tauri::command]
+pub(crate) fn chrome_pin_tabs(
+    app: AppHandle,
+    webview: tauri::Webview,
+    state: State<'_, Arc<AppState>>,
+    tab_ids: Vec<String>,
+    pinned: bool,
+) -> Result<ChromeStateSnapshot, String> {
+    let win_id = window_id_for_webview(&webview, state.inner());
+    pin_tabs_by_ids(&app, state.inner(), &win_id, &tab_ids, pinned)
+}
+
+#[tauri::command]
+pub(crate) async fn chrome_mute_tabs(
+    app: AppHandle,
+    webview: tauri::Webview,
+    state: State<'_, Arc<AppState>>,
+    tab_ids: Vec<String>,
+    muted: bool,
+) -> Result<ChromeStateSnapshot, String> {
+    let win_id = window_id_for_webview(&webview, state.inner());
+    for tid in &tab_ids {
+        let updated = {
+            let mut guard = state.inner.write().unwrap();
+            guard.tab_by_id_mut(tid).and_then(|t| {
+                if t.is_home() {
+                    None
+                } else {
+                    t.muted = muted;
+                    Some(muted)
+                }
+            })
+        };
+        if let Some(m) = updated {
+            let _ = eval_tab_dispatch(
+                &app,
+                state.inner(),
+                tid,
+                json!({ "type": "SET_TAB_MUTED", "muted": m }),
+                false,
+            )
+            .await;
+        }
+    }
+    let snap = state.snapshot_for_window(&win_id);
+    emit_chrome_state_snapshot_for_window(&app, state.inner(), &win_id, &snap);
+    Ok(snap)
+}
+
+#[tauri::command]
+pub(crate) fn chrome_reload_tabs(
+    app: AppHandle,
+    webview: tauri::Webview,
+    state: State<'_, Arc<AppState>>,
+    tab_ids: Vec<String>,
+) -> Result<ChromeStateSnapshot, String> {
+    let win_id = window_id_for_webview(&webview, state.inner());
+    reload_tabs_by_ids(&app, state.inner(), &win_id, &tab_ids)
+}
+
+#[tauri::command]
+pub(crate) fn chrome_duplicate_tabs(
+    app: AppHandle,
+    webview: tauri::Webview,
+    state: State<'_, Arc<AppState>>,
+    tab_ids: Vec<String>,
+) -> Result<ChromeStateSnapshot, String> {
+    let win_id = window_id_for_webview(&webview, state.inner());
+    duplicate_tabs_by_ids(&app, state.inner(), &win_id, &tab_ids)
+}
+
+#[tauri::command]
+pub(crate) fn chrome_pause_download(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    id: String,
+) -> DownloadsSnapshot {
+    let _ = state.downloads.request_pause(&id);
+    emit_downloads_state(&app, state.inner());
+    state.downloads_snapshot()
+}
+
+#[tauri::command]
+pub(crate) fn chrome_resume_download(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    id: String,
+) -> Result<DownloadsSnapshot, String> {
+    crate::downloader::resume_http_download(app.clone(), state.inner().clone(), id)?;
+    Ok(state.downloads_snapshot())
+}
+
+#[tauri::command]
+pub(crate) async fn chrome_detect_importable_browsers() -> Vec<crate::importer::DetectedBrowser> {
+    tokio::task::spawn_blocking(crate::importer::detect_importable_browsers)
+        .await
+        .unwrap_or_default()
+}
+
+#[tauri::command]
+pub(crate) async fn chrome_import_browser_data(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    browser_id: String,
+    import_bookmarks: bool,
+    import_history: bool,
+) -> Result<crate::importer::ImportReport, String> {
+    let st = state.inner().clone();
+    let report = tokio::task::spawn_blocking(move || {
+        crate::importer::import_browser_data(&st, &browser_id, import_bookmarks, import_history)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    if report.bookmarks_imported > 0 {
+        emit_bookmarks_updated(&app, state.inner());
+    }
+    Ok(report)
+}
+
+#[tauri::command]
+pub(crate) fn chrome_get_updater_state(
+    state: State<'_, Arc<AppState>>,
+) -> crate::updater::UpdaterSnapshot {
+    state.updater.snapshot()
+}
+
+#[tauri::command]
+pub(crate) async fn chrome_check_for_updates(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+) -> Result<crate::updater::UpdaterSnapshot, String> {
+    Ok(crate::updater::check_for_updates(app, state.inner().clone()).await)
+}
+
+#[tauri::command]
+pub(crate) async fn chrome_install_update(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+) -> Result<crate::updater::UpdaterSnapshot, String> {
+    crate::updater::install_available_update(app, state.inner().clone()).await
+}
+
+#[tauri::command]
+pub(crate) fn chrome_set_update_repo(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    repo: String,
+) -> Result<crate::updater::UpdaterSnapshot, String> {
+    let clean = crate::updater::sanitize_github_repo(&repo);
+    if !repo.trim().is_empty() && clean.is_empty() {
+        return Err("Enter a valid GitHub repository like owner/repo.".to_string());
+    }
+    {
+        let mut guard = state.inner.write().unwrap();
+        guard.browser_settings.update_repo = clean.clone();
+        guard.browser_settings.sanitize();
+        let _ = save_browser_settings(&state.data_dir, &guard.browser_settings);
+    }
+    let snap = state.updater.set_repo(&clean);
+    for target in [
+        "browser-bar",
+        "menu-popover",
+        "browser-settings",
+        "browser-about",
+    ] {
+        emit_to_all_windows_chrome(
+            &app,
+            state.inner(),
+            target,
+            "updater-state-changed",
+            snap.clone(),
+        );
+    }
+    Ok(snap)
 }
 
