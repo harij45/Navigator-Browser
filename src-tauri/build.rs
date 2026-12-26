@@ -124,6 +124,7 @@ fn main() {
                 "chrome_sleep_idle_tabs_now",
                 "chrome_toggle_site_info_popover",
                 "chrome_hide_site_info_popover",
+                "chrome_resize_site_info_popover",
                 "chrome_get_site_info",
                 "chrome_show_site_certificate",
                 "chrome_set_site_permission",
