@@ -107,8 +107,32 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<EOF
   <string>public.app-category.productivity</string>
   <key>LSMinimumSystemVersion</key>
   <string>${MIN_MACOS}</string>
+  <key>CFBundleURLTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleTypeRole</key>
+      <string>Viewer</string>
+      <key>CFBundleURLName</key>
+      <string>Web site URL</string>
+      <key>CFBundleURLSchemes</key>
+      <array>
+        <string>http</string>
+        <string>https</string>
+      </array>
+    </dict>
+  </array>
+  <key>NSCameraUsageDescription</key>
+  <string>Navigator requests camera access only when you explicitly grant permission to a website.</string>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>Navigator requests microphone access only when you explicitly grant permission to a website.</string>
+  <key>NSLocationWhenInUseUsageDescription</key>
+  <string>Navigator requests location access only when you explicitly grant permission to a website.</string>
+  <key>NSLocationUsageDescription</key>
+  <string>Navigator requests location access only when you explicitly grant permission to a website.</string>
   <key>NSAppTransportSecurity</key>
   <dict>
+    <key>NSAllowsArbitraryLoadsInWebContent</key>
+    <true/>
     <key>NSAllowsLocalNetworking</key>
     <true/>
   </dict>

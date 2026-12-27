@@ -913,7 +913,7 @@
 
   function renderAboutCardUpdater(snap) {
     if (!snap) return;
-    const ver = snap.currentVersion || '0.1.2';
+    const ver = snap.currentVersion || '0.1.3';
     const isReady = snap.status === 'ready';
     const hasUpdate = snap.status === 'available' || isReady;
     if (openAboutPageBtn) {

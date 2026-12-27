@@ -80,7 +80,7 @@
   }
 
   function buildCopySummary(snap) {
-    const ver = snap?.currentVersion || '0.1.2';
+    const ver = snap?.currentVersion || '0.1.3';
     const arch = compactArch(snap?.arch);
     const engine = snap?.webkitVersion ? `WebKit ${snap.webkitVersion}` : 'WebKit';
     const os = snap?.osLabel || 'macOS';
@@ -91,7 +91,7 @@
     if (!snap) return;
     currentSnap = snap;
 
-    const ver = snap.currentVersion || '0.1.2';
+    const ver = snap.currentVersion || '0.1.3';
     const arch = compactArch(snap.arch);
     if (versionLine) {
       versionLine.textContent = `Version ${ver}`;

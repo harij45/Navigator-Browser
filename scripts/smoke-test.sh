@@ -184,7 +184,7 @@ if command -v node >/dev/null 2>&1; then
       if (!buildRs.includes(`"${cmd}"`)) errs.push(`Missing in src-tauri/build.rs: ${cmd}`);
     }
     const chromeCap = fs.readFileSync("src-tauri/capabilities/chrome.json", "utf8");
-    for (const wv of ["browser-bar*", "menu-popover*", "tab-popover*", "omnibox-popover*", "find-bar*", "download-toast*", "tab-search*"]) {
+    for (const wv of ["browser-bar*", "menu-popover*", "tab-popover*", "omnibox-popover*", "permission-popover*", "find-bar*", "download-toast*", "tab-search*"]) {
       if (!chromeCap.includes(`"${wv}"`)) errs.push(`Missing in src-tauri/capabilities/chrome.json: ${wv}`);
     }
     if (errs.length > 0) {
