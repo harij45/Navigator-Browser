@@ -1,11 +1,14 @@
 use block2::RcBlock;
+use base64::Engine as _;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, Bool};
 use objc2::msg_send;
 use objc2_app_kit::NSView;
 use objc2_foundation::{NSDictionary, NSError, NSPoint, NSRect, NSSize, NSString};
 use objc2_web_kit::WKWebView;
-use std::sync::{Arc, Mutex};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
 
 /// Captures a PNG screenshot of a `WKWebView` using `takeSnapshotWithConfiguration:completionHandler:`.
 ///
@@ -338,6 +341,201 @@ pub fn decode_png_rgba_native(png_bytes: &[u8]) -> Option<(Vec<u8>, u32, u32)> {
     }
 }
 
+fn is_previewable_raster_or_pdf(ext: &str) -> bool {
+    matches!(
+        ext,
+        "png"
+            | "jpg"
+            | "jpeg"
+            | "gif"
+            | "webp"
+            | "heic"
+            | "heif"
+            | "bmp"
+            | "tif"
+            | "tiff"
+            | "ico"
+            | "pdf"
+    )
+}
+
+fn thumbnail_cache() -> &'static Mutex<HashMap<(PathBuf, u64, u32), (String, bool)>> {
+    static CACHE: OnceLock<Mutex<HashMap<(PathBuf, u64, u32), (String, bool)>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+unsafe fn draw_nsimage_to_png_data_url(
+    img: &AnyObject,
+    max_px: u32,
+    crop_square: bool,
+) -> Option<String> {
+    let rep_cls = AnyClass::get(c"NSBitmapImageRep")?;
+    let ctx_cls = AnyClass::get(c"NSGraphicsContext")?;
+    let src_size: NSSize = msg_send![img, size];
+    if !src_size.width.is_finite()
+        || !src_size.height.is_finite()
+        || src_size.width <= 0.0
+        || src_size.height <= 0.0
+    {
+        return None;
+    }
+
+    let max_f = (max_px.clamp(16, 512)) as f64;
+    let (out_w, out_h, draw_rect) = if crop_square {
+        let side = max_f.round().max(16.0);
+        let scale = (side / src_size.width).max(side / src_size.height);
+        let dw = src_size.width * scale;
+        let dh = src_size.height * scale;
+        let dx = (side - dw) * 0.5;
+        let dy = (side - dh) * 0.5;
+        (
+            side as isize,
+            side as isize,
+            NSRect::new(NSPoint::new(dx, dy), NSSize::new(dw, dh)),
+        )
+    } else {
+        let scale = (max_f / src_size.width)
+            .min(max_f / src_size.height)
+            .min(1.0);
+        let w = (src_size.width * scale).round().max(16.0);
+        let h = (src_size.height * scale).round().max(16.0);
+        (
+            w as isize,
+            h as isize,
+            NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(w, h)),
+        )
+    };
+
+    let color_space = NSString::from_str("NSDeviceRGBColorSpace");
+    let alloc_rep: *mut AnyObject = msg_send![rep_cls, alloc];
+    let out_ptr: *mut AnyObject = msg_send![
+        alloc_rep,
+        initWithBitmapDataPlanes: std::ptr::null_mut::<*mut u8>(),
+        pixelsWide: out_w,
+        pixelsHigh: out_h,
+        bitsPerSample: 8isize,
+        samplesPerPixel: 4isize,
+        hasAlpha: Bool::YES,
+        isPlanar: Bool::NO,
+        colorSpaceName: &*color_space,
+        bytesPerRow: 0isize,
+        bitsPerPixel: 0isize
+    ];
+    let out_rep = Retained::from_raw(out_ptr)?;
+    let _: () = msg_send![&*out_rep, setSize: NSSize::new(out_w as f64, out_h as f64)];
+
+    let gfx_ctx: Option<Retained<AnyObject>> =
+        msg_send![ctx_cls, graphicsContextWithBitmapImageRep: &*out_rep];
+    let gfx_ctx = gfx_ctx?;
+
+    let _: () = msg_send![ctx_cls, saveGraphicsState];
+    let _: () = msg_send![ctx_cls, setCurrentContext: &*gfx_ctx];
+    // NSImageInterpolationHigh == 3
+    let _: () = msg_send![&*gfx_ctx, setImageInterpolation: 3usize];
+    let zero_rect = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(0.0, 0.0));
+    // NSCompositingOperationSourceOver == 2
+    let _: () = msg_send![
+        img,
+        drawInRect: draw_rect,
+        fromRect: zero_rect,
+        operation: 2usize,
+        fraction: 1.0f64
+    ];
+    let _: () = msg_send![&*gfx_ctx, flushGraphics];
+    let _: () = msg_send![ctx_cls, restoreGraphicsState];
+
+    let empty_props = NSDictionary::<NSString, AnyObject>::new();
+    // NSBitmapImageFileTypePNG == 4
+    let png_data: Option<Retained<AnyObject>> = msg_send![
+        &*out_rep,
+        representationUsingType: 4usize,
+        properties: &*empty_props
+    ];
+    let png_data = png_data?;
+    let len: usize = msg_send![&*png_data, length];
+    if len == 0 {
+        return None;
+    }
+    let ptr: *const u8 = msg_send![&*png_data, bytes];
+    if ptr.is_null() {
+        return None;
+    }
+    let bytes = std::slice::from_raw_parts(ptr, len);
+    let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
+    Some(format!("data:image/png;base64,{b64}"))
+}
+
+/// Renders a downscaled PNG thumbnail data URL for a local downloaded file.
+/// Returns `(data_url, is_preview)`:
+/// - `is_preview == true` for real image/PDF thumbnails
+/// - `is_preview == false` for native macOS Finder file icons via `NSWorkspace`
+pub fn render_file_thumbnail_data_url_native(
+    path: &Path,
+    max_px: u32,
+) -> Option<(String, bool)> {
+    if !path.is_file() {
+        return None;
+    }
+    let clamped_px = max_px.clamp(32, 480);
+    let mtime = std::fs::metadata(path)
+        .ok()
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let cache_key = (path.to_path_buf(), mtime, clamped_px);
+    if let Some(hit) = thumbnail_cache().lock().unwrap().get(&cache_key).cloned() {
+        return Some(hit);
+    }
+
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+
+    let result = if ext == "svg" {
+        let meta = std::fs::metadata(path).ok()?;
+        if meta.len() <= 512 * 1024 {
+            let bytes = std::fs::read(path).ok()?;
+            let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
+            Some((format!("data:image/svg+xml;base64,{b64}"), true))
+        } else {
+            None
+        }
+    } else if is_previewable_raster_or_pdf(&ext) {
+        unsafe {
+            let img_cls = AnyClass::get(c"NSImage")?;
+            let path_ns = NSString::from_str(&path.to_string_lossy());
+            let alloc: *mut AnyObject = msg_send![img_cls, alloc];
+            let img_ptr: *mut AnyObject = msg_send![alloc, initWithContentsOfFile: &*path_ns];
+            let img = Retained::from_raw(img_ptr)?;
+            let crop_square = clamped_px <= 96 && ext != "pdf";
+            draw_nsimage_to_png_data_url(&img, clamped_px, crop_square).map(|url| (url, true))
+        }
+    } else {
+        unsafe {
+            let ws_cls = AnyClass::get(c"NSWorkspace")?;
+            let ws: Option<Retained<AnyObject>> = msg_send![ws_cls, sharedWorkspace];
+            let ws = ws?;
+            let path_ns = NSString::from_str(&path.to_string_lossy());
+            let icon: Option<Retained<AnyObject>> = msg_send![&*ws, iconForFile: &*path_ns];
+            let icon = icon?;
+            let icon_px = clamped_px.min(128);
+            draw_nsimage_to_png_data_url(&icon, icon_px, false).map(|url| (url, false))
+        }
+    };
+
+    if let Some(ref val) = result {
+        let mut cache = thumbnail_cache().lock().unwrap();
+        if cache.len() >= 128 {
+            cache.clear();
+        }
+        cache.insert(cache_key, val.clone());
+    }
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -409,5 +607,48 @@ mod tests {
         let (rgba, w, h) = decode_png_rgba_native(icon_bytes).expect("decoded app icon");
         assert_eq!((w, h), (256, 256));
         assert_eq!(rgba.len(), (w * h * 4) as usize);
+    }
+
+    #[test]
+    fn renders_image_and_finder_icon_thumbnails() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "navigator_thumb_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::create_dir_all(&tmp_dir);
+
+        // 1. Wide PNG image: row icon (64px) should square-crop to 64x64, preview (360px) keeps aspect ratio.
+        let png_path = tmp_dir.join("wide.png");
+        let png_bytes = unsafe { make_solid_png(160, 80, 40, 140, 220) };
+        std::fs::write(&png_path, &png_bytes).expect("write png");
+
+        let (row_url, row_is_preview) =
+            render_file_thumbnail_data_url_native(&png_path, 64).expect("row thumb");
+        assert!(row_is_preview);
+        assert!(row_url.starts_with("data:image/png;base64,"));
+        let row_raw = base64::engine::general_purpose::STANDARD
+            .decode(row_url.trim_start_matches("data:image/png;base64,"))
+            .expect("decode row b64");
+        let (_, rw, rh) = decode_png_rgba_native(&row_raw).expect("decode row png");
+        assert_eq!((rw, rh), (64, 64));
+
+        let (prev_url, prev_is_preview) =
+            render_file_thumbnail_data_url_native(&png_path, 360).expect("preview thumb");
+        assert!(prev_is_preview);
+        let prev_raw = base64::engine::general_purpose::STANDARD
+            .decode(prev_url.trim_start_matches("data:image/png;base64,"))
+            .expect("decode prev b64");
+        let (_, pw, ph) = decode_png_rgba_native(&prev_raw).expect("decode prev png");
+        assert_eq!((pw, ph), (160, 80));
+
+        // 2. Non-image file falls back to native macOS Finder icon (is_preview = false).
+        let txt_path = tmp_dir.join("notes.txt");
+        std::fs::write(&txt_path, b"hello").expect("write txt");
+        let (icon_url, icon_is_preview) =
+            render_file_thumbnail_data_url_native(&txt_path, 64).expect("finder icon");
+        assert!(!icon_is_preview);
+        assert!(icon_url.starts_with("data:image/png;base64,"));
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }

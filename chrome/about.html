@@ -5,131 +5,83 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>About Navigator</title>
   <link rel="stylesheet" href="styles/tokens.css" />
-  <link rel="stylesheet" href="styles/popovers.css" />
   <link rel="stylesheet" href="styles/pages.css" />
-  <link rel="stylesheet" href="styles/overrides.css" />
-  <link rel="stylesheet" href="styles/light-theme.css" />
-  <script src="lib/theme.js"></script>
 </head>
-<body class="internal-page-body">
-  <div class="internal-page-shell">
-    <header class="internal-page-header">
-      <div class="internal-header-inner">
-        <div class="internal-title-group">
-          <button type="button" class="dl-win-btn" id="aboutBackToSettingsBtn" title="Back to Settings" aria-label="Back to Settings">
-            ← Settings
-          </button>
-          <h1 class="internal-page-title">About Navigator</h1>
-          <span class="settings-toast-pill" id="aboutToast" hidden></span>
+<body class="about-win-body">
+  <div class="about-win-shell">
+    <div class="about-win-dragbar" data-tauri-drag-region></div>
+
+    <main class="about-win-main" data-tauri-drag-region>
+      <header class="about-win-hero" data-tauri-drag-region>
+        <div class="about-win-icon-wrap" data-tauri-drag-region>
+          <img src="assets/app-icon.png" alt="Navigator" class="about-win-icon" width="64" height="64" draggable="false" />
         </div>
-      </div>
-    </header>
 
-    <main class="internal-page-scroll">
-      <div class="internal-page-content settings-content about-content">
-        <!-- HERO CARD -->
-        <section class="about-hero-card">
-          <img src="assets/app-icon.png" alt="Navigator" class="about-hero-icon" width="64" height="64" />
-          <div class="about-hero-copy">
-            <div class="about-hero-title-row">
-              <h2 class="about-hero-name">Navigator</h2>
-              <span class="about-version-pill" id="aboutVersionBadge">Version 0.1.2</span>
-            </div>
-            <p class="about-hero-tagline">Fast, lightweight native macOS desktop browser powered by Rust, Tauri, and WebKit.</p>
+        <div class="about-win-identity" data-tauri-drag-region>
+          <h1 class="about-win-name" data-tauri-drag-region>Navigator</h1>
+          <div class="about-win-meta-row">
+            <span class="about-win-version" id="aboutVersionLine">Version 0.1.2</span>
+            <span class="about-win-arch-badge" id="aboutArchBadge" hidden>Apple Silicon</span>
           </div>
-        </section>
+        </div>
 
-        <!-- SOFTWARE UPDATE -->
-        <section class="settings-group">
-          <div class="settings-group-label">Software Update</div>
-          <div class="settings-card">
-            <div class="settings-row settings-row-block">
-              <div class="about-update-head">
-                <div class="about-update-copy">
-                  <div class="about-update-title-row">
-                    <span class="about-update-dot" id="aboutUpdateDot" aria-hidden="true"></span>
-                    <span class="settings-row-title" id="aboutUpdateTitle">Check for updates</span>
-                  </div>
-                  <div class="settings-row-desc" id="aboutUpdateDesc">Keep Navigator up to date with the latest features and fixes.</div>
-                </div>
-                <div class="settings-row-actions">
-                  <button type="button" class="dl-win-btn primary" id="aboutInstallBtn" hidden>Download &amp; Install</button>
-                  <button type="button" class="dl-win-btn primary" id="aboutCheckBtn">Check for Updates</button>
-                </div>
-              </div>
+        <button type="button" class="about-win-copy-btn" id="aboutCopyBtn" title="Copy version and system details">
+          <svg class="about-win-copy-icon" id="aboutCopyIcon" width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <rect x="5.25" y="5.25" width="8.5" height="8.5" rx="2" stroke="currentColor" stroke-width="1.4" />
+            <path d="M10.75 5.25V3.75C10.75 2.92 10.08 2.25 9.25 2.25H3.75C2.92 2.25 2.25 2.92 2.25 3.75V9.25C2.25 10.08 2.92 10.75 3.75 10.75H5.25" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
+          </svg>
+          <span id="aboutCopyLabel">Copy Info</span>
+        </button>
+      </header>
 
-              <div class="about-progress-wrap" id="aboutProgressWrap" hidden>
-                <div class="about-progress-track">
-                  <div class="about-progress-fill" id="aboutProgressFill"></div>
-                </div>
-                <div class="about-progress-meta" id="aboutProgressMeta">Downloading…</div>
-              </div>
+      <section class="about-win-update-card" aria-label="Software updates">
+        <div class="about-win-update-row">
+          <div class="about-win-status-badge status-checking" id="aboutStatusBadge" aria-hidden="true"></div>
 
-              <div class="about-release-notes" id="aboutReleaseNotes" hidden>
-                <div class="about-release-notes-label">What's new</div>
-                <pre class="about-release-notes-body" id="aboutReleaseNotesBody"></pre>
-              </div>
+          <div class="about-win-status-copy">
+            <div class="about-win-status-title-row">
+              <span class="about-win-status-text" id="aboutUpdateStatus">Checking for updates…</span>
+              <button type="button" class="about-win-link" id="aboutNotesToggle" hidden>What's new</button>
             </div>
+            <div class="about-win-status-sub" id="aboutUpdateSub">Contacting update server…</div>
           </div>
-        </section>
 
-        <!-- APP & SYSTEM INFO -->
-        <section class="settings-group">
-          <div class="settings-group-label">Application Info</div>
-          <div class="settings-card">
-            <div class="settings-row">
-              <div class="settings-row-copy">
-                <div class="settings-row-title">Version</div>
-              </div>
-              <div class="about-info-val" id="aboutInfoVersion">0.1.2</div>
-            </div>
-
-            <div class="settings-row">
-              <div class="settings-row-copy">
-                <div class="settings-row-title">Architecture</div>
-              </div>
-              <div class="about-info-val" id="aboutInfoArch">—</div>
-            </div>
-
-            <div class="settings-row">
-              <div class="settings-row-copy">
-                <div class="settings-row-title">Operating System</div>
-              </div>
-              <div class="about-info-val" id="aboutInfoOs">—</div>
-            </div>
-
-            <div class="settings-row">
-              <div class="settings-row-copy">
-                <div class="settings-row-title">Browser Engine</div>
-              </div>
-              <div class="about-info-val" id="aboutInfoEngine">WebKit</div>
-            </div>
-
-            <div class="settings-row">
-              <div class="settings-row-copy">
-                <div class="settings-row-title">Build Type</div>
-              </div>
-              <div class="about-info-val" id="aboutInfoBundle">—</div>
-            </div>
-
-            <div class="settings-row">
-              <div class="settings-row-copy">
-                <div class="settings-row-title">Data Folder</div>
-                <div class="settings-row-desc settings-path-desc" id="aboutInfoDataDir">—</div>
-              </div>
-              <button type="button" class="dl-win-btn" id="aboutRevealDataBtn">Reveal in Finder</button>
-            </div>
-
-            <div class="settings-row">
-              <div class="settings-row-copy">
-                <div class="settings-row-title">Copyright</div>
-              </div>
-              <div class="about-info-val">Copyright © 2026 Navigator</div>
-            </div>
+          <div class="about-win-actions">
+            <span class="about-win-pct-pill" id="aboutPctPill" hidden>0%</span>
+            <button type="button" class="about-win-btn" id="aboutActionBtn">Check for Updates</button>
           </div>
-        </section>
-      </div>
+        </div>
+
+        <div class="about-win-progress-wrap" id="aboutProgressWrap" hidden>
+          <div class="about-win-progress-track">
+            <div class="about-win-progress-fill" id="aboutProgressFill"></div>
+          </div>
+          <div class="about-win-progress-meta" id="aboutProgressMeta"></div>
+        </div>
+
+        <div class="about-win-notes-drawer" id="aboutReleaseNotes" hidden>
+          <pre class="about-win-notes-body" id="aboutReleaseNotesBody"></pre>
+        </div>
+      </section>
     </main>
+
+    <footer class="about-win-footer">
+      <div class="about-win-footer-specs">
+        <span class="about-win-spec" id="aboutEngineSpec">WebKit</span>
+        <span class="about-win-footer-sep" aria-hidden="true">·</span>
+        <span class="about-win-spec" id="aboutOsSpec">macOS</span>
+      </div>
+      <div class="about-win-footer-right">
+        <button type="button" class="about-win-footer-link" id="aboutRevealDataBtn" title="Reveal Navigator profile folder in Finder">
+          <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M2 4.5C2 3.67 2.67 3 3.5 3H6.2C6.64 3 7.06 3.19 7.34 3.53L8.06 4.37C8.25 4.6 8.53 4.73 8.82 4.73H12.5C13.33 4.73 14 5.4 14 6.23V11.5C14 12.33 13.33 13 12.5 13H3.5C2.67 13 2 12.33 2 11.5V4.5Z" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round" />
+          </svg>
+          <span>Data Folder</span>
+        </button>
+        <span class="about-win-footer-sep" aria-hidden="true">·</span>
+        <span class="about-win-footer-copy">© 2026 Navigator</span>
+      </div>
+    </footer>
   </div>
   <script src="about.js"></script>
 </body>

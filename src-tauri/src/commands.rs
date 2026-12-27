@@ -26,7 +26,15 @@ pub(crate) fn chrome_new_tab(
     state: State<'_, Arc<AppState>>,
 ) -> ChromeStateSnapshot {
     let win_id = window_id_for_webview(&webview, state.inner());
-    create_new_home_tab_in_window(&app, state.inner(), &win_id)
+    let snap = create_new_home_tab_in_window(&app, state.inner(), &win_id);
+    let bar_lbl = win_wv_label(&win_id, "browser-bar");
+    if webview.label() != bar_lbl {
+        if let Some(bar) = app.get_webview(&bar_lbl) {
+            let _ = bar.set_focus();
+        }
+        let _ = app.emit_to(&bar_lbl, "focus-url", ());
+    }
+    snap
 }
 
 pub(crate) fn validate_launch_window_url(raw: &str) -> Result<String, String> {
@@ -775,7 +783,10 @@ pub(crate) fn chrome_open_internal_page(
         "history" | "navigator://history" => InternalPage::History,
         "bookmarks" | "navigator://bookmarks" => InternalPage::Bookmarks,
         "passwords" | "navigator://passwords" => InternalPage::Passwords,
-        "about" | "navigator://about" => InternalPage::About,
+        "about" | "navigator://about" => {
+            open_or_focus_about_window(&app, state.inner(), false)?;
+            return Ok(state.snapshot_for_window(&win_id));
+        }
         "extensions" | "navigator://extensions" => InternalPage::Extensions,
         "settings" | "navigator://settings" => InternalPage::Settings,
         _ => return Err("Unknown internal page.".to_string()),
@@ -889,7 +900,6 @@ pub(crate) fn chrome_toggle_tab_pip(
         }
     };
     if let Some(tid) = target_id {
-        auto_pip_tabs().lock().unwrap().remove(&tid);
         if let Some(wv) = app.get_webview(&tid) {
             crate::native::toggle_picture_in_picture_native(&wv);
         }
@@ -929,50 +939,6 @@ pub(crate) fn chrome_hide_tab_popover(
     hide_tab_popover_now(&app, &win_id);
 }
 
-pub(crate) fn schedule_tab_popover_hide_check(
-    app: AppHandle,
-    win_id: String,
-    expected_gen: u64,
-    delay_ms: u64,
-) {
-    tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
-        let still_candidate = {
-            let map = tab_popover_map().lock().unwrap();
-            map.get(&win_id).is_some_and(|st| {
-                st.hide_gen == expected_gen && !st.home_hovered && !st.popover_hovered && st.visible
-            })
-        };
-        if !still_candidate {
-            return;
-        }
-        let cursor_in_popover = if let Some(pop) = app.get_webview(&win_wv_label(&win_id, "tab-popover")) {
-            crate::native::is_cursor_inside_webview_native(&pop, 4.0, 2.0, 2.0)
-                .await
-                .unwrap_or(false)
-        } else {
-            false
-        };
-        if cursor_in_popover {
-            schedule_tab_popover_hide_check(app, win_id, expected_gen, 160);
-            return;
-        }
-        let should_hide = {
-            let map = tab_popover_map().lock().unwrap();
-            map.get(&win_id).is_some_and(|st| {
-                st.hide_gen == expected_gen && !st.home_hovered && !st.popover_hovered && st.visible
-            })
-        };
-        if should_hide {
-            let app_main = app.clone();
-            let wid_main = win_id.clone();
-            let _ = app.run_on_main_thread(move || {
-                hide_tab_popover_now(&app_main, &wid_main);
-            });
-        }
-    });
-}
-
 #[tauri::command]
 pub(crate) fn chrome_tab_popover_hover(
     app: AppHandle,
@@ -982,8 +948,7 @@ pub(crate) fn chrome_tab_popover_hover(
     hovered: bool,
 ) {
     let win_id = window_id_for_webview(&webview, state.inner());
-    let is_home = source != "popover";
-    let maybe_gen = {
+    let is_visible = {
         let mut map = tab_popover_map().lock().unwrap();
         let st = map.entry(win_id.clone()).or_default();
         if source == "popover" {
@@ -992,15 +957,10 @@ pub(crate) fn chrome_tab_popover_hover(
             st.home_hovered = hovered;
         }
         st.hide_gen = st.hide_gen.wrapping_add(1);
-        if !st.home_hovered && !st.popover_hovered && st.visible {
-            Some(st.hide_gen)
-        } else {
-            None
-        }
+        st.visible
     };
-    if let Some(expected_gen) = maybe_gen {
-        let delay_ms = if is_home { 340 } else { 200 };
-        schedule_tab_popover_hide_check(app, win_id, expected_gen, delay_ms);
+    if is_visible && !hovered {
+        ensure_hover_popover_watchdog(app, win_id, HoverPopoverKind::TabPopover);
     }
 }
 
@@ -1533,6 +1493,23 @@ pub(crate) fn chrome_close_find_bar(
     hide_find_bar_now(&app, state.inner(), &win_id);
 }
 
+#[derive(Default, Clone)]
+struct PdfFindState {
+    query: String,
+    match_pages: Vec<usize>,
+    active_idx: usize,
+}
+
+fn pdf_find_state_map() -> &'static std::sync::Mutex<HashMap<String, PdfFindState>> {
+    static MAP: std::sync::OnceLock<std::sync::Mutex<HashMap<String, PdfFindState>>> =
+        std::sync::OnceLock::new();
+    MAP.get_or_init(|| std::sync::Mutex::new(HashMap::new()))
+}
+
+pub(crate) fn clear_pdf_find_state_for_window(win_id: &str) {
+    pdf_find_state_map().lock().unwrap().remove(win_id);
+}
+
 #[tauri::command]
 pub(crate) async fn chrome_find_in_page(
     app: AppHandle,
@@ -1559,6 +1536,83 @@ pub(crate) async fn chrome_find_in_page(
     let Some(id) = tab_id else {
         return Ok(json!({ "ok": true, "total": 0, "activeIndex": 0 }));
     };
+
+    let tab_is_pdf = {
+        let guard = state.inner.read().unwrap();
+        guard
+            .tab_by_id(&id)
+            .filter(|t| t.is_web())
+            .is_some_and(|t| is_tab_pdf_viewer_target(&t.id, &t.url))
+    };
+
+    if tab_is_pdf {
+        let trimmed = query.trim().to_string();
+        if trimmed.is_empty() {
+            clear_pdf_find_state_for_window(&win_id);
+            if let Some(wv) = app.get_webview(&id) {
+                let _ = crate::native::find_in_pdf_webview_native(&wv, String::new(), false);
+            }
+            return Ok(json!({ "ok": true, "total": 0, "activeIndex": 0 }));
+        }
+        let matches = match resolve_active_pdf_working_path(&app, state.inner(), &win_id).await {
+            Ok((_, _, path, _)) => {
+                let q_c = trimmed.clone();
+                tokio::task::spawn_blocking(move || {
+                    crate::native::search_pdf_text_native(&path, &q_c, 200)
+                })
+                .await
+                .ok()
+                .and_then(|r| r.ok())
+                .unwrap_or_default()
+            }
+            Err(_) => Vec::new(),
+        };
+        let pages: Vec<usize> = matches.iter().map(|m| m.page).collect();
+        let total = pages.len();
+        let first_page = pages.first().copied();
+        {
+            let mut map = pdf_find_state_map().lock().unwrap();
+            map.insert(
+                win_id.clone(),
+                PdfFindState {
+                    query: trimmed.clone(),
+                    match_pages: pages,
+                    active_idx: 0,
+                },
+            );
+        }
+        if let Some(wv) = app.get_webview(&id) {
+            let found = tokio::time::timeout(
+                std::time::Duration::from_secs(2),
+                crate::native::find_in_pdf_webview_native(&wv, trimmed.clone(), false),
+            )
+            .await
+            .ok()
+            .and_then(|r| r.ok())
+            .unwrap_or(false);
+            if total == 0 && !found {
+                return Ok(json!({ "ok": true, "total": 0, "activeIndex": 0 }));
+            }
+        }
+        if let Some(pg) = first_page {
+            let _ = app.emit_to(
+                win_wv_label(&win_id, "pdf-viewer-bar"),
+                "pdf-viewer-page",
+                json!({ "page": pg }),
+            );
+            let _ = app.emit_to(
+                win_wv_label(&win_id, "pdf-viewer-sidebar"),
+                "pdf-viewer-page",
+                json!({ "page": pg }),
+            );
+        }
+        return Ok(json!({
+            "ok": true,
+            "total": total,
+            "activeIndex": if total > 0 { 1 } else { 0 }
+        }));
+    }
+
     eval_tab_dispatch(
         &app,
         state.inner(),
@@ -1585,6 +1639,64 @@ pub(crate) async fn chrome_find_step(
     let Some(id) = tab_id else {
         return Ok(json!({ "ok": true, "total": 0, "activeIndex": 0 }));
     };
+
+    let tab_is_pdf = {
+        let guard = state.inner.read().unwrap();
+        guard
+            .tab_by_id(&id)
+            .filter(|t| t.is_web())
+            .is_some_and(|t| is_tab_pdf_viewer_target(&t.id, &t.url))
+    };
+
+    if tab_is_pdf {
+        let backwards = delta < 0;
+        let step_info = {
+            let mut map = pdf_find_state_map().lock().unwrap();
+            map.get_mut(&win_id).map(|st| {
+                let total = st.match_pages.len();
+                if total > 0 {
+                    st.active_idx = if backwards {
+                        (st.active_idx + total - 1) % total
+                    } else {
+                        (st.active_idx + 1) % total
+                    };
+                }
+                let pg = st.match_pages.get(st.active_idx).copied();
+                (st.query.clone(), total, st.active_idx, pg)
+            })
+        };
+        let Some((query, total, active_idx, page_opt)) = step_info else {
+            return Ok(json!({ "ok": true, "total": 0, "activeIndex": 0 }));
+        };
+        if query.is_empty() || total == 0 {
+            return Ok(json!({ "ok": true, "total": 0, "activeIndex": 0 }));
+        }
+        if let Some(wv) = app.get_webview(&id) {
+            let _ = tokio::time::timeout(
+                std::time::Duration::from_secs(2),
+                crate::native::find_in_pdf_webview_native(&wv, query, backwards),
+            )
+            .await;
+        }
+        if let Some(pg) = page_opt {
+            let _ = app.emit_to(
+                win_wv_label(&win_id, "pdf-viewer-bar"),
+                "pdf-viewer-page",
+                json!({ "page": pg }),
+            );
+            let _ = app.emit_to(
+                win_wv_label(&win_id, "pdf-viewer-sidebar"),
+                "pdf-viewer-page",
+                json!({ "page": pg }),
+            );
+        }
+        return Ok(json!({
+            "ok": true,
+            "total": total,
+            "activeIndex": active_idx + 1
+        }));
+    }
+
     eval_tab_dispatch(
         &app,
         state.inner(),
@@ -1631,7 +1743,321 @@ pub(crate) fn chrome_clear_history(
 #[tauri::command]
 pub(crate) fn chrome_get_bookmarks(state: State<'_, Arc<AppState>>, query: Option<String>) -> Value {
     let entries = state.bookmarks.list(query.as_deref());
-    json!({ "entries": entries })
+    let folders = state.bookmarks.list_folders();
+    json!({ "entries": entries, "folders": folders })
+}
+
+#[tauri::command]
+pub(crate) fn chrome_create_bookmark_folder(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    name: String,
+) -> Result<Value, String> {
+    let folder = state.bookmarks.create_folder(&name)?;
+    let folders = state.bookmarks.list_folders();
+    emit_bookmarks_updated(&app, state.inner());
+    emit_chrome_state_all_windows(&app, state.inner());
+    Ok(json!({ "ok": true, "folder": folder, "folders": folders }))
+}
+
+#[tauri::command]
+pub(crate) fn chrome_rename_bookmark_folder(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    old_name: String,
+    new_name: String,
+) -> Result<Value, String> {
+    let (folder, updated) = state.bookmarks.rename_folder(&old_name, &new_name)?;
+    let folders = state.bookmarks.list_folders();
+    emit_bookmarks_updated(&app, state.inner());
+    emit_chrome_state_all_windows(&app, state.inner());
+    Ok(json!({ "ok": true, "folder": folder, "updated": updated, "folders": folders }))
+}
+
+#[tauri::command]
+pub(crate) fn chrome_delete_bookmark_folder(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    name: String,
+    delete_bookmarks: Option<bool>,
+) -> Result<Value, String> {
+    let affected = state
+        .bookmarks
+        .delete_folder(&name, delete_bookmarks.unwrap_or(false))?;
+    let folders = state.bookmarks.list_folders();
+    emit_bookmarks_updated(&app, state.inner());
+    emit_chrome_state_all_windows(&app, state.inner());
+    Ok(json!({ "ok": true, "affected": affected, "folders": folders }))
+}
+
+#[tauri::command]
+pub(crate) fn chrome_move_bookmark(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    id: String,
+    folder: String,
+) -> Result<Value, String> {
+    let entry = state.bookmarks.move_to_folder(&id, &folder)?;
+    emit_bookmarks_updated(&app, state.inner());
+    emit_chrome_state_all_windows(&app, state.inner());
+    Ok(json!({ "ok": true, "entry": entry }))
+}
+
+#[tauri::command]
+pub(crate) fn chrome_set_bookmark_folders(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    url: String,
+    title: Option<String>,
+    favicon: Option<String>,
+    folders: Vec<String>,
+) -> Result<Value, String> {
+    let entries = state
+        .bookmarks
+        .set_url_folders(&url, title.as_deref(), favicon, &folders)?;
+    let all_folders = state.bookmarks.list_folders();
+    emit_bookmarks_updated(&app, state.inner());
+    emit_chrome_state_all_windows(&app, state.inner());
+    Ok(json!({ "ok": true, "entries": entries, "folders": all_folders }))
+}
+
+#[tauri::command]
+pub(crate) fn chrome_bulk_bookmarks_action(
+    app: AppHandle,
+    webview: tauri::Webview,
+    state: State<'_, Arc<AppState>>,
+    action: String,
+    ids: Vec<String>,
+    folder: Option<String>,
+) -> Result<Value, String> {
+    let win_id = window_id_for_webview(&webview, state.inner());
+    let id_set: std::collections::HashSet<String> = ids.into_iter().collect();
+    if id_set.is_empty() {
+        return Ok(json!({ "ok": true, "affected": 0 }));
+    }
+    let all_entries = state.bookmarks.list(None);
+    let selected: Vec<_> = all_entries
+        .into_iter()
+        .filter(|b| id_set.contains(&b.id))
+        .collect();
+    let mut affected = 0usize;
+
+    match action.trim() {
+        "delete" => {
+            for b in &selected {
+                if state.bookmarks.remove(&b.id) {
+                    affected += 1;
+                }
+            }
+            emit_bookmarks_updated(&app, state.inner());
+            emit_chrome_state_all_windows(&app, state.inner());
+        }
+        "move" => {
+            let target = folder.as_deref().unwrap_or("Bookmarks");
+            for b in &selected {
+                if state.bookmarks.move_to_folder(&b.id, target).is_ok() {
+                    affected += 1;
+                }
+            }
+            emit_bookmarks_updated(&app, state.inner());
+            emit_chrome_state_all_windows(&app, state.inner());
+        }
+        "copy" => {
+            let target = folder.as_deref().unwrap_or("Bookmarks");
+            for b in &selected {
+                if state
+                    .bookmarks
+                    .add(&b.url, Some(&b.title), b.favicon.clone(), Some(target))
+                    .is_ok()
+                {
+                    affected += 1;
+                }
+            }
+            emit_bookmarks_updated(&app, state.inner());
+            emit_chrome_state_all_windows(&app, state.inner());
+        }
+        "open" => {
+            let mut after = state
+                .inner
+                .read()
+                .unwrap()
+                .window(&win_id)
+                .and_then(|w| w.active_tab_id.clone());
+            for (idx, b) in selected.into_iter().take(20).enumerate() {
+                if let Ok(new_id) = open_url_in_new_tab_in_window(
+                    &app,
+                    state.inner(),
+                    &win_id,
+                    &b.url,
+                    idx == 0,
+                    after.as_deref(),
+                ) {
+                    after = Some(new_id);
+                    affected += 1;
+                }
+            }
+        }
+        _ => return Err("Unknown bulk bookmark action.".to_string()),
+    }
+
+    Ok(json!({ "ok": true, "affected": affected }))
+}
+
+#[tauri::command]
+pub(crate) async fn chrome_show_bookmark_folder_menu(
+    app: AppHandle,
+    webview: tauri::Webview,
+    state: State<'_, Arc<AppState>>,
+    folder: String,
+    anchor_x: Option<f64>,
+) -> Result<Option<ChromeStateSnapshot>, String> {
+    let win_id = window_id_for_webview(&webview, state.inner());
+    let root_folder = crate::storage::normalize_bookmark_folder(&folder);
+    if root_folder.is_empty() {
+        return Ok(None);
+    }
+    let all_entries = state.bookmarks.list(None);
+    let all_folders = state.bookmarks.list_folders();
+    let items: Vec<crate::native::BookmarkFolderMenuItem> = all_entries
+        .iter()
+        .map(|b| crate::native::BookmarkFolderMenuItem {
+            title: b.title.clone(),
+            url: b.url.clone(),
+            folder: crate::storage::normalize_bookmark_folder(&b.folder),
+        })
+        .collect();
+
+    let rx = crate::native::show_bookmark_folder_menu_native(
+        &webview,
+        root_folder,
+        items,
+        all_folders,
+        anchor_x,
+    );
+    let Some(action) = rx.await.ok().flatten() else {
+        return Ok(None);
+    };
+
+    match action {
+        crate::native::BookmarkFolderMenuAction::OpenUrl { url, new_tab } => {
+            if new_tab {
+                let after = state
+                    .inner
+                    .read()
+                    .unwrap()
+                    .window(&win_id)
+                    .and_then(|w| w.active_tab_id.clone());
+                let _ = open_url_in_new_tab_in_window(
+                    &app,
+                    state.inner(),
+                    &win_id,
+                    &url,
+                    true,
+                    after.as_deref(),
+                )?;
+                Ok(Some(state.snapshot_for_window(&win_id)))
+            } else {
+                let snap = navigate_input_in_window(&app, state.inner(), &win_id, url)?;
+                Ok(Some(snap))
+            }
+        }
+        crate::native::BookmarkFolderMenuAction::OpenAllInFolder(target_folder) => {
+            let norm = crate::storage::normalize_bookmark_folder(&target_folder);
+            let prefix = format!("{norm}/");
+            let urls: Vec<String> = all_entries
+                .into_iter()
+                .filter(|b| {
+                    let f = crate::storage::normalize_bookmark_folder(&b.folder);
+                    f == norm || f.starts_with(&prefix)
+                })
+                .map(|b| b.url)
+                .take(20)
+                .collect();
+            let mut after = state
+                .inner
+                .read()
+                .unwrap()
+                .window(&win_id)
+                .and_then(|w| w.active_tab_id.clone());
+            for (idx, u) in urls.into_iter().enumerate() {
+                if let Ok(new_id) = open_url_in_new_tab_in_window(
+                    &app,
+                    state.inner(),
+                    &win_id,
+                    &u,
+                    idx == 0,
+                    after.as_deref(),
+                ) {
+                    after = Some(new_id);
+                }
+            }
+            Ok(Some(state.snapshot_for_window(&win_id)))
+        }
+    }
+}
+
+#[tauri::command]
+pub(crate) async fn chrome_show_bookmark_picker_menu(
+    app: AppHandle,
+    webview: tauri::Webview,
+    state: State<'_, Arc<AppState>>,
+) -> Result<Option<ChromeStateSnapshot>, String> {
+    let win_id = window_id_for_webview(&webview, state.inner());
+    let active_web = {
+        let guard = state.inner.read().unwrap();
+        guard
+            .window(&win_id)
+            .and_then(|w| w.active_tab())
+            .filter(|t| t.is_web())
+            .cloned()
+    };
+    let Some(tab) = active_web else {
+        return Ok(None);
+    };
+    let is_bookmarked = state.bookmarks.is_bookmarked(&tab.url);
+    let current_folder = state.bookmarks.folder_for_url(&tab.url);
+    let folders = state.bookmarks.list_folders();
+
+    let rx = crate::native::show_bookmark_folder_picker_native(
+        &webview,
+        current_folder,
+        folders,
+        is_bookmarked,
+    );
+    let Some(action) = rx.await.ok().flatten() else {
+        return Ok(None);
+    };
+
+    match action {
+        crate::native::BookmarkPickerAction::SaveToFolder(folder) => {
+            let folder_opt = if folder.trim().is_empty() {
+                None
+            } else {
+                Some(folder.as_str())
+            };
+            let _ = state
+                .bookmarks
+                .add(&tab.url, Some(&tab.title), tab.favicon, folder_opt)?;
+            emit_bookmarks_updated(&app, state.inner());
+            emit_chrome_state_all_windows(&app, state.inner());
+            Ok(Some(state.snapshot_for_window(&win_id)))
+        }
+        crate::native::BookmarkPickerAction::RemoveBookmark => {
+            let _ = state.bookmarks.remove(&tab.url);
+            emit_bookmarks_updated(&app, state.inner());
+            emit_chrome_state_all_windows(&app, state.inner());
+            Ok(Some(state.snapshot_for_window(&win_id)))
+        }
+        crate::native::BookmarkPickerAction::ManageBookmarks => {
+            let snap = open_or_focus_internal_page_in_window(
+                &app,
+                state.inner(),
+                &win_id,
+                InternalPage::Bookmarks,
+            )?;
+            Ok(Some(snap))
+        }
+    }
 }
 
 #[tauri::command]
@@ -1734,6 +2160,8 @@ pub(crate) fn chrome_remove_site_permission(
     permission: String,
 ) -> Value {
     let removed = state.site_permissions.remove(&origin, &permission);
+    crate::native::clear_session_permission(&origin, &permission);
+    sync_open_tabs_permission_state(&app, state.inner(), &origin, &permission);
     let rules = state.site_permissions.list();
     emit_to_all_windows_chrome(
         &app,
@@ -1754,6 +2182,39 @@ pub(crate) fn chrome_reveal_data_folder(state: State<'_, Arc<AppState>>) -> Resu
 #[tauri::command]
 pub(crate) fn chrome_get_downloads(state: State<'_, Arc<AppState>>) -> DownloadsSnapshot {
     state.downloads_snapshot()
+}
+
+#[tauri::command]
+pub(crate) async fn chrome_get_download_thumbnail(
+    state: State<'_, Arc<AppState>>,
+    id: String,
+    size: Option<u32>,
+) -> Result<Value, String> {
+    let target_id = id.trim();
+    if target_id.is_empty() {
+        return Ok(json!({ "ok": false }));
+    }
+    let path_opt = state
+        .downloads_snapshot()
+        .items
+        .into_iter()
+        .find(|item| item.id == target_id)
+        .map(|item| PathBuf::from(item.path));
+    let Some(path) = path_opt else {
+        return Ok(json!({ "ok": false }));
+    };
+    let max_px = size.unwrap_or(64).clamp(32, 480);
+    let rendered = tokio::task::spawn_blocking(move || {
+        crate::native::render_file_thumbnail_data_url_native(&path, max_px)
+    })
+    .await
+    .ok()
+    .flatten();
+    if let Some((data_url, is_preview)) = rendered {
+        Ok(json!({ "ok": true, "dataUrl": data_url, "isPreview": is_preview }))
+    } else {
+        Ok(json!({ "ok": false }))
+    }
 }
 
 #[tauri::command]
@@ -2092,6 +2553,15 @@ pub(crate) fn chrome_clear_home_background(
 }
 
 #[tauri::command]
+pub(crate) async fn chrome_fetch_shortcut_icon(
+    state: State<'_, Arc<AppState>>,
+    url: String,
+) -> Result<crate::shortcut_icons::ShortcutIconResult, String> {
+    let data_dir = state.data_dir.clone();
+    Ok(crate::shortcut_icons::fetch_shortcut_icon(&data_dir, &url).await)
+}
+
+#[tauri::command]
 pub(crate) async fn chrome_reset_browser_data(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
@@ -2104,6 +2574,7 @@ pub(crate) async fn chrome_reset_browser_data(
         .unwrap_or(false);
     state.history.clear(None);
     state.site_permissions.clear_all();
+    crate::native::clear_all_session_permissions();
     crate::storage::clear_session(&state.data_dir);
     emit_to_all_windows_chrome(&app, state.inner(), "browser-history", "history-updated", ());
     emit_to_all_windows_chrome(
@@ -2344,7 +2815,7 @@ pub(crate) async fn chrome_show_tab_context_menu(
     selected_tab_ids: Option<Vec<String>>,
 ) -> Result<ChromeStateSnapshot, String> {
     let tid = tab_id.trim().to_string();
-    let (win_id, is_pinned, is_muted, is_web, can_close_others, can_close_right, multi_ids) = {
+    let (win_id, is_pinned, is_muted, is_web, can_close_others, can_close_right, multi_ids, split_ctx) = {
         let guard = state.inner.read().unwrap();
         let Some(wid) = guard.window_id_for_tab(&tid) else {
             return Err("Tab not found.".to_string());
@@ -2366,10 +2837,63 @@ pub(crate) async fn chrome_show_tab_context_menu(
         } else {
             Vec::new()
         };
-        (wid, tab.pinned, tab.muted, tab.is_web(), others, right, multi)
+        let active_tab = win.active_tab();
+        let is_active = active_tab.is_some_and(|t| t.id == tid);
+        let active_pinned = active_tab.is_some_and(|t| t.pinned);
+        let active_split = win.active_split_group();
+        let active_split_count = active_split.map(|g| g.tab_ids.len()).unwrap_or(1);
+        let tab_split = win.split_group_for_tab(&tid);
+        let in_split = tab_split.is_some();
+        let (split_count, can_move_left, can_move_right, can_equalize) = if let Some(g) = tab_split
+        {
+            let idx = g.tab_ids.iter().position(|id| id == &tid).unwrap_or(0);
+            let n = g.tab_ids.len().max(1);
+            let equal = 1.0 / (n as f64);
+            let needs_eq = g.ratios.len() == n
+                && g.ratios.iter().any(|r| (*r - equal).abs() > 0.015);
+            (n, idx > 0, idx + 1 < n, needs_eq)
+        } else {
+            (1, false, false, false)
+        };
+        let in_active_split = active_split.is_some_and(|g| g.tab_ids.iter().any(|id| id == &tid));
+        let can_add_to_active_split = !is_active
+            && !tab.pinned
+            && !active_pinned
+            && !in_active_split
+            && active_split_count < crate::state::MAX_SPLIT_PANES;
+        let can_split_with_new = is_active
+            && !tab.pinned
+            && active_split_count < crate::state::MAX_SPLIT_PANES;
+        let can_split_selected = multi.len() >= 2
+            && multi.len() <= crate::state::MAX_SPLIT_PANES
+            && multi
+                .iter()
+                .all(|id| win.tab_by_id(id).is_some_and(|t| !t.pinned));
+        let split_ctx = crate::native::TabSplitMenuInfo {
+            in_split,
+            split_count,
+            can_add_to_active_split,
+            can_split_with_new,
+            can_move_left,
+            can_move_right,
+            can_equalize,
+            can_split_selected,
+            is_active,
+        };
+        (
+            wid,
+            tab.pinned,
+            tab.muted,
+            tab.is_web(),
+            others,
+            right,
+            multi,
+            split_ctx,
+        )
     };
 
     hide_tab_popover_now(&app, &win_id);
+    hide_tab_hover_card_now(&app, &win_id);
     let can_sleep = can_sleep_tab(state.inner(), &tid);
     let selected_count = multi_ids.len();
     let rx = crate::native::show_tab_context_menu_native(
@@ -2381,11 +2905,15 @@ pub(crate) async fn chrome_show_tab_context_menu(
         can_close_others,
         can_close_right,
         selected_count,
+        split_ctx,
     );
     let picked = rx.await.ok().flatten();
     if let Some(action) = picked {
         if selected_count > 1 {
             match action {
+                crate::native::TabContextMenuAction::SplitSelectedTabs => {
+                    return split_selected_tabs_in_window(&app, state.inner(), &win_id, &multi_ids);
+                }
                 crate::native::TabContextMenuAction::TogglePin => {
                     return pin_tabs_by_ids(&app, state.inner(), &win_id, &multi_ids, !is_pinned);
                 }
@@ -2477,6 +3005,46 @@ pub(crate) async fn chrome_show_tab_context_menu(
             }
             crate::native::TabContextMenuAction::CloseToRight => {
                 return close_tabs_to_right_by_id(&app, state.inner(), &tid);
+            }
+            crate::native::TabContextMenuAction::SplitWithActive => {
+                return split_tab_with_active_in_window(&app, state.inner(), &win_id, &tid);
+            }
+            crate::native::TabContextMenuAction::NewSplitTab => {
+                return split_with_new_tab_in_window(&app, state.inner(), &win_id);
+            }
+            crate::native::TabContextMenuAction::RemoveFromSplit => {
+                return unsplit_tab_in_window(&app, state.inner(), &win_id, &tid, false);
+            }
+            crate::native::TabContextMenuAction::UnsplitAll => {
+                return unsplit_tab_in_window(&app, state.inner(), &win_id, &tid, true);
+            }
+            crate::native::TabContextMenuAction::SwapSplitLeft => {
+                return move_split_pane_in_window(&app, state.inner(), &win_id, &tid, -1);
+            }
+            crate::native::TabContextMenuAction::SwapSplitRight => {
+                return move_split_pane_in_window(&app, state.inner(), &win_id, &tid, 1);
+            }
+            crate::native::TabContextMenuAction::EqualizeSplitWidths => {
+                let reset = {
+                    let mut guard = state.inner.write().unwrap();
+                    guard
+                        .window_mut(&win_id)
+                        .and_then(|win| {
+                            let gid = win.split_group_for_tab(&tid).map(|g| g.id.clone())?;
+                            Some(win.reset_split_ratios(&gid))
+                        })
+                        .unwrap_or(false)
+                };
+                if reset {
+                    apply_layout_for_window_animated(&app, state.inner(), &win_id);
+                    state.persist_session_for_window(&win_id);
+                    let snap = state.snapshot_for_window(&win_id);
+                    emit_chrome_state_snapshot_for_window(&app, state.inner(), &win_id, &snap);
+                    return Ok(snap);
+                }
+            }
+            crate::native::TabContextMenuAction::SplitSelectedTabs => {
+                return split_selected_tabs_in_window(&app, state.inner(), &win_id, &multi_ids);
             }
         }
     }
@@ -2597,12 +3165,133 @@ pub(crate) fn chrome_toggle_bookmarks_bar(
 }
 
 #[tauri::command]
-pub(crate) fn chrome_sleep_tab(
+pub(crate) async fn chrome_sleep_tab(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
     tab_id: String,
 ) -> Result<ChromeStateSnapshot, String> {
-    sleep_tab_by_id(&app, state.inner(), tab_id.trim())
+    let tid = tab_id.trim().to_string();
+    if let Some(wv) = app.get_webview(&tid) {
+        if let Ok(Ok(m)) = tokio::time::timeout(
+            std::time::Duration::from_millis(160),
+            crate::native::sample_tab_page_metrics_native(&wv),
+        )
+        .await
+        {
+            let guards = crate::performance::TabActivityGuards {
+                on_call: m.on_call,
+                uploading: m.uploading,
+                unsaved_form: m.unsaved_form,
+            };
+            crate::performance::update_tab_activity_guard(&tid, guards);
+            if let Some(reason) = guards.sleep_block_reason() {
+                return Err(format!("Tab cannot sleep right now: {reason}."));
+            }
+        }
+    }
+    if let Some(reason) = crate::performance::tab_activity_sleep_block_reason(&tid) {
+        return Err(format!("Tab cannot sleep right now: {reason}."));
+    }
+    sleep_tab_by_id(&app, state.inner(), &tid)
+}
+
+#[tauri::command]
+pub(crate) fn chrome_reload_tab(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    tab_id: String,
+) -> Result<(), String> {
+    let tid = tab_id.trim();
+    if tid.is_empty() {
+        return Ok(());
+    }
+    crate::reload_tab_by_id(&app, state.inner(), tid)
+}
+
+#[tauri::command]
+pub(crate) fn chrome_stop_performance_monitor() {
+    crate::native::stop_process_network_monitor_native();
+}
+
+#[tauri::command]
+pub(crate) async fn chrome_end_performance_process(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    pid: Option<i32>,
+    kind: String,
+    tab_ids: Option<Vec<String>>,
+    extension_id: Option<String>,
+) -> Result<Value, String> {
+    match kind.as_str() {
+        "browser" | "ui" => Err("The main browser process cannot be ended here.".to_string()),
+        "extension" => {
+            let ext_id = extension_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| "Missing extension ID.".to_string())?;
+            let updated = {
+                let mut guard = state.inner.write().unwrap();
+                let mut found = false;
+                for ext in &mut guard.browser_settings.extensions.web_extensions {
+                    if ext.id == ext_id {
+                        ext.enabled = false;
+                        found = true;
+                    }
+                }
+                if !found {
+                    return Err("Extension not found.".to_string());
+                }
+                guard.browser_settings.sanitize();
+                guard.browser_settings.clone()
+            };
+            save_browser_settings(&state.data_dir, &updated)?;
+            let _ = crate::webext::unload_extension_context_native(&app, ext_id.to_string());
+            let _ = sync_web_extensions_async(app.clone(), state.inner().clone()).await;
+            emit_to_all_windows_chrome(
+                &app,
+                state.inner(),
+                "browser-settings",
+                "settings-updated",
+                build_settings_payload(state.inner()),
+            );
+            Ok(json!({ "ok": true, "action": "disabled_extension" }))
+        }
+        "tab" | "tab_group" => {
+            let tids: Vec<String> = tab_ids
+                .unwrap_or_default()
+                .into_iter()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect();
+            if let Some(p) = pid.filter(|&p| p > 0) {
+                if !crate::performance::is_verified_browser_child_pid(p) {
+                    return Err(format!("Process {p} is not a recognized Navigator web process."));
+                }
+                for tid in &tids {
+                    crate::native::mark_tab_intentionally_terminated_native(tid);
+                }
+                crate::native::terminate_process_pid_native(p)?;
+                Ok(json!({ "ok": true, "action": "terminated_pid", "pid": p }))
+            } else {
+                for tid in &tids {
+                    let _ = close_tab_by_id(&app, state.inner(), tid);
+                }
+                Ok(json!({ "ok": true, "action": "closed_tabs" }))
+            }
+        }
+        "gpu" | "networking" | "helper" => {
+            let p = pid
+                .filter(|&p| p > 0)
+                .ok_or_else(|| "Process ID is unavailable.".to_string())?;
+            if !crate::performance::is_verified_browser_child_pid(p) {
+                return Err(format!("Process {p} is not a recognized Navigator child process."));
+            }
+            crate::native::terminate_process_pid_native(p)?;
+            Ok(json!({ "ok": true, "action": "terminated_pid", "pid": p }))
+        }
+        other => Err(format!("Unsupported process kind: {other}")),
+    }
 }
 
 #[tauri::command]
@@ -2619,7 +3308,7 @@ pub(crate) async fn chrome_get_performance_snapshot(
 }
 
 #[tauri::command]
-pub(crate) fn chrome_sleep_idle_tabs_now(
+pub(crate) async fn chrome_sleep_idle_tabs_now(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
 ) -> Result<Value, String> {
@@ -2627,8 +3316,11 @@ pub(crate) fn chrome_sleep_idle_tabs_now(
         let guard = state.inner.read().unwrap();
         let mut out = Vec::new();
         for win in guard.windows.values() {
+            let visible_ids = win.visible_tab_ids();
             for tab in &win.tabs {
-                if win.active_tab_id.as_deref() == Some(tab.id.as_str()) {
+                if win.active_tab_id.as_deref() == Some(tab.id.as_str())
+                    || visible_ids.iter().any(|id| id == &tab.id)
+                {
                     continue;
                 }
                 if win.created_tab_webviews.contains(&tab.id)
@@ -2645,6 +3337,23 @@ pub(crate) fn chrome_sleep_idle_tabs_now(
     };
     let mut slept = 0usize;
     for tid in candidates {
+        if let Some(wv) = app.get_webview(&tid) {
+            if let Ok(Ok(m)) = tokio::time::timeout(
+                std::time::Duration::from_millis(120),
+                crate::native::sample_tab_page_metrics_native(&wv),
+            )
+            .await
+            {
+                crate::performance::update_tab_activity_guard(
+                    &tid,
+                    crate::performance::TabActivityGuards {
+                        on_call: m.on_call,
+                        uploading: m.uploading,
+                        unsaved_form: m.unsaved_form,
+                    },
+                );
+            }
+        }
         if can_sleep_tab(state.inner(), &tid) && sleep_tab_by_id(&app, state.inner(), &tid).is_ok() {
             slept += 1;
         }
@@ -2671,6 +3380,89 @@ pub(crate) fn chrome_hide_site_info_popover(
 ) {
     let win_id = window_id_for_webview(&webview, state.inner());
     hide_site_info_popover_now(&app, &win_id);
+}
+
+#[tauri::command]
+pub(crate) fn chrome_resize_site_info_popover(
+    app: AppHandle,
+    webview: tauri::Webview,
+    state: State<'_, Arc<AppState>>,
+    height: f64,
+) -> Result<(), String> {
+    if !webview.label().ends_with("site-info-popover") {
+        return Err("Only the site info popover can resize itself.".to_string());
+    }
+    let win_id = window_id_for_webview(&webview, state.inner());
+    if height.is_finite() {
+        crate::resize_site_info_popover_to_height(&app, &win_id, height);
+    }
+    Ok(())
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ReportedTabAnchor {
+    pub(crate) tab_id: String,
+    pub(crate) x: f64,
+    pub(crate) width: f64,
+}
+
+#[tauri::command]
+pub(crate) fn chrome_report_tab_anchors(
+    app: AppHandle,
+    webview: tauri::Webview,
+    state: State<'_, Arc<AppState>>,
+    anchors: Vec<ReportedTabAnchor>,
+) {
+    let win_id = window_id_for_webview(&webview, state.inner());
+    let tuples = anchors
+        .into_iter()
+        .map(|a| (a.tab_id, a.x, a.width))
+        .collect();
+    crate::popovers::update_tab_anchors_for_window(&app, state.inner(), &win_id, tuples);
+}
+
+#[tauri::command]
+pub(crate) fn chrome_get_pending_permission_prompt(
+    webview: tauri::Webview,
+    state: State<'_, Arc<AppState>>,
+) -> Value {
+    let win_id = window_id_for_webview(&webview, state.inner());
+    match crate::popovers::get_pending_permission_prompt(&win_id) {
+        Some(payload) => json!({ "pending": true, "prompt": payload }),
+        None => json!({ "pending": false }),
+    }
+}
+
+#[tauri::command]
+pub(crate) fn chrome_resolve_permission_prompt(
+    app: AppHandle,
+    webview: tauri::Webview,
+    state: State<'_, Arc<AppState>>,
+    request_id: String,
+    allowed: bool,
+    remember: bool,
+) -> Value {
+    let win_id = window_id_for_webview(&webview, state.inner());
+    crate::popovers::resolve_permission_popover(&app, &win_id, &request_id, allowed, remember);
+    json!({ "ok": true })
+}
+
+#[tauri::command]
+pub(crate) fn chrome_resize_permission_popover(
+    app: AppHandle,
+    webview: tauri::Webview,
+    state: State<'_, Arc<AppState>>,
+    height: f64,
+) -> Result<(), String> {
+    if !webview.label().ends_with("permission-popover") {
+        return Err("Only the permission popover can resize itself.".to_string());
+    }
+    let win_id = window_id_for_webview(&webview, state.inner());
+    if height.is_finite() {
+        crate::popovers::resize_permission_popover_to_height(&app, &win_id, height);
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -2749,7 +3541,7 @@ pub(crate) async fn chrome_get_site_info(
     .await
     .unwrap_or_default();
 
-    let (content_blocker_enabled, content_blocker_paused) = {
+    let (content_blocker_enabled, content_blocker_paused, default_permissions) = {
         let guard = state.inner.read().unwrap();
         let enabled = guard.browser_settings.content_blocker_enabled;
         let paused = guard
@@ -2757,7 +3549,14 @@ pub(crate) async fn chrome_get_site_info(
             .content_blocker_allowlist
             .iter()
             .any(|h| h.eq_ignore_ascii_case(&host));
-        (enabled, paused)
+        let p = &guard.browser_settings.permissions;
+        let defs = json!({
+            "camera": p.camera,
+            "microphone": p.microphone,
+            "location": p.location,
+            "notifications": p.notifications,
+        });
+        (enabled, paused, defs)
     };
 
     Ok(json!({
@@ -2772,6 +3571,7 @@ pub(crate) async fn chrome_get_site_info(
         "certificate": cert,
         "cookieCount": cookie_count,
         "permissions": permissions,
+        "defaultPermissions": default_permissions,
         "savedCredentials": saved_credentials,
         "contentBlockerEnabled": content_blocker_enabled,
         "contentBlockerPaused": content_blocker_paused,
@@ -2809,6 +3609,51 @@ pub(crate) async fn chrome_show_site_certificate(
     Ok(json!({ "ok": true, "shown": shown }))
 }
 
+fn sync_open_tabs_permission_state(
+    app: &AppHandle,
+    state: &AppState,
+    origin: &str,
+    permission: &str,
+) {
+    let target_origin = crate::storage::normalize_origin(origin);
+    if target_origin.is_empty() {
+        return;
+    }
+    let matching_tabs: Vec<(String, String)> = {
+        let guard = state.inner.read().unwrap();
+        let mut out = Vec::new();
+        for win in guard.windows.values() {
+            for tab in &win.tabs {
+                if !tab.is_web() || !win.created_tab_webviews.contains(&tab.id) {
+                    continue;
+                }
+                if crate::storage::normalize_origin(&tab.url) == target_origin {
+                    out.push((win.id.clone(), tab.id.clone()));
+                }
+            }
+        }
+        out
+    };
+    let perm_key = match permission.trim().to_ascii_lowercase().as_str() {
+        "location" | "geolocation" => "geolocation",
+        "camera" => "camera",
+        "microphone" => "microphone",
+        "notifications" | "notification" => "notifications",
+        _ => return,
+    };
+    let perm_json = serde_json::to_string(perm_key).unwrap_or_else(|_| "\"\"".to_string());
+    for (wid, tid) in matching_tabs {
+        let eff = state.effective_site_permission_state(&wid, &target_origin, permission);
+        let state_json = serde_json::to_string(eff).unwrap_or_else(|_| "\"denied\"".to_string());
+        if let Some(wv) = app.get_webview(&tid) {
+            let js = format!(
+                "(function(){{ try {{ var fn = globalThis[Symbol.for('__wb_sync_site_perm')]; if (typeof fn === 'function') fn({perm_json}, {state_json}); }} catch(e){{}} }})();"
+            );
+            let _ = wv.eval(&js);
+        }
+    }
+}
+
 #[tauri::command]
 pub(crate) fn chrome_set_site_permission(
     app: AppHandle,
@@ -2823,8 +3668,17 @@ pub(crate) fn chrome_set_site_permission(
     if dec == "allow" || dec == "deny" {
         state.set_site_permission(&win_id, &origin, &permission, &dec);
     } else {
-        state.site_permissions.remove(&origin, &permission);
+        state.remove_site_permission(&win_id, &origin, &permission);
     }
+    if dec != "allow" {
+        crate::native::clear_session_permission(&origin, &permission);
+    } else {
+        // Trigger macOS OS-level TCC prompt (Camera / Microphone / Location / Notifications)
+        // right away when the user explicitly grants a site permission so Navigator appears
+        // in System Settings and the site can access hardware immediately.
+        let _ = crate::native::ensure_os_permission_native(&app, permission.clone());
+    }
+    sync_open_tabs_permission_state(&app, state.inner(), &origin, &permission);
     if !state.is_window_private(&win_id) {
         let rules = state.site_permissions.list();
         emit_to_all_windows_chrome(
@@ -2859,6 +3713,10 @@ pub(crate) async fn chrome_forget_site(
         .unwrap_or(false);
 
     let removed_perms = state.site_permissions.remove_for_origin(&origin);
+    crate::native::clear_session_permissions_for_origin(&origin);
+    for p in ["camera", "microphone", "location", "notifications"] {
+        sync_open_tabs_permission_state(&app, state.inner(), &origin, p);
+    }
     state.site_zoom.reset_for_url(&origin_or_url);
     let removed_history = if !is_private {
         state.history.delete_domain(&host)
@@ -3085,14 +3943,18 @@ pub(crate) fn chrome_print_active_tab(
 ) -> Result<(), String> {
     let win_id = window_id_for_webview(&webview, state.inner());
     hide_menu_popover_now(&app, &win_id);
-    let tid = state
+    let active = state
         .inner
         .read()
         .unwrap()
         .window(&win_id)
         .and_then(|w| w.active_tab())
-        .map(|t| t.id.clone());
-    if let Some(tid) = tid {
+        .map(|t| (t.id.clone(), t.url.clone()));
+    if let Some((tid, url)) = active {
+        if is_tab_pdf_viewer_target(&tid, &url) {
+            let _ = crate::native::native_pdf_print(&app, &win_id);
+            return Ok(());
+        }
         if let Some(sv) = app.get_webview(&tid) {
             let _ = sv.eval("window.print();");
         }
@@ -3108,16 +3970,21 @@ pub(crate) async fn chrome_save_active_page(
 ) -> Result<bool, String> {
     let win_id = window_id_for_webview(&webview, state.inner());
     hide_menu_popover_now(&app, &win_id);
-    let tid = state
+    let active = state
         .inner
         .read()
         .unwrap()
         .window(&win_id)
         .and_then(|w| w.active_tab())
         .filter(|t| t.is_web())
-        .map(|t| t.id.clone())
+        .map(|t| (t.id.clone(), t.url.clone()))
         .ok_or_else(|| "No web page active.".to_string())?;
-    save_active_page_as(&app, state.inner(), &tid).await
+    if is_tab_pdf_viewer_target(&active.0, &active.1) {
+        let res = save_active_pdf_copy_inner(&app, state.inner(), &win_id).await?;
+        let saved = !res.get("canceled").and_then(|v| v.as_bool()).unwrap_or(true);
+        return Ok(saved);
+    }
+    save_active_page_as(&app, state.inner(), &active.0).await
 }
 
 #[tauri::command]
@@ -3347,6 +4214,14 @@ pub(crate) async fn chrome_import_browser_data(
 }
 
 #[tauri::command]
+pub(crate) fn chrome_open_about_window(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+) -> Result<(), String> {
+    open_or_focus_about_window(&app, state.inner(), false)
+}
+
+#[tauri::command]
 pub(crate) fn chrome_get_updater_state(
     state: State<'_, Arc<AppState>>,
 ) -> crate::updater::UpdaterSnapshot {
@@ -3370,6 +4245,14 @@ pub(crate) async fn chrome_install_update(
 }
 
 #[tauri::command]
+pub(crate) fn chrome_apply_update(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+) -> Result<crate::updater::UpdaterSnapshot, String> {
+    crate::updater::apply_staged_update_and_restart(app, state.inner().clone())
+}
+
+#[tauri::command]
 pub(crate) fn chrome_set_update_repo(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
@@ -3386,20 +4269,1343 @@ pub(crate) fn chrome_set_update_repo(
         let _ = save_browser_settings(&state.data_dir, &guard.browser_settings);
     }
     let snap = state.updater.set_repo(&clean);
-    for target in [
-        "browser-bar",
-        "menu-popover",
-        "browser-settings",
-        "browser-about",
-    ] {
-        emit_to_all_windows_chrome(
+    crate::updater::emit_updater_state(&app, state.inner(), &snap);
+    Ok(snap)
+}
+
+// ── Split Tabs & Tab Hover Card Commands ─────────────────────────────────────
+
+#[tauri::command]
+pub(crate) fn chrome_split_tabs(
+    app: AppHandle,
+    webview: tauri::Webview,
+    state: State<'_, Arc<AppState>>,
+    tab_id: String,
+) -> Result<ChromeStateSnapshot, String> {
+    let win_id = window_id_for_webview(&webview, state.inner());
+    split_tab_with_active_in_window(&app, state.inner(), &win_id, tab_id.trim())
+}
+
+#[tauri::command]
+pub(crate) fn chrome_split_with_new_tab(
+    app: AppHandle,
+    webview: tauri::Webview,
+    state: State<'_, Arc<AppState>>,
+) -> Result<ChromeStateSnapshot, String> {
+    let win_id = window_id_for_webview(&webview, state.inner());
+    split_with_new_tab_in_window(&app, state.inner(), &win_id)
+}
+
+#[tauri::command]
+pub(crate) fn chrome_unsplit_tab(
+    app: AppHandle,
+    webview: tauri::Webview,
+    state: State<'_, Arc<AppState>>,
+    tab_id: String,
+    dissolve_all: Option<bool>,
+) -> Result<ChromeStateSnapshot, String> {
+    let win_id = window_id_for_webview(&webview, state.inner());
+    unsplit_tab_in_window(
+        &app,
+        state.inner(),
+        &win_id,
+        tab_id.trim(),
+        dissolve_all.unwrap_or(false),
+    )
+}
+
+#[tauri::command]
+pub(crate) fn chrome_swap_split_panes(
+    app: AppHandle,
+    webview: tauri::Webview,
+    state: State<'_, Arc<AppState>>,
+    tab_id: String,
+    direction: i32,
+) -> Result<ChromeStateSnapshot, String> {
+    let win_id = window_id_for_webview(&webview, state.inner());
+    move_split_pane_in_window(&app, state.inner(), &win_id, tab_id.trim(), direction)
+}
+
+#[tauri::command]
+pub(crate) fn chrome_focus_pane(
+    app: AppHandle,
+    webview: tauri::Webview,
+    state: State<'_, Arc<AppState>>,
+) {
+    let win_id = window_id_for_webview(&webview, state.inner());
+    if let Some(tid) = tab_id_for_pane_webview_label(&win_id, webview.label()) {
+        let _ = focus_split_pane_by_tab_id(&app, state.inner(), &win_id, &tid);
+    }
+}
+
+#[tauri::command]
+pub(crate) fn chrome_show_tab_hover_card(
+    app: AppHandle,
+    webview: tauri::Webview,
+    state: State<'_, Arc<AppState>>,
+    tab_id: String,
+    anchor_x: f64,
+    anchor_w: f64,
+) {
+    let win_id = window_id_for_webview(&webview, state.inner());
+    show_tab_hover_card(&app, state.inner(), &win_id, tab_id.trim(), anchor_x, anchor_w);
+}
+
+#[tauri::command]
+pub(crate) fn chrome_hide_tab_hover_card(
+    app: AppHandle,
+    webview: tauri::Webview,
+    state: State<'_, Arc<AppState>>,
+) {
+    let win_id = window_id_for_webview(&webview, state.inner());
+    hide_tab_hover_card_now(&app, &win_id);
+}
+
+#[tauri::command]
+pub(crate) fn chrome_tab_hover_card_hover(
+    app: AppHandle,
+    webview: tauri::Webview,
+    state: State<'_, Arc<AppState>>,
+    source: String,
+    hovered: bool,
+) {
+    let win_id = window_id_for_webview(&webview, state.inner());
+    set_tab_hover_card_hover(&app, &win_id, source.trim(), hovered);
+}
+
+#[tauri::command]
+pub(crate) fn chrome_toggle_tab_bookmark(
+    app: AppHandle,
+    webview: tauri::Webview,
+    state: State<'_, Arc<AppState>>,
+    tab_id: String,
+) -> Result<Value, String> {
+    let win_id = window_id_for_webview(&webview, state.inner());
+    let (url, title, favicon) = {
+        let guard = state.inner.read().unwrap();
+        let Some(tab) = guard
+            .window(&win_id)
+            .and_then(|w| w.tab_by_id(tab_id.trim()))
+        else {
+            return Err("Tab not found.".to_string());
+        };
+        if !tab.is_web() {
+            return Err("Only web pages can be bookmarked.".to_string());
+        }
+        (tab.url.clone(), tab.title.clone(), tab.favicon.clone())
+    };
+    let (bookmarked, _) = state.bookmarks.toggle(&url, Some(&title), favicon)?;
+    emit_bookmarks_updated(&app, state.inner());
+    emit_chrome_state_all_windows(&app, state.inner());
+    Ok(json!({ "bookmarked": bookmarked }))
+}
+
+#[tauri::command]
+pub(crate) fn chrome_open_bookmark_popover(
+    app: AppHandle,
+    webview: tauri::Webview,
+    state: State<'_, Arc<AppState>>,
+    tab_id: Option<String>,
+    anchor_x: Option<f64>,
+) -> Result<Value, String> {
+    let win_id = window_id_for_webview(&webview, state.inner());
+    open_bookmark_popover_for_tab(&app, state.inner(), &win_id, tab_id.as_deref(), anchor_x)
+}
+
+#[tauri::command]
+pub(crate) fn chrome_hide_bookmark_popover(
+    app: AppHandle,
+    webview: tauri::Webview,
+    state: State<'_, Arc<AppState>>,
+) {
+    let win_id = window_id_for_webview(&webview, state.inner());
+    hide_bookmark_popover_now(&app, &win_id);
+}
+
+#[tauri::command]
+pub(crate) fn chrome_resize_bookmark_popover(
+    app: AppHandle,
+    webview: tauri::Webview,
+    state: State<'_, Arc<AppState>>,
+    height: f64,
+) {
+    let win_id = window_id_for_webview(&webview, state.inner());
+    resize_bookmark_popover(&app, state.inner(), &win_id, height);
+}
+
+// ── Safe Browsing ─────────────────────────────────────────────────────────────
+
+#[tauri::command]
+pub(crate) fn chrome_get_safe_browsing_status() -> Value {
+    serde_json::to_value(crate::safebrowsing::status()).unwrap_or_else(|_| json!({}))
+}
+
+// ── macOS Share Sheet & AirDrop ───────────────────────────────────────────────
+
+#[tauri::command]
+pub(crate) fn chrome_share_active_page(
+    app: AppHandle,
+    webview: tauri::Webview,
+    state: State<'_, Arc<AppState>>,
+    anchor_x: Option<f64>,
+    anchor_y: Option<f64>,
+) -> Result<Value, String> {
+    let win_id = window_id_for_webview(&webview, state.inner());
+    let active_web = {
+        let guard = state.inner.read().unwrap();
+        guard
+            .window(&win_id)
+            .and_then(|w| w.active_tab())
+            .filter(|t| t.is_web())
+            .map(|t| (t.url.clone(), t.title.clone()))
+    };
+    let Some((url, title)) = active_web else {
+        return Err("No web page to share.".to_string());
+    };
+    // When triggered from the 3-dot menu (which hides immediately), anchor to browser-bar
+    // right below the menu button so the native macOS Share Sheet / AirDrop picker opens cleanly.
+    let bar_lbl = win_wv_label(&win_id, "browser-bar");
+    let (target_wv, ax, ay) = if webview.label() != bar_lbl {
+        if let Some(bar_wv) = app.get_webview(&bar_lbl) {
+            let win_w = app
+                .get_window(&win_id)
+                .and_then(|w| {
+                    let scale = w.scale_factor().unwrap_or(1.0);
+                    w.inner_size().ok().map(|s| s.to_logical::<f64>(scale).width)
+                })
+                .unwrap_or(1000.0);
+            let top_h = top_chrome_height(state.inner());
+            (
+                bar_wv,
+                anchor_x.or(Some((win_w - 28.0).max(20.0))),
+                anchor_y.or(Some((top_h - 4.0).max(28.0))),
+            )
+        } else {
+            (webview, anchor_x, anchor_y)
+        }
+    } else {
+        (webview, anchor_x, anchor_y)
+    };
+    crate::native::show_share_sheet_native(&target_wv, url, Some(title), ax, ay);
+    Ok(json!({ "ok": true }))
+}
+
+// ── PDF Tools (Native PDFKit Backend + Undo/Redo History) ────────────────────
+
+#[derive(Clone)]
+struct PdfWorkingHistory {
+    orig_url: String,
+    revisions: Vec<PathBuf>,
+    cursor: usize,
+    next_rev_id: u64,
+}
+
+impl PdfWorkingHistory {
+    fn new(orig_url: String, initial_path: PathBuf) -> Self {
+        Self {
+            orig_url,
+            revisions: vec![initial_path],
+            cursor: 0,
+            next_rev_id: 1,
+        }
+    }
+
+    fn current_path(&self) -> PathBuf {
+        self.revisions[self.cursor].clone()
+    }
+
+    fn can_undo(&self) -> bool {
+        self.cursor > 0
+    }
+
+    fn can_redo(&self) -> bool {
+        self.cursor + 1 < self.revisions.len()
+    }
+
+    fn matches_url(&self, base_url: &str) -> bool {
+        if self.orig_url == base_url {
+            return true;
+        }
+        self.revisions.iter().any(|p| {
+            Url::from_file_path(p)
+                .ok()
+                .map(|u| u.to_string() == base_url)
+                .unwrap_or(false)
+        })
+    }
+}
+
+fn is_temp_pdf_working_file(path: &Path) -> bool {
+    path.parent()
+        .and_then(|p| p.file_name())
+        .and_then(|n| n.to_str())
+        == Some("pdf_working")
+}
+
+fn pdf_working_map() -> &'static std::sync::Mutex<HashMap<String, PdfWorkingHistory>> {
+    static MAP: std::sync::OnceLock<std::sync::Mutex<HashMap<String, PdfWorkingHistory>>> =
+        std::sync::OnceLock::new();
+    MAP.get_or_init(|| std::sync::Mutex::new(HashMap::new()))
+}
+
+pub(crate) fn clear_pdf_working_copy_for_tab(tab_id: &str) {
+    if let Some(hist) = pdf_working_map().lock().unwrap().remove(tab_id) {
+        for p in hist.revisions {
+            if is_temp_pdf_working_file(&p) {
+                let _ = std::fs::remove_file(&p);
+            }
+        }
+    }
+}
+
+fn sanitize_pdf_tab_key(tab_id: &str) -> String {
+    tab_id
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+fn strip_url_fragment(raw: &str) -> String {
+    match raw.split_once('#') {
+        Some((base, _)) => base.to_string(),
+        None => raw.to_string(),
+    }
+}
+
+fn pdf_remote_fetch_inflight() -> &'static std::sync::Mutex<std::collections::HashSet<String>> {
+    static SET: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> =
+        std::sync::OnceLock::new();
+    SET.get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()))
+}
+
+/// Fast synchronous lookup for a PDF tab's local/cached file path (returns `(pref_key, path)`).
+pub(crate) fn cached_pdf_path_for_tab(tab_id: &str, raw_url: &str) -> Option<(String, PathBuf)> {
+    let base_url = strip_url_fragment(raw_url);
+    {
+        let map = pdf_working_map().lock().unwrap();
+        if let Some(hist) = map.get(tab_id) {
+            let cur = hist.current_path();
+            if cur.exists() && hist.matches_url(&base_url) {
+                return Some((hist.orig_url.clone(), cur));
+            }
+        }
+    }
+    if base_url.to_ascii_lowercase().starts_with("file://") {
+        if let Ok(parsed) = Url::parse(&base_url) {
+            if let Ok(path) = parsed.to_file_path() {
+                if path.exists() {
+                    pdf_working_map().lock().unwrap().insert(
+                        tab_id.to_string(),
+                        PdfWorkingHistory::new(base_url.clone(), path.clone()),
+                    );
+                    return Some((base_url, path));
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Canonical preference key (original URL/file path) for storing per-file last page & zoom.
+pub(crate) fn pdf_pref_key_for_tab(state: &AppState, tab_id: &str) -> Option<String> {
+    if let Some(hist) = pdf_working_map().lock().unwrap().get(tab_id) {
+        if !hist.orig_url.is_empty() {
+            return Some(hist.orig_url.clone());
+        }
+    }
+    let guard = state.inner.read().unwrap();
+    guard
+        .tab_by_id(tab_id)
+        .map(|t| strip_url_fragment(&t.url))
+        .filter(|u| !u.is_empty())
+}
+
+/// Fetch a remote `http(s)://` PDF in the background into `<data_dir>/pdf_working/`, then
+/// re-run window layout so the native PDFKit view seamlessly takes over.
+pub(crate) fn ensure_remote_pdf_cached_async(
+    app: AppHandle,
+    state: Arc<AppState>,
+    win_id: String,
+    tab_id: String,
+    base_url: String,
+) {
+    let key = format!("{tab_id}|{base_url}");
+    {
+        let mut inflight = pdf_remote_fetch_inflight().lock().unwrap();
+        if !inflight.insert(key.clone()) {
+            return;
+        }
+    }
+    tauri::async_runtime::spawn(async move {
+        let fetched = resolve_active_pdf_working_path(&app, &state, &win_id).await.is_ok();
+        pdf_remote_fetch_inflight().lock().unwrap().remove(&key);
+        if fetched {
+            apply_layout_for_window(&app, &state, &win_id);
+        }
+    });
+}
+
+fn reload_native_pdf_view_preserving_state(
+    app: &AppHandle,
+    state: &AppState,
+    win_id: &str,
+    tab_id: &str,
+    path: PathBuf,
+) {
+    let (rect, native_mounted) = {
+        let map = pdf_viewer_chrome_map().lock().unwrap();
+        map.get(win_id)
+            .map(|st| (st.last_content_rect, st.native_mounted))
+            .unwrap_or(((0.0, 0.0, 600.0, 600.0), false))
+    };
+    if native_mounted {
+        if let Some(window) = app.get_window(win_id) {
+            let is_light = {
+                let g = state.inner.read().unwrap();
+                let is_priv = g.window(win_id).map(|w| w.is_private).unwrap_or(false);
+                resolve_effective_is_light(&g.browser_settings.theme) && !is_priv
+            };
+            crate::native::sync_native_pdf_view(
+                &window,
+                win_id,
+                tab_id,
+                Some(path),
+                rect,
+                is_light,
+                None,
+                None,
+                true,
+            );
+            return;
+        }
+    }
+    if let Some(wv) = app.get_webview(tab_id) {
+        crate::native::load_file_url_native(&wv, &path);
+    }
+}
+
+/// Commit a PDF mutation that was already applied live in `PDFView` (e.g. freehand ink drawing
+/// or direct selection highlight) into the Undo/Redo stack without reloading or jumping scroll.
+pub(crate) fn commit_external_pdf_mutation(
+    app: &AppHandle,
+    state: &AppState,
+    win_id: &str,
+    tab_id: &str,
+    staged_path: PathBuf,
+) -> (bool, bool) {
+    let (orig_url, next_rev) = {
+        let map = pdf_working_map().lock().unwrap();
+        if let Some(hist) = map.get(tab_id) {
+            (hist.orig_url.clone(), hist.next_rev_id)
+        } else {
+            let fallback = pdf_pref_key_for_tab(state, tab_id).unwrap_or_default();
+            (fallback, 1)
+        }
+    };
+    let dest = next_pdf_working_output_path(state, tab_id, next_rev);
+    let moved = std::fs::rename(&staged_path, &dest)
+        .or_else(|_| {
+            std::fs::copy(&staged_path, &dest).map(|_| ())
+                .inspect(|_| {
+                    let _ = std::fs::remove_file(&staged_path);
+                })
+        })
+        .is_ok();
+    if !moved {
+        let _ = std::fs::remove_file(&staged_path);
+        return (false, false);
+    }
+
+    let (can_undo, can_redo) = {
+        let mut map = pdf_working_map().lock().unwrap();
+        let hist = map
+            .entry(tab_id.to_string())
+            .or_insert_with(|| PdfWorkingHistory::new(orig_url, dest.clone()));
+        for dropped in hist.revisions.drain((hist.cursor + 1)..) {
+            if is_temp_pdf_working_file(&dropped) {
+                let _ = std::fs::remove_file(&dropped);
+            }
+        }
+        hist.revisions.push(dest.clone());
+        hist.cursor = hist.revisions.len() - 1;
+        hist.next_rev_id = next_rev + 1;
+        while hist.revisions.len() > 21 {
+            let old = hist.revisions.remove(1);
+            if is_temp_pdf_working_file(&old) {
+                let _ = std::fs::remove_file(&old);
+            }
+            hist.cursor = hist.cursor.saturating_sub(1);
+        }
+        (hist.can_undo(), hist.can_redo())
+    };
+    emit_pdf_history_sync(app, win_id, can_undo, can_redo);
+    (can_undo, can_redo)
+}
+
+async fn resolve_active_pdf_working_path(
+    app: &AppHandle,
+    state: &Arc<AppState>,
+    win_id: &str,
+) -> Result<(String, String, PathBuf, u64), String> {
+    let active = {
+        let guard = state.inner.read().unwrap();
+        guard
+            .window(win_id)
+            .and_then(|w| w.active_tab())
+            .filter(|t| t.is_web())
+            .map(|t| (t.id.clone(), t.url.clone()))
+    };
+    let Some((tab_id, raw_url)) = active else {
+        return Err("No active PDF tab.".to_string());
+    };
+    let base_url = strip_url_fragment(&raw_url);
+
+    // Reuse existing cached/edited working copy if it matches either the original source URL
+    // or any working revision URL in this tab's undo/redo stack.
+    {
+        let map = pdf_working_map().lock().unwrap();
+        if let Some(hist) = map.get(&tab_id) {
+            let cur = hist.current_path();
+            if cur.exists() && hist.matches_url(&base_url) {
+                return Ok((tab_id, hist.orig_url.clone(), cur, hist.next_rev_id));
+            }
+        }
+    }
+
+    // Clear stale revisions if tab navigated to a completely different PDF
+    clear_pdf_working_copy_for_tab(&tab_id);
+
+    // Local file:// PDF
+    if base_url.to_ascii_lowercase().starts_with("file://") {
+        let parsed = Url::parse(&base_url).map_err(|_| "Invalid local PDF URL.".to_string())?;
+        let path = parsed
+            .to_file_path()
+            .map_err(|_| "Could not resolve local PDF file path.".to_string())?;
+        if !path.exists() {
+            return Err("Local PDF file not found.".to_string());
+        }
+        pdf_working_map()
+            .lock()
+            .unwrap()
+            .insert(tab_id.clone(), PdfWorkingHistory::new(base_url.clone(), path.clone()));
+        return Ok((tab_id, base_url, path, 1));
+    }
+
+    // Remote http(s):// PDF — download once into <data_dir>/pdf_working/
+    if base_url.starts_with("http://") || base_url.starts_with("https://") {
+        let (is_private, keep_signed_in, ua) = {
+            let guard = state.inner.read().unwrap();
+            let is_priv = guard.window(win_id).map(|w| w.is_private).unwrap_or(false);
+            let keep = guard.browser_settings.keep_signed_in;
+            let ua_str = guard
+                .browser_settings
+                .effective_user_agent(crate::native::default_safari_ua())
+                .to_string();
+            (is_priv, keep, ua_str)
+        };
+        let cookie_hdr = if let Ok(parsed_url) = Url::parse(&base_url) {
+            tokio::time::timeout(
+                std::time::Duration::from_secs(2),
+                crate::native::get_cookie_header_for_url_native(
+                    app,
+                    parsed_url,
+                    is_private,
+                    keep_signed_in,
+                ),
+            )
+            .await
+            .ok()
+            .and_then(|r| r.ok())
+            .flatten()
+        } else {
+            None
+        };
+
+        let client = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(25))
+            .user_agent(ua)
+            .build()
+            .map_err(|e| format!("Could not build HTTP client: {e}"))?;
+        let mut req = client.get(&base_url);
+        if let Some(cookie) = cookie_hdr.filter(|c| !c.is_empty()) {
+            req = req.header(reqwest::header::COOKIE, cookie);
+        }
+        let resp = req
+            .send()
+            .await
+            .map_err(|e| format!("Failed to fetch PDF: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("PDF request returned HTTP {}.", resp.status()));
+        }
+        let bytes = resp
+            .bytes()
+            .await
+            .map_err(|e| format!("Failed to read PDF bytes: {e}"))?;
+        if bytes.len() < 5 || !bytes.starts_with(b"%PDF-") {
+            return Err("The active page is not a readable PDF document.".to_string());
+        }
+
+        let work_dir = state.data_dir.join("pdf_working");
+        let _ = std::fs::create_dir_all(&work_dir);
+        let work_path = work_dir.join(format!("{}_v0.pdf", sanitize_pdf_tab_key(&tab_id)));
+        std::fs::write(&work_path, &bytes)
+            .map_err(|e| format!("Failed to cache PDF working copy: {e}"))?;
+        pdf_working_map()
+            .lock()
+            .unwrap()
+            .insert(
+                tab_id.clone(),
+                PdfWorkingHistory::new(base_url.clone(), work_path.clone()),
+            );
+        return Ok((tab_id, base_url, work_path, 1));
+    }
+
+    Err("The active tab is not displaying a PDF document.".to_string())
+}
+
+fn next_pdf_working_output_path(state: &AppState, tab_id: &str, rev: u64) -> PathBuf {
+    let work_dir = state.data_dir.join("pdf_working");
+    let _ = std::fs::create_dir_all(&work_dir);
+    work_dir.join(format!("{}_v{}.pdf", sanitize_pdf_tab_key(tab_id), rev))
+}
+
+fn emit_pdf_history_sync(app: &AppHandle, win_id: &str, can_undo: bool, can_redo: bool) {
+    let payload = json!({
+        "reloadInfo": true,
+        "canUndo": can_undo,
+        "canRedo": can_redo,
+    });
+    let _ = app.emit_to(
+        win_wv_label(win_id, "pdf-viewer-bar"),
+        "pdf-viewer-sync",
+        payload.clone(),
+    );
+    let _ = app.emit_to(
+        win_wv_label(win_id, "pdf-viewer-sidebar"),
+        "pdf-viewer-sync",
+        payload,
+    );
+}
+
+fn commit_edited_pdf_working_copy(
+    app: &AppHandle,
+    state: &AppState,
+    win_id: &str,
+    tab_id: &str,
+    orig_url: String,
+    _old_path: &Path,
+    new_path: PathBuf,
+    new_rev: u64,
+) -> (bool, bool) {
+    let (can_undo, can_redo) = {
+        let mut map = pdf_working_map().lock().unwrap();
+        let hist = map
+            .entry(tab_id.to_string())
+            .or_insert_with(|| PdfWorkingHistory::new(orig_url, new_path.clone()));
+        // Drop any redo future beyond current cursor
+        for dropped in hist.revisions.drain((hist.cursor + 1)..) {
+            if is_temp_pdf_working_file(&dropped) {
+                let _ = std::fs::remove_file(&dropped);
+            }
+        }
+        hist.revisions.push(new_path.clone());
+        hist.cursor = hist.revisions.len() - 1;
+        hist.next_rev_id = new_rev + 1;
+        // Cap revision history at 20 steps while preserving revision[0] (clean original)
+        while hist.revisions.len() > 21 {
+            let old = hist.revisions.remove(1);
+            if is_temp_pdf_working_file(&old) {
+                let _ = std::fs::remove_file(&old);
+            }
+            hist.cursor = hist.cursor.saturating_sub(1);
+        }
+        (hist.can_undo(), hist.can_redo())
+    };
+    reload_native_pdf_view_preserving_state(app, state, win_id, tab_id, new_path);
+    emit_pdf_history_sync(app, win_id, can_undo, can_redo);
+    (can_undo, can_redo)
+}
+
+#[tauri::command]
+pub(crate) fn chrome_toggle_pdf_sidebar(
+    app: AppHandle,
+    webview: tauri::Webview,
+    state: State<'_, Arc<AppState>>,
+    section: Option<String>,
+) -> bool {
+    let win_id = window_id_for_webview(&webview, state.inner());
+    toggle_pdf_viewer_sidebar(&app, state.inner(), &win_id, section)
+}
+
+#[tauri::command]
+pub(crate) fn chrome_close_pdf_sidebar(
+    app: AppHandle,
+    webview: tauri::Webview,
+    state: State<'_, Arc<AppState>>,
+) {
+    let win_id = window_id_for_webview(&webview, state.inner());
+    close_pdf_viewer_sidebar(&app, state.inner(), &win_id);
+}
+
+#[tauri::command]
+pub(crate) fn chrome_toggle_pdf_tools_popover(
+    app: AppHandle,
+    webview: tauri::Webview,
+    state: State<'_, Arc<AppState>>,
+) -> Result<bool, String> {
+    let win_id = window_id_for_webview(&webview, state.inner());
+    toggle_pdf_tools_popover(&app, state.inner(), &win_id)
+}
+
+#[tauri::command]
+pub(crate) fn chrome_hide_pdf_tools_popover(
+    app: AppHandle,
+    webview: tauri::Webview,
+    state: State<'_, Arc<AppState>>,
+) {
+    let win_id = window_id_for_webview(&webview, state.inner());
+    hide_pdf_tools_popover_now(&app, &win_id);
+}
+
+#[tauri::command]
+pub(crate) async fn chrome_pdf_get_info(
+    app: AppHandle,
+    webview: tauri::Webview,
+    state: State<'_, Arc<AppState>>,
+) -> Result<Value, String> {
+    let win_id = window_id_for_webview(&webview, state.inner());
+    let (tab_id, _, path, _) = resolve_active_pdf_working_path(&app, state.inner(), &win_id).await?;
+    let (can_undo, can_redo) = {
+        let map = pdf_working_map().lock().unwrap();
+        map.get(&tab_id)
+            .map(|h| (h.can_undo(), h.can_redo()))
+            .unwrap_or((false, false))
+    };
+    let summary = tokio::task::spawn_blocking(move || crate::native::inspect_pdf_file_native(&path))
+        .await
+        .map_err(|e| format!("PDF inspection task failed: {e}"))??;
+    Ok(json!({
+        "title": summary.title,
+        "author": summary.author,
+        "pageCount": summary.page_count,
+        "outline": summary.outline,
+        "canUndo": can_undo,
+        "canRedo": can_redo,
+    }))
+}
+
+#[tauri::command]
+pub(crate) async fn chrome_pdf_get_thumbnails(
+    app: AppHandle,
+    webview: tauri::Webview,
+    state: State<'_, Arc<AppState>>,
+    start_page: Option<usize>,
+    max_pages: Option<usize>,
+) -> Result<Vec<Value>, String> {
+    let win_id = window_id_for_webview(&webview, state.inner());
+    let (_, _, path, _) = resolve_active_pdf_working_path(&app, state.inner(), &win_id).await?;
+    let start = start_page.unwrap_or(1).max(1);
+    let max_p = max_pages.unwrap_or(12).clamp(1, 24);
+    let thumbs = tokio::task::spawn_blocking(move || {
+        crate::native::render_pdf_thumbnails_native(&path, start, max_p, 130.0)
+    })
+    .await
+    .map_err(|e| format!("PDF thumbnail task failed: {e}"))??;
+    Ok(thumbs
+        .into_iter()
+        .map(|(page, data_url)| json!({ "page": page, "dataUrl": data_url }))
+        .collect())
+}
+
+#[tauri::command]
+pub(crate) async fn chrome_pdf_search(
+    app: AppHandle,
+    webview: tauri::Webview,
+    state: State<'_, Arc<AppState>>,
+    query: String,
+) -> Result<Vec<crate::native::PdfSearchMatch>, String> {
+    let win_id = window_id_for_webview(&webview, state.inner());
+    let (_, _, path, _) = resolve_active_pdf_working_path(&app, state.inner(), &win_id).await?;
+    tokio::task::spawn_blocking(move || crate::native::search_pdf_text_native(&path, &query, 60))
+        .await
+        .map_err(|e| format!("PDF search task failed: {e}"))?
+}
+
+#[tauri::command]
+pub(crate) fn chrome_pdf_go_to_page(
+    app: AppHandle,
+    webview: tauri::Webview,
+    state: State<'_, Arc<AppState>>,
+    page: usize,
+    total_pages: Option<usize>,
+) -> Result<Value, String> {
+    let win_id = window_id_for_webview(&webview, state.inner());
+    let active_id = {
+        let guard = state.inner.read().unwrap();
+        guard
+            .window(&win_id)
+            .and_then(|w| w.active_tab())
+            .filter(|t| t.is_web())
+            .map(|t| t.id.clone())
+    };
+    let Some(tab_id) = active_id else {
+        return Err("No active PDF tab.".to_string());
+    };
+    let target_page = page.max(1);
+    let total = total_pages.unwrap_or(target_page).max(1);
+    let native_mounted = pdf_viewer_chrome_map()
+        .lock()
+        .unwrap()
+        .get(&win_id)
+        .map(|st| st.native_mounted)
+        .unwrap_or(false);
+    if native_mounted {
+        crate::native::native_pdf_go_to_page(&app, &win_id, target_page);
+    } else if let Some(wv) = app.get_webview(&tab_id) {
+        crate::native::scroll_pdf_webview_to_page_native(&wv, target_page, total);
+        let js = format!(
+            "try {{ const u = new URL(location.href); u.hash = 'page={p}'; location.replace(u.toString()); }} catch(_) {{ location.hash = 'page={p}'; }}",
+            p = target_page
+        );
+        let _ = wv.eval(&js);
+    }
+    let _ = app.emit_to(
+        win_wv_label(&win_id, "pdf-viewer-bar"),
+        "pdf-viewer-page",
+        json!({ "page": target_page }),
+    );
+    let _ = app.emit_to(
+        win_wv_label(&win_id, "pdf-viewer-sidebar"),
+        "pdf-viewer-page",
+        json!({ "page": target_page }),
+    );
+    Ok(json!({ "ok": true, "page": target_page }))
+}
+
+#[tauri::command]
+pub(crate) async fn chrome_pdf_rotate(
+    app: AppHandle,
+    webview: tauri::Webview,
+    state: State<'_, Arc<AppState>>,
+    page: Option<usize>,
+    delta_deg: Option<i32>,
+) -> Result<Value, String> {
+    let win_id = window_id_for_webview(&webview, state.inner());
+    let (tab_id, orig_url, in_path, rev) =
+        resolve_active_pdf_working_path(&app, state.inner(), &win_id).await?;
+    let next_rev = rev + 1;
+    let out_path = next_pdf_working_output_path(state.inner(), &tab_id, next_rev);
+    let in_c = in_path.clone();
+    let out_c = out_path.clone();
+    let deg = delta_deg.unwrap_or(90);
+    tokio::task::spawn_blocking(move || {
+        crate::native::rotate_pdf_pages_native(&in_c, &out_c, page, deg)
+    })
+    .await
+    .map_err(|e| format!("PDF rotate task failed: {e}"))??;
+    let (can_undo, can_redo) = commit_edited_pdf_working_copy(
+        &app,
+        state.inner(),
+        &win_id,
+        &tab_id,
+        orig_url,
+        &in_path,
+        out_path,
+        next_rev,
+    );
+    Ok(json!({ "ok": true, "canUndo": can_undo, "canRedo": can_redo }))
+}
+
+#[tauri::command]
+pub(crate) async fn chrome_pdf_highlight_text(
+    app: AppHandle,
+    webview: tauri::Webview,
+    state: State<'_, Arc<AppState>>,
+    phrase: String,
+    color: Option<String>,
+    page: Option<usize>,
+) -> Result<Value, String> {
+    let win_id = window_id_for_webview(&webview, state.inner());
+    let (tab_id, orig_url, in_path, rev) =
+        resolve_active_pdf_working_path(&app, state.inner(), &win_id).await?;
+    let next_rev = rev;
+    let out_path = next_pdf_working_output_path(state.inner(), &tab_id, next_rev);
+    let in_c = in_path.clone();
+    let out_c = out_path.clone();
+    let color_str = color.unwrap_or_else(|| "yellow".to_string());
+    let count = tokio::task::spawn_blocking(move || {
+        crate::native::highlight_pdf_text_native(&in_c, &out_c, &phrase, &color_str, page)
+    })
+    .await
+    .map_err(|e| format!("PDF highlight task failed: {e}"))??;
+    let mut can_undo = false;
+    let mut can_redo = false;
+    if count > 0 {
+        let res = commit_edited_pdf_working_copy(
             &app,
             state.inner(),
-            target,
-            "updater-state-changed",
-            snap.clone(),
+            &win_id,
+            &tab_id,
+            orig_url,
+            &in_path,
+            out_path,
+            next_rev,
         );
+        can_undo = res.0;
+        can_redo = res.1;
     }
-    Ok(snap)
+    Ok(json!({ "ok": true, "count": count, "canUndo": can_undo, "canRedo": can_redo }))
+}
+
+#[tauri::command]
+pub(crate) async fn chrome_pdf_remove_highlight(
+    app: AppHandle,
+    webview: tauri::Webview,
+    state: State<'_, Arc<AppState>>,
+    phrase: Option<String>,
+    page: Option<usize>,
+) -> Result<Value, String> {
+    let win_id = window_id_for_webview(&webview, state.inner());
+    let (tab_id, orig_url, in_path, rev) =
+        resolve_active_pdf_working_path(&app, state.inner(), &win_id).await?;
+    let next_rev = rev;
+    let out_path = next_pdf_working_output_path(state.inner(), &tab_id, next_rev);
+    let in_c = in_path.clone();
+    let out_c = out_path.clone();
+    let removed = tokio::task::spawn_blocking(move || {
+        crate::native::remove_pdf_highlights_native(&in_c, &out_c, phrase.as_deref(), page)
+    })
+    .await
+    .map_err(|e| format!("PDF remove highlight task failed: {e}"))??;
+    let mut can_undo = false;
+    let mut can_redo = false;
+    if removed > 0 {
+        let res = commit_edited_pdf_working_copy(
+            &app,
+            state.inner(),
+            &win_id,
+            &tab_id,
+            orig_url,
+            &in_path,
+            out_path,
+            next_rev,
+        );
+        can_undo = res.0;
+        can_redo = res.1;
+    }
+    Ok(json!({ "ok": true, "removed": removed, "canUndo": can_undo, "canRedo": can_redo }))
+}
+
+#[tauri::command]
+pub(crate) async fn chrome_pdf_add_note(
+    app: AppHandle,
+    webview: tauri::Webview,
+    state: State<'_, Arc<AppState>>,
+    page: usize,
+    text: String,
+) -> Result<Value, String> {
+    let win_id = window_id_for_webview(&webview, state.inner());
+    let (tab_id, orig_url, in_path, rev) =
+        resolve_active_pdf_working_path(&app, state.inner(), &win_id).await?;
+    let next_rev = rev;
+    let out_path = next_pdf_working_output_path(state.inner(), &tab_id, next_rev);
+    let in_c = in_path.clone();
+    let out_c = out_path.clone();
+    tokio::task::spawn_blocking(move || {
+        crate::native::add_pdf_note_native(&in_c, &out_c, page.max(1), &text)
+    })
+    .await
+    .map_err(|e| format!("PDF note task failed: {e}"))??;
+    let (can_undo, can_redo) = commit_edited_pdf_working_copy(
+        &app,
+        state.inner(),
+        &win_id,
+        &tab_id,
+        orig_url,
+        &in_path,
+        out_path,
+        next_rev,
+    );
+    Ok(json!({ "ok": true, "canUndo": can_undo, "canRedo": can_redo }))
+}
+
+#[tauri::command]
+pub(crate) fn chrome_pdf_undo(
+    app: AppHandle,
+    webview: tauri::Webview,
+    state: State<'_, Arc<AppState>>,
+) -> Result<Value, String> {
+    let win_id = window_id_for_webview(&webview, state.inner());
+    let active_id = {
+        let guard = state.inner.read().unwrap();
+        guard
+            .window(&win_id)
+            .and_then(|w| w.active_tab())
+            .filter(|t| t.is_web())
+            .map(|t| t.id.clone())
+    };
+    let Some(tab_id) = active_id else {
+        return Ok(json!({ "ok": false, "canUndo": false, "canRedo": false }));
+    };
+    let result = {
+        let mut map = pdf_working_map().lock().unwrap();
+        map.get_mut(&tab_id).and_then(|hist| {
+            if hist.cursor > 0 {
+                hist.cursor -= 1;
+                Some((hist.current_path(), hist.can_undo(), hist.can_redo()))
+            } else {
+                None
+            }
+        })
+    };
+    let Some((path, can_undo, can_redo)) = result else {
+        return Ok(json!({ "ok": false, "canUndo": false, "canRedo": false }));
+    };
+    reload_native_pdf_view_preserving_state(&app, state.inner(), &win_id, &tab_id, path);
+    emit_pdf_history_sync(&app, &win_id, can_undo, can_redo);
+    Ok(json!({ "ok": true, "canUndo": can_undo, "canRedo": can_redo }))
+}
+
+#[tauri::command]
+pub(crate) fn chrome_pdf_redo(
+    app: AppHandle,
+    webview: tauri::Webview,
+    state: State<'_, Arc<AppState>>,
+) -> Result<Value, String> {
+    let win_id = window_id_for_webview(&webview, state.inner());
+    let active_id = {
+        let guard = state.inner.read().unwrap();
+        guard
+            .window(&win_id)
+            .and_then(|w| w.active_tab())
+            .filter(|t| t.is_web())
+            .map(|t| t.id.clone())
+    };
+    let Some(tab_id) = active_id else {
+        return Ok(json!({ "ok": false, "canUndo": false, "canRedo": false }));
+    };
+    let result = {
+        let mut map = pdf_working_map().lock().unwrap();
+        map.get_mut(&tab_id).and_then(|hist| {
+            if hist.cursor + 1 < hist.revisions.len() {
+                hist.cursor += 1;
+                Some((hist.current_path(), hist.can_undo(), hist.can_redo()))
+            } else {
+                None
+            }
+        })
+    };
+    let Some((path, can_undo, can_redo)) = result else {
+        return Ok(json!({ "ok": false, "canUndo": false, "canRedo": false }));
+    };
+    reload_native_pdf_view_preserving_state(&app, state.inner(), &win_id, &tab_id, path);
+    emit_pdf_history_sync(&app, &win_id, can_undo, can_redo);
+    Ok(json!({ "ok": true, "canUndo": can_undo, "canRedo": can_redo }))
+}
+
+#[tauri::command]
+pub(crate) async fn chrome_pdf_get_current_page(
+    app: AppHandle,
+    webview: tauri::Webview,
+    state: State<'_, Arc<AppState>>,
+    total_pages: usize,
+) -> Result<Option<usize>, String> {
+    let win_id = window_id_for_webview(&webview, state.inner());
+    let native_mounted = pdf_viewer_chrome_map()
+        .lock()
+        .unwrap()
+        .get(&win_id)
+        .map(|st| st.native_mounted)
+        .unwrap_or(false);
+    if native_mounted {
+        if let Ok(Ok(Some((page, _, _, _)))) = tokio::time::timeout(
+            std::time::Duration::from_millis(250),
+            crate::native::native_pdf_get_state(&app, &win_id),
+        )
+        .await
+        {
+            return Ok(Some(page));
+        }
+    }
+    let active_id = {
+        let guard = state.inner.read().unwrap();
+        guard
+            .window(&win_id)
+            .and_then(|w| w.active_tab())
+            .filter(|t| t.is_web())
+            .map(|t| t.id.clone())
+    };
+    let Some(tab_id) = active_id else {
+        return Ok(None);
+    };
+    let Some(wv) = app.get_webview(&tab_id) else {
+        return Ok(None);
+    };
+    let page = tokio::time::timeout(
+        std::time::Duration::from_millis(250),
+        crate::native::read_pdf_webview_current_page_native(&wv, total_pages.max(1)),
+    )
+    .await
+    .ok()
+    .and_then(|r| r.ok())
+    .flatten();
+    Ok(page)
+}
+
+pub(crate) async fn save_active_pdf_copy_inner(
+    app: &AppHandle,
+    state: &Arc<AppState>,
+    win_id: &str,
+) -> Result<Value, String> {
+    let (_, orig_url, working_path, _) =
+        resolve_active_pdf_working_path(app, state, win_id).await?;
+    let suggested = {
+        let guessed = Url::parse(&orig_url)
+            .map(|u| guess_filename_from_url(&u, Some(&working_path)))
+            .unwrap_or_else(|_| "document.pdf".to_string());
+        if guessed.to_ascii_lowercase().ends_with(".pdf") {
+            guessed
+        } else {
+            format!("{guessed}.pdf")
+        }
+    };
+    let initial_dir = Some(effective_download_dir(
+        &state.inner.read().unwrap().browser_settings.downloads.download_dir,
+    ));
+    let rx = crate::native::pick_save_path_native(app, initial_dir, suggested);
+    let Some(dest) = rx.await.ok().flatten() else {
+        return Ok(json!({ "ok": true, "canceled": true }));
+    };
+    std::fs::copy(&working_path, &dest)
+        .map_err(|e| format!("Failed to save PDF copy: {e}"))?;
+    Ok(json!({
+        "ok": true,
+        "canceled": false,
+        "path": dest.to_string_lossy().to_string()
+    }))
+}
+
+#[tauri::command]
+pub(crate) async fn chrome_pdf_save_copy(
+    app: AppHandle,
+    webview: tauri::Webview,
+    state: State<'_, Arc<AppState>>,
+) -> Result<Value, String> {
+    let win_id = window_id_for_webview(&webview, state.inner());
+    save_active_pdf_copy_inner(&app, state.inner(), &win_id).await
+}
+
+#[tauri::command]
+pub(crate) fn chrome_pdf_set_zoom(
+    app: AppHandle,
+    webview: tauri::Webview,
+    state: State<'_, Arc<AppState>>,
+    mode: String,
+    scale: Option<f64>,
+) {
+    let win_id = window_id_for_webview(&webview, state.inner());
+    let zmode = crate::native::zoom_mode_from_str(&mode);
+    crate::native::native_pdf_set_zoom(&app, &win_id, zmode, scale);
+}
+
+#[tauri::command]
+pub(crate) async fn chrome_pdf_show_zoom_menu(
+    app: AppHandle,
+    webview: tauri::Webview,
+    state: State<'_, Arc<AppState>>,
+    current_mode: Option<String>,
+    current_zoom: Option<f64>,
+) -> Result<Value, String> {
+    let win_id = window_id_for_webview(&webview, state.inner());
+    let (mode, zoom) = {
+        let map = pdf_viewer_chrome_map().lock().unwrap();
+        let st = map.get(&win_id);
+        let m = current_mode.unwrap_or_else(|| {
+            st.map(|s| s.zoom_mode.clone())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "fit-width".to_string())
+        });
+        let z = current_zoom.unwrap_or_else(|| st.map(|s| s.last_zoom).unwrap_or(1.0));
+        (m, z)
+    };
+    let rx = crate::native::show_pdf_zoom_menu_native(&webview, mode, zoom);
+    if let Ok(Some((picked_mode, picked_scale))) = rx.await {
+        crate::native::native_pdf_set_zoom(&app, &win_id, picked_mode, picked_scale);
+        return Ok(json!({
+            "picked": true,
+            "mode": crate::native::zoom_mode_to_str(picked_mode),
+            "scale": picked_scale,
+        }));
+    }
+    Ok(json!({ "picked": false }))
+}
+
+#[tauri::command]
+pub(crate) fn chrome_pdf_set_editing(
+    app: AppHandle,
+    webview: tauri::Webview,
+    state: State<'_, Arc<AppState>>,
+    editing: bool,
+) -> bool {
+    let win_id = window_id_for_webview(&webview, state.inner());
+    set_pdf_viewer_editing(&app, state.inner(), &win_id, editing)
+}
+
+#[tauri::command]
+pub(crate) fn chrome_pdf_set_draw_mode(
+    app: AppHandle,
+    webview: tauri::Webview,
+    state: State<'_, Arc<AppState>>,
+    enabled: bool,
+    color: Option<String>,
+    width: Option<f64>,
+) {
+    let win_id = window_id_for_webview(&webview, state.inner());
+    crate::native::native_pdf_set_draw_mode(
+        &app,
+        &win_id,
+        enabled,
+        color.unwrap_or_else(|| "red".to_string()),
+        width.unwrap_or(2.5),
+    );
+}
+
+#[tauri::command]
+pub(crate) async fn chrome_pdf_highlight_selection(
+    app: AppHandle,
+    webview: tauri::Webview,
+    state: State<'_, Arc<AppState>>,
+    color: Option<String>,
+) -> Result<Value, String> {
+    let win_id = window_id_for_webview(&webview, state.inner());
+    let tab_id = {
+        let guard = state.inner.read().unwrap();
+        guard
+            .window(&win_id)
+            .and_then(|w| w.active_tab())
+            .filter(|t| t.is_web())
+            .map(|t| t.id.clone())
+    };
+    let Some(tid) = tab_id else {
+        return Err("No active PDF tab.".to_string());
+    };
+    let col = color.unwrap_or_else(|| "yellow".to_string());
+    let res = tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        crate::native::native_pdf_highlight_selection(&app, &win_id, col),
+    )
+    .await
+    .ok()
+    .and_then(|r| r.ok())
+    .flatten();
+    let Some((count, staged_path)) = res else {
+        return Ok(json!({ "ok": true, "count": 0, "canUndo": false, "canRedo": false }));
+    };
+    if count == 0 || staged_path.as_os_str().is_empty() {
+        return Ok(json!({ "ok": true, "count": 0 }));
+    }
+    let (can_undo, can_redo) =
+        commit_external_pdf_mutation(&app, state.inner(), &win_id, &tid, staged_path);
+    Ok(json!({
+        "ok": true,
+        "count": count,
+        "canUndo": can_undo,
+        "canRedo": can_redo,
+    }))
+}
+
+#[tauri::command]
+pub(crate) async fn chrome_pdf_find(
+    app: AppHandle,
+    webview: tauri::Webview,
+    state: State<'_, Arc<AppState>>,
+    query: String,
+) -> Result<Value, String> {
+    let win_id = window_id_for_webview(&webview, state.inner());
+    let (total, active_idx, page) = tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        crate::native::native_pdf_find(&app, &win_id, query),
+    )
+    .await
+    .ok()
+    .and_then(|r| r.ok())
+    .unwrap_or((0, 0, None));
+    Ok(json!({
+        "total": total,
+        "activeIndex": active_idx,
+        "page": page,
+    }))
+}
+
+#[tauri::command]
+pub(crate) async fn chrome_pdf_find_step(
+    app: AppHandle,
+    webview: tauri::Webview,
+    state: State<'_, Arc<AppState>>,
+    delta: i32,
+) -> Result<Value, String> {
+    let win_id = window_id_for_webview(&webview, state.inner());
+    let (total, active_idx, page) = tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        crate::native::native_pdf_find_step(&app, &win_id, delta),
+    )
+    .await
+    .ok()
+    .and_then(|r| r.ok())
+    .unwrap_or((0, 0, None));
+    Ok(json!({
+        "total": total,
+        "activeIndex": active_idx,
+        "page": page,
+    }))
+}
+
+#[tauri::command]
+pub(crate) async fn chrome_pdf_print(
+    app: AppHandle,
+    webview: tauri::Webview,
+    state: State<'_, Arc<AppState>>,
+) -> Result<bool, String> {
+    let win_id = window_id_for_webview(&webview, state.inner());
+    let ok = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        crate::native::native_pdf_print(&app, &win_id),
+    )
+    .await
+    .ok()
+    .and_then(|r| r.ok())
+    .unwrap_or(false);
+    Ok(ok)
+}
+
+#[tauri::command]
+pub(crate) fn chrome_get_confirm_dialog_state(
+    webview: tauri::Webview,
+    state: State<'_, Arc<AppState>>,
+) -> Option<crate::popovers::ConfirmDialogPayload> {
+    let win_id = window_id_for_webview(&webview, state.inner());
+    get_confirm_dialog_payload(&win_id)
+}
+
+#[tauri::command]
+pub(crate) fn chrome_resolve_confirm_dialog(
+    app: AppHandle,
+    webview: tauri::Webview,
+    state: State<'_, Arc<AppState>>,
+    confirmed: bool,
+) -> Result<(), String> {
+    let win_id = window_id_for_webview(&webview, state.inner());
+    let app_c = app.clone();
+    let state_c = state.inner().clone();
+    app.run_on_main_thread(move || {
+        resolve_confirm_dialog(&app_c, &state_c, &win_id, confirmed);
+    })
+    .map_err(|e| e.to_string())
 }
 

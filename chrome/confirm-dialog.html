@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Confirm</title>
+  <link rel="stylesheet" href="styles/tokens.css" />
+  <link rel="stylesheet" href="styles/popovers.css" />
+  <link rel="stylesheet" href="styles/overrides.css" />
+  <link rel="stylesheet" href="styles/light-theme.css" />
+  <script src="lib/theme.js"></script>
+</head>
+<body class="confirm-dlg-body">
+  <div class="confirm-dlg-shell" id="confirmDlgShell" role="dialog" aria-modal="true" aria-labelledby="confirmDlgTitle" aria-describedby="confirmDlgMessage">
+    <div class="confirm-dlg-header">
+      <div class="confirm-dlg-icon-frame" aria-hidden="true">
+        <img src="assets/app-icon.png" alt="" class="confirm-dlg-icon" width="28" height="28" draggable="false" />
+      </div>
+      <div class="confirm-dlg-head-copy">
+        <h2 class="confirm-dlg-title" id="confirmDlgTitle">Close tabs?</h2>
+      </div>
+      <span class="confirm-dlg-badge" id="confirmDlgBadge">2 tabs</span>
+    </div>
+
+    <div class="confirm-dlg-body-copy">
+      <p class="confirm-dlg-message" id="confirmDlgMessage">You are about to close open tabs in this window.</p>
+    </div>
+
+    <div class="confirm-dlg-footer">
+      <button type="button" class="confirm-dlg-btn confirm-dlg-btn-secondary" id="confirmDlgCancelBtn">Cancel</button>
+      <button type="button" class="confirm-dlg-btn confirm-dlg-btn-primary" id="confirmDlgConfirmBtn">
+        <span id="confirmDlgConfirmLabel">Close Tabs</span>
+        <span class="confirm-dlg-return-glyph" aria-hidden="true">↵</span>
+      </button>
+    </div>
+  </div>
+  <script src="confirm-dialog.js"></script>
+</body>
+</html>

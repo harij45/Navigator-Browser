@@ -1,13 +1,9 @@
-use super::HIDE_OBSERVERS;
 use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Bool};
 use objc2::{msg_send, sel, MainThreadMarker};
-use objc2_app_kit::{
-    NSEvent, NSEventMask, NSEventModifierFlags, NSWindow, NSWorkspace,
-    NSWorkspaceActiveSpaceDidChangeNotification,
-};
-use objc2_foundation::{NSNotification, NSObjectProtocol, NSOperationQueue, NSString};
+use objc2_app_kit::{NSEvent, NSEventMask, NSEventModifierFlags};
+use objc2_foundation::{NSObjectProtocol, NSString};
 use objc2_web_kit::{WKInactiveSchedulingPolicy, WKWebView};
 use std::cell::RefCell;
 use std::ptr::NonNull;
@@ -71,43 +67,6 @@ pub fn keep_webview_awake_for_media_native(webview: &tauri::Webview) {
             .configuration()
             .preferences()
             .setInactiveSchedulingPolicy(WKInactiveSchedulingPolicy::None);
-    });
-}
-
-pub fn enter_pip_for_tab_native(webview: &tauri::Webview) {
-    let _ = webview.with_webview(move |pv| unsafe {
-        let wk = pv.inner() as *const WKWebView;
-        if wk.is_null() {
-            return;
-        }
-        let wk_ref = &*wk;
-        let prefs = wk_ref.configuration().preferences();
-        if prefs.respondsToSelector(sel!(_setAllowsPictureInPictureMediaPlayback:)) {
-            let _: () = msg_send![&*prefs, _setAllowsPictureInPictureMediaPlayback: Bool::YES];
-        }
-        prefs.setInactiveSchedulingPolicy(WKInactiveSchedulingPolicy::None);
-
-        let is_active: bool = if wk_ref.respondsToSelector(sel!(_isPictureInPictureActive)) {
-            msg_send![wk_ref, _isPictureInPictureActive]
-        } else {
-            false
-        };
-        if is_active {
-            return;
-        }
-        let can_toggle: bool = if wk_ref.respondsToSelector(sel!(_canTogglePictureInPicture)) {
-            msg_send![wk_ref, _canTogglePictureInPicture]
-        } else {
-            false
-        };
-        if can_toggle && wk_ref.respondsToSelector(sel!(_togglePictureInPicture)) {
-            let _: () = msg_send![wk_ref, _togglePictureInPicture];
-            return;
-        }
-        let js = NSString::from_str(
-            "try{var fn=globalThis[Symbol.for('__wb_enter_pip')];if(typeof fn==='function'){fn();}}catch(e){}",
-        );
-        let _: () = msg_send![wk_ref, evaluateJavaScript: &*js, completionHandler: std::ptr::null::<AnyObject>()];
     });
 }
 
@@ -197,52 +156,6 @@ pub fn is_webview_in_pip_native_sync(webview: &tauri::Webview) -> bool {
         });
     }
     flag.load(Ordering::SeqCst)
-}
-
-// WebKit may move fullscreen content to a separate Space while the source
-// window is off the active Space. Include the entering and exiting states.
-pub fn is_webview_fullscreen_native_sync(webview: &tauri::Webview) -> bool {
-    if MainThreadMarker::new().is_none() {
-        return false;
-    }
-    let flag = Arc::new(AtomicBool::new(false));
-    let flag_c = flag.clone();
-    let _ = webview.with_webview(move |pv| unsafe {
-        let wk = pv.inner() as *const WKWebView;
-        if !wk.is_null() && (&*wk).respondsToSelector(sel!(fullscreenState)) {
-            let state: isize = msg_send![&*wk, fullscreenState];
-            flag_c.store(state != 0, Ordering::SeqCst);
-        }
-    });
-    flag.load(Ordering::SeqCst)
-}
-
-pub fn is_ns_window_on_active_space(ns_window_ptr: *mut std::ffi::c_void) -> bool {
-    if ns_window_ptr.is_null() {
-        return true;
-    }
-    unsafe { (&*(ns_window_ptr as *const NSWindow)).isOnActiveSpace() }
-}
-
-pub fn register_active_space_change_observer<F: Fn() + Send + Sync + 'static>(
-    on_space_change: F,
-) {
-    let cb = Arc::new(on_space_change);
-    let ws = NSWorkspace::sharedWorkspace();
-    let center = ws.notificationCenter();
-    let queue = NSOperationQueue::mainQueue();
-    let block = RcBlock::new(move |_notif: NonNull<NSNotification>| {
-        cb();
-    });
-    let token = unsafe {
-        center.addObserverForName_object_queue_usingBlock(
-            Some(NSWorkspaceActiveSpaceDidChangeNotification),
-            None,
-            Some(&queue),
-            &block,
-        )
-    };
-    HIDE_OBSERVERS.with(|list| list.borrow_mut().push(token));
 }
 
 pub fn register_shift_escape_monitor<F: Fn() -> bool + Send + Sync + 'static>(

@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PDF Sidebar</title>
+  <link rel="stylesheet" href="styles/pdf-viewer.css" />
+  <script src="lib/theme.js"></script>
+</head>
+<body class="pdf-body">
+  <div class="pdf-side-shell">
+    <div class="pdf-side-head">
+      <div class="pdf-segmented" role="tablist" aria-label="Sidebar view">
+        <button type="button" class="pdf-seg-btn is-active" data-pdf-tab="pages" role="tab" aria-selected="true" title="Page thumbnails">Thumbnails</button>
+        <button type="button" class="pdf-seg-btn" data-pdf-tab="outline" role="tab" aria-selected="false" title="Table of contents">Outline</button>
+      </div>
+      <button type="button" class="pdf-icon-btn" id="pdfSideCloseBtn" title="Close sidebar" aria-label="Close sidebar">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+      </button>
+    </div>
+
+    <div class="pdf-side-pane" id="pdfPanePages" role="tabpanel">
+      <div class="pdf-thumb-grid" id="pdfThumbGrid"></div>
+      <button type="button" class="pdf-load-more-btn" id="pdfLoadMoreThumbsBtn" hidden title="Load additional page thumbnails">Load more pages…</button>
+    </div>
+
+    <div class="pdf-side-pane" id="pdfPaneOutline" role="tabpanel" hidden>
+      <div class="pdf-outline-list" id="pdfOutlineList"></div>
+    </div>
+  </div>
+  <script src="pdf-viewer-sidebar.js"></script>
+</body>
+</html>

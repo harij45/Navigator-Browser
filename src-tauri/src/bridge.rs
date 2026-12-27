@@ -95,13 +95,35 @@ pub fn emit_chrome_state_snapshot_for_window(
     snapshot: &ChromeStateSnapshot,
 ) {
     let _ = app.emit_to(win_wv_label(win_id, "browser-bar"), "chrome-state", snapshot.clone());
-    let active_is_home = snapshot
+    let any_home_visible = if let Some(group) = snapshot
         .active_tab
         .as_ref()
-        .map(|t| t.is_home())
-        .unwrap_or(true);
-    if active_is_home {
-        let _ = app.emit_to(win_wv_label(win_id, "browser-home"), "chrome-state", snapshot.clone());
+        .and_then(|a| {
+            snapshot
+                .split_groups
+                .iter()
+                .find(|g| g.tab_ids.iter().any(|id| id == &a.id))
+        })
+    {
+        group
+            .tab_ids
+            .iter()
+            .filter_map(|id| snapshot.tabs.iter().find(|t| &t.id == id))
+            .any(|t| t.is_home())
+    } else {
+        snapshot
+            .active_tab
+            .as_ref()
+            .map(|t| t.is_home())
+            .unwrap_or(true)
+    };
+    if any_home_visible {
+        for slot in 0..=2 {
+            let lbl = win_wv_label(win_id, crate::home_slot_base_label(slot));
+            if app.get_webview(&lbl).is_some() {
+                let _ = app.emit_to(lbl, "chrome-state", snapshot.clone());
+            }
+        }
     }
     if crate::is_tab_popover_visible_for(win_id) {
         let _ = app.emit_to(
@@ -338,6 +360,10 @@ pub async fn tab_bridge_request(
             let _ = crate::cycle_tab_in_window(&app, state.inner(), &win_id, delta);
             Ok(json!({ "ok": true }))
         }
+        "PANE_FOCUS" => {
+            let _ = crate::focus_split_pane_by_tab_id(&app, state.inner(), &win_id, &tab_id);
+            Ok(json!({ "ok": true }))
+        }
         "BACK_TRAP_DETECTED" => {
             let trapped_url = message
                 .get("trappedUrl")
@@ -447,13 +473,40 @@ pub async fn tab_bridge_request(
             crate::native::sync_webview_nav_state_native(&webview);
             Ok(json!({ "ok": true, "muted": is_muted }))
         }
-        "REQUEST_SITE_PERMISSION" => {
-            let perm = message
+        "QUERY_SITE_PERMISSION" => {
+            let raw_perm = message
                 .get("permission")
                 .and_then(|v| v.as_str())
                 .unwrap_or("")
                 .trim()
                 .to_ascii_lowercase();
+            let origin = webview
+                .url()
+                .ok()
+                .filter(|u| matches!(u.scheme(), "http" | "https"))
+                .map(|u| u.origin().ascii_serialization())
+                .filter(|o| !o.is_empty() && o != "null")
+                .unwrap_or_default();
+            if origin.is_empty() {
+                return Ok(json!({ "ok": true, "state": "denied" }));
+            }
+            let perm_state = state.effective_site_permission_state(&win_id, &origin, &raw_perm);
+            Ok(json!({ "ok": true, "state": perm_state }))
+        }
+        "REQUEST_SITE_PERMISSION" => {
+            let raw_perm = message
+                .get("permission")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase();
+            let perm = match raw_perm.as_str() {
+                "camera" => "camera",
+                "microphone" => "microphone",
+                "location" | "geolocation" => "location",
+                "notifications" | "notification" => "notifications",
+                _ => "",
+            };
             // Always derive origin from authoritative WKWebView URL rather than trusting page JS
             let origin = webview
                 .url()
@@ -462,31 +515,72 @@ pub async fn tab_bridge_request(
                 .map(|u| u.origin().ascii_serialization())
                 .filter(|o| !o.is_empty() && o != "null")
                 .unwrap_or_default();
-            if origin.is_empty() || !matches!(perm.as_str(), "location" | "notifications") {
+            if origin.is_empty() || perm.is_empty() {
                 return Ok(json!({ "ok": true, "allowed": false }));
             }
-            if let Some(saved) = state.get_site_permission(&win_id, &origin, &perm) {
-                return Ok(json!({ "ok": true, "allowed": saved == "allow" }));
-            }
-            let global_ask = {
-                let guard = state.inner.read().unwrap();
-                let p = &guard.browser_settings.permissions;
-                match perm.as_str() {
-                    "location" => p.location == "ask",
-                    "notifications" => p.notifications == "ask",
-                    _ => false,
+            let effective = state.effective_site_permission_state(&win_id, &origin, perm);
+            let site_allowed = match effective {
+                "granted" => true,
+                "denied" => false,
+                _ => {
+                    let rx = crate::native::prompt_site_permission_native(
+                        &app,
+                        Some(tab_id.clone()),
+                        origin.clone(),
+                        perm.to_string(),
+                    );
+                    tokio::time::timeout(Duration::from_secs(60), rx)
+                        .await
+                        .ok()
+                        .and_then(|r| r.ok())
+                        .unwrap_or(false)
                 }
             };
-            if !global_ask {
+            if !site_allowed {
                 return Ok(json!({ "ok": true, "allowed": false }));
             }
-            let rx = crate::native::prompt_site_permission_native(&app, origin, perm);
-            let allowed = tokio::time::timeout(Duration::from_secs(60), rx)
+            let os_rx = crate::native::ensure_os_permission_native(&app, perm.to_string());
+            let os_ok = tokio::time::timeout(Duration::from_secs(60), os_rx)
                 .await
                 .ok()
                 .and_then(|r| r.ok())
                 .unwrap_or(false);
-            Ok(json!({ "ok": true, "allowed": allowed }))
+            Ok(json!({ "ok": true, "allowed": os_ok }))
+        }
+        "SHOW_SITE_NOTIFICATION" => {
+            let origin = webview
+                .url()
+                .ok()
+                .filter(|u| matches!(u.scheme(), "http" | "https"))
+                .map(|u| u.origin().ascii_serialization())
+                .filter(|o| !o.is_empty() && o != "null")
+                .unwrap_or_default();
+            if origin.is_empty()
+                || state.effective_site_permission_state(&win_id, &origin, "notifications")
+                    != "granted"
+            {
+                return Ok(json!({ "ok": false }));
+            }
+            let host = url::Url::parse(&origin)
+                .ok()
+                .and_then(|u| u.host_str().map(|h| h.to_string()))
+                .unwrap_or_else(|| origin.clone());
+            let title = message
+                .get("title")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .chars()
+                .take(180)
+                .collect::<String>();
+            let body = message
+                .get("body")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .chars()
+                .take(500)
+                .collect::<String>();
+            crate::native::show_site_notification_native(&app, host, title, body);
+            Ok(json!({ "ok": true }))
         }
         "TAB_AUDIO_STATE" => {
             let audible = message
@@ -639,6 +733,88 @@ pub async fn tab_bridge_request(
                     "warning": record.warning,
                 }
             }))
+        }
+        "WEBEXT_STORE_REMOVE" => {
+            let tab_host = webview
+                .url()
+                .ok()
+                .and_then(|u| u.host_str().map(|h| h.to_ascii_lowercase()))
+                .or_else(|| {
+                    let guard = state.inner.read().unwrap();
+                    guard
+                        .tab_by_id(&tab_id)
+                        .and_then(|t| Url::parse(&t.url).ok())
+                        .and_then(|u| u.host_str().map(|h| h.to_ascii_lowercase()))
+                })
+                .unwrap_or_default();
+            let is_trusted_store = matches!(
+                tab_host.as_str(),
+                "chromewebstore.google.com" | "chrome.google.com" | "addons.mozilla.org"
+            );
+            if !is_trusted_store {
+                return Err(
+                    "Store removal is only permitted from the Chrome Web Store or Firefox Add-ons."
+                        .to_string(),
+                );
+            }
+            let store_source = message
+                .get("storeSource")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase();
+            let store_id = message
+                .get("storeId")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase();
+            let found = if !store_source.is_empty() && !store_id.is_empty() {
+                let guard = state.inner.read().unwrap();
+                guard
+                    .browser_settings
+                    .extensions
+                    .web_extensions
+                    .iter()
+                    .find(|ext| {
+                        ext.store_source.eq_ignore_ascii_case(&store_source)
+                            && ext.store_id.eq_ignore_ascii_case(&store_id)
+                    })
+                    .map(|ext| (ext.id.clone(), ext.name.clone(), ext.path.clone()))
+            } else {
+                None
+            };
+            let Some((ext_id, ext_name, ext_path)) = found else {
+                return Ok(json!({ "ok": true, "removed": false, "installed": false }));
+            };
+            let confirmed =
+                crate::webext::confirm_remove_web_extension_native(&app, ext_name)
+                    .await
+                    .unwrap_or(false);
+            if !confirmed {
+                return Ok(json!({ "ok": true, "removed": false, "installed": true }));
+            }
+            let updated = {
+                let mut guard = state.inner.write().unwrap();
+                guard
+                    .browser_settings
+                    .extensions
+                    .web_extensions
+                    .retain(|e| e.id != ext_id);
+                guard.browser_settings.sanitize();
+                guard.browser_settings.clone()
+            };
+            crate::settings::save_browser_settings(&state.data_dir, &updated)?;
+            let _ = crate::sync_web_extensions_async(app.clone(), state.inner().clone()).await;
+            crate::webext::remove_web_extension_package(&state.data_dir, &ext_path);
+            crate::emit_to_all_windows_chrome(
+                &app,
+                state.inner(),
+                "browser-settings",
+                "settings-updated",
+                crate::build_settings_payload(state.inner()),
+            );
+            Ok(json!({ "ok": true, "removed": true, "installed": false }))
         }
         "PREPARE_MEDIA_REMUX" => {
             let raw_url = message

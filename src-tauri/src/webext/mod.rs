@@ -10,7 +10,8 @@ mod tests;
 
 pub use compat::{
     ensure_extension_compat_files, CHROME_EXT_COMPAT_FILENAME, CHROME_EXT_COMPAT_JS,
-    CONTENT_EXT_COMPAT_FILENAME, CONTENT_EXT_COMPAT_JS,
+    CONTENT_EXT_COMPAT_FILENAME, CONTENT_EXT_COMPAT_JS, MAIN_IDLE_COMPAT_FILENAME,
+    MAIN_IDLE_COMPAT_JS,
 };
 pub use native_messaging::{
     encode_native_message, is_valid_native_host_name, match_allowed_native_extension,
@@ -28,7 +29,8 @@ pub use package::{
 #[cfg(target_os = "macos")]
 pub use mac::{
     cached_menu_extensions, clear_extension_diagnostics_native,
-    collect_extension_context_menu_groups_on_main, create_tab_webview_configuration_native,
+    collect_extension_context_menu_groups_on_main, confirm_remove_web_extension_native,
+    create_tab_webview_configuration_native,
     get_extension_diagnostics_native, get_web_extension_runtime_status_native,
     init_web_extension_host, is_web_extension_supported_native, list_menu_extensions_native,
     notify_tab_activated_native, notify_tab_closed_native, notify_tab_opened_native,
@@ -41,7 +43,8 @@ pub use mac::{
 
 #[cfg(not(target_os = "macos"))]
 pub use stub::{
-    cached_menu_extensions, clear_extension_diagnostics_native, get_extension_diagnostics_native,
+    cached_menu_extensions, clear_extension_diagnostics_native,
+    confirm_remove_web_extension_native, get_extension_diagnostics_native,
     get_web_extension_runtime_status_native, init_web_extension_host,
     is_web_extension_supported_native, list_menu_extensions_native, notify_tab_activated_native,
     notify_tab_closed_native, notify_tab_opened_native, notify_tab_properties_changed_native,

@@ -766,3 +766,402 @@ globalThis.browser = globalThis.chrome;
         );
     }
 }
+
+#[test]
+fn content_compat_normalizes_two_arg_send_message_and_locks_globals() {
+    let script = format!(
+        r#"
+'use strict';
+const calls = [];
+const nativeApi = {{
+  runtime: {{
+    id: 'ext-self-id',
+    getURL: p => 'webkit-extension://ext-self-id/' + p,
+    sendMessage(...args) {{
+      calls.push(args);
+      return Promise.resolve({{ ok: true }});
+    }},
+  }},
+}};
+globalThis.browser = nativeApi;
+
+{CONTENT_EXT_COMPAT_JS}
+
+const assert = (cond, msg) => {{ if (!cond) {{ console.error(msg); process.exit(1); }} }};
+assert(globalThis.chrome === nativeApi, 'chrome should mirror browser');
+assert(typeof globalThis.requestIdleCallback === 'function', 'requestIdleCallback missing');
+
+// 2-arg self sendMessage strips extensionId
+chrome.runtime.sendMessage('ext-self-id', {{ ping: 1 }});
+assert(calls.length === 1 && calls[0].length === 1 && calls[0][0].ping === 1, 'self 2-arg sendMessage should strip id');
+
+// External extensionId stays 2-arg
+chrome.runtime.sendMessage('other-ext-id', {{ ping: 2 }});
+assert(calls.length === 2 && calls[1].length === 2 && calls[1][0] === 'other-ext-id', 'external 2-arg sendMessage should keep id');
+
+// Normal 1-arg sendMessage passes through
+browser.runtime.sendMessage({{ ping: 3 }});
+assert(calls.length === 3 && calls[2].length === 1 && calls[2][0].ping === 3, '1-arg sendMessage failed');
+
+// Overwriting globals must not throw in strict mode and must keep nativeApi intact
+globalThis.chrome = {{ hacked: true }};
+globalThis.browser = {{ hacked: true }};
+assert(globalThis.chrome === nativeApi, 'globalThis.chrome was clobbered');
+assert(globalThis.browser === nativeApi, 'globalThis.browser was clobbered');
+"#
+    );
+
+    if let Ok(output) = std::process::Command::new("node")
+        .arg("-e")
+        .arg(&script)
+        .output()
+    {
+        assert!(
+            output.status.success(),
+            "content compat test failed: stdout={} stderr={}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
+#[test]
+fn compat_shim_fills_sender_frame_id_and_wraps_execute_script_and_stubs() {
+    let script = format!(
+        r#"
+const msgListeners = [];
+const sendCalls = [];
+const execCalls = [];
+globalThis.__wb_ext_background = true;
+const nativeChrome = {{
+  runtime: {{
+    id: 'proton-test-id',
+    getManifest: () => ({{ manifest_version: 3, version: '2.0.0' }}),
+    sendMessage(...args) {{
+      sendCalls.push(args);
+      return Promise.resolve('ok');
+    }},
+    onMessage: {{
+      addListener(fn) {{ msgListeners.push(fn); }},
+      removeListener(fn) {{ const i = msgListeners.indexOf(fn); if (i >= 0) msgListeners.splice(i, 1); }},
+      hasListener(fn) {{ return msgListeners.includes(fn); }},
+    }},
+  }},
+  action: {{}},
+  scripting: {{
+    executeScript(details) {{
+      execCalls.push(details);
+      return Promise.resolve([]);
+    }},
+  }},
+}};
+globalThis.chrome = nativeChrome;
+globalThis.browser = nativeChrome;
+
+{CHROME_EXT_COMPAT_JS}
+
+(async () => {{
+  const assert = (cond, msg) => {{ if (!cond) {{ console.error(msg); process.exit(1); }} }};
+
+  // 1. sender.frameId defaulted to 0 when omitted, preserved when present
+  const received = [];
+  const handler = (msg, sender) => {{ received.push({{ msg, frameId: sender.frameId, tabId: sender.tab && sender.tab.id }}); return true; }};
+  chrome.runtime.onMessage.addListener(handler);
+  assert(chrome.runtime.onMessage.hasListener(handler) === true, 'hasListener should be true');
+  assert(msgListeners.length === 1, 'listener should be registered');
+  const rv = msgListeners[0]({{ a: 1 }}, {{ tab: {{ id: 42 }} }}, () => {{}});
+  assert(rv === true, 'listener return value must be preserved');
+  msgListeners[0]({{ a: 2 }}, {{ tab: {{ id: 42 }}, frameId: 7 }}, () => {{}});
+  assert(received[0].frameId === 0 && received[0].tabId === 42, 'missing frameId should default to 0');
+  assert(received[1].frameId === 7, 'explicit frameId should be preserved');
+  chrome.runtime.onMessage.removeListener(handler);
+  assert(chrome.runtime.onMessage.hasListener(handler) === false && msgListeners.length === 0, 'removeListener failed');
+
+  // 2. 2-arg self sendMessage normalization
+  await chrome.runtime.sendMessage('proton-test-id', {{ hello: 'world' }});
+  assert(sendCalls.length === 1 && sendCalls[0].length === 1 && sendCalls[0][0].hello === 'world', '2-arg self sendMessage failed');
+
+  // 3. scripting.executeScript prepends compat prelude for ISOLATED and MAIN worlds
+  await chrome.scripting.executeScript({{ target: {{ tabId: 1 }}, files: ['/client.js'] }});
+  assert(
+    JSON.stringify(execCalls[0].files) === JSON.stringify(['__wb_content_compat.js', 'client.js']),
+    'ISOLATED executeScript files mismatch: ' + JSON.stringify(execCalls[0].files)
+  );
+  await chrome.scripting.executeScript({{ target: {{ tabId: 1 }}, world: 'MAIN', files: ['/elements.js'] }});
+  assert(
+    JSON.stringify(execCalls[1].files) === JSON.stringify(['__wb_main_idle_compat.js', 'elements.js']),
+    'MAIN executeScript files mismatch: ' + JSON.stringify(execCalls[1].files)
+  );
+
+  // 4. Harmless stubs exist while offscreen/sidePanel remain intentionally undefined
+  assert(chrome.tabGroups && chrome.tabGroups.TAB_GROUP_ID_NONE === -1, 'tabGroups missing');
+  assert(Array.isArray(await chrome.tabGroups.query({{}})), 'tabGroups.query failed');
+  assert(Array.isArray(await chrome.fontSettings.getFontList()), 'fontSettings.getFontList failed');
+  assert((await chrome.action.openPopup()) === undefined, 'action.openPopup failed');
+  assert(chrome.offscreen === undefined, 'offscreen must stay undefined');
+  assert(chrome.sidePanel === undefined, 'sidePanel must stay undefined');
+
+  // 5. globalThis.chrome/browser locked in background context
+  globalThis.chrome = {{}};
+  assert(globalThis.chrome === nativeChrome, 'chrome should remain locked in background context');
+}})().catch(e => {{ console.error(e); process.exit(1); }});
+"#
+    );
+
+    if let Ok(output) = std::process::Command::new("node")
+        .arg("-e")
+        .arg(&script)
+        .output()
+    {
+        assert!(
+            output.status.success(),
+            "MV3 runtime/scripting/stubs compat test failed: stdout={} stderr={}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
+#[test]
+fn compat_shim_synthesizes_on_installed_when_native_does_not_fire() {
+    let script = format!(
+        r#"
+function runScenario(initialStoredVersion, fireNative) {{
+  return new Promise((resolve, reject) => {{
+    const store = new Map();
+    if (initialStoredVersion !== undefined) store.set('version', initialStoredVersion);
+    const nativeInstalled = [];
+    const vm = require('vm');
+    const sandbox = {{
+      console,
+      setTimeout,
+      clearTimeout,
+      Promise,
+      Set,
+      Map,
+      WeakMap,
+      Symbol,
+      Object,
+      Array,
+      String,
+      Number,
+      Boolean,
+      Date,
+      Math,
+      JSON,
+      Error,
+      RegExp,
+      __wb_ext_background: true,
+      __wb_onInstalled_delay_ms: 25,
+      indexedDB: {{
+        open() {{
+          const req = {{}};
+          const db = {{
+            objectStoreNames: {{ contains: () => true }},
+            createObjectStore() {{}},
+            transaction() {{
+              return {{
+                objectStore() {{
+                  return {{
+                    get(k) {{
+                      const r = {{}};
+                      setTimeout(() => {{ r.result = store.get(k); if (r.onsuccess) r.onsuccess(); }}, 1);
+                      return r;
+                    }},
+                    put(v, k) {{ store.set(k, v); }},
+                  }};
+                }},
+              }};
+            }},
+          }};
+          setTimeout(() => {{ req.result = db; if (req.onsuccess) req.onsuccess(); }}, 1);
+          return req;
+        }},
+      }},
+      chrome: {{
+        runtime: {{
+          id: 'oninst-test',
+          getManifest: () => ({{ version: '1.2.3' }}),
+          onInstalled: {{
+            addListener(fn) {{ nativeInstalled.push(fn); }},
+            removeListener(fn) {{ const i = nativeInstalled.indexOf(fn); if (i >= 0) nativeInstalled.splice(i, 1); }},
+          }},
+        }},
+      }},
+    }};
+    sandbox.globalThis = sandbox;
+    sandbox.browser = sandbox.chrome;
+    vm.runInNewContext({compat_src}, sandbox);
+
+    const events = [];
+    sandbox.chrome.runtime.onInstalled.addListener(details => events.push(details));
+    if (fireNative) {{
+      for (const fn of nativeInstalled) fn({{ reason: 'install', native: true }});
+    }}
+    setTimeout(() => resolve({{ events, stored: store.get('version') }}), 90);
+  }});
+}}
+
+(async () => {{
+  const assert = (cond, msg) => {{ if (!cond) {{ console.error(msg); process.exit(1); }} }};
+
+  const s1 = await runScenario(undefined, false);
+  assert(s1.events.length === 1 && s1.events[0].reason === 'install', 'expected synthetic install: ' + JSON.stringify(s1));
+  assert(s1.stored === '1.2.3', 'expected version persisted');
+
+  const s2 = await runScenario('1.0.0', false);
+  assert(s2.events.length === 1 && s2.events[0].reason === 'update' && s2.events[0].previousVersion === '1.0.0', 'expected synthetic update: ' + JSON.stringify(s2));
+
+  const s3 = await runScenario('1.2.3', false);
+  assert(s3.events.length === 0, 'same version must not refire onInstalled: ' + JSON.stringify(s3));
+
+  const s4 = await runScenario(undefined, true);
+  assert(s4.events.length === 1 && s4.events[0].native === true, 'native onInstalled must suppress synthetic duplicate: ' + JSON.stringify(s4));
+}})().catch(e => {{ console.error(e); process.exit(1); }});
+"#,
+        compat_src = serde_json::to_string(CHROME_EXT_COMPAT_JS).unwrap()
+    );
+
+    if let Ok(output) = std::process::Command::new("node")
+        .arg("-e")
+        .arg(&script)
+        .output()
+    {
+        assert!(
+            output.status.success(),
+            "synthetic onInstalled compat test failed: stdout={} stderr={}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
+#[test]
+fn compat_shim_fixes_onconnect_frameid_commands_getall_and_scripting_fallback() {
+    let script = format!(
+        r#"
+const vm = require('vm');
+const compatSrc = {compat_src};
+const contentSrc = {content_src};
+const assert = (cond, msg) => {{ if (!cond) {{ console.error(msg); process.exit(1); }} }};
+
+(async () => {{
+  const connectListeners = [];
+  const regCalls = [];
+  const sentMessages = [];
+  const chromeObj = {{
+    runtime: {{
+      id: 'bitwarden-test',
+      getManifest: () => ({{ version: '2026.1.0' }}),
+      getURL: p => 'webkit-extension://bitwarden-test/' + String(p || '').replace(/^\/+/, ''),
+      onConnect: {{
+        addListener(fn) {{ connectListeners.push(fn); }},
+        removeListener(fn) {{ const i = connectListeners.indexOf(fn); if (i >= 0) connectListeners.splice(i, 1); }},
+        hasListener(fn) {{ return connectListeners.includes(fn); }},
+      }},
+    }},
+    commands: {{
+      getAll() {{
+        return Promise.resolve([
+          {{ name: '_execute_action', description: undefined, shortcut: undefined }},
+          {{ name: 'autofill_login', description: 'Autofill', shortcut: 'Command+Shift+L' }},
+        ]);
+      }},
+    }},
+    i18n: {{
+      getMessage: k => k,
+      getUILanguage: () => undefined,
+    }},
+    scripting: {{
+      registerContentScripts(items) {{
+        regCalls.push(items);
+        if (items.some(x => 'matchOriginAsFallback' in x)) {{
+          return Promise.reject(new Error('Unsupported key matchOriginAsFallback'));
+        }}
+        return Promise.resolve();
+      }},
+    }},
+    tabs: {{
+      sendMessage(tabId, msg, opts) {{
+        sentMessages.push({{ tabId, msg, opts }});
+        return Promise.resolve({{ ok: true }});
+      }},
+    }},
+  }};
+  const ctx = vm.createContext({{
+    console,
+    setTimeout,
+    clearTimeout,
+    Promise,
+    Object,
+    Array,
+    Map,
+    Set,
+    WeakMap,
+    Symbol,
+    Proxy,
+    Error,
+    navigator: {{ language: 'en-US', userAgent: 'Mozilla/5.0 Version/18.0 Safari/605.1.15' }},
+    location: {{ protocol: 'webkit-extension:', hostname: 'bitwarden-test', pathname: '/overlay/menu.html', href: 'webkit-extension://bitwarden-test/overlay/menu.html', origin: 'webkit-extension://bitwarden-test' }},
+    chrome: chromeObj,
+    browser: chromeObj,
+  }});
+  ctx.globalThis = ctx;
+  ctx.window = ctx;
+  vm.runInContext(compatSrc, ctx);
+
+  // 1. Extension iframe UA gets Chrome token parity
+  assert(ctx.navigator.userAgent.includes('Chrome/'), 'extension doc UA should include Chrome/');
+
+  // 2. runtime.onConnect fills missing port.sender.frameId = 0
+  let seenFrameId = -1;
+  ctx.chrome.runtime.onConnect.addListener(port => {{ seenFrameId = port.sender.frameId; }});
+  for (const fn of connectListeners) fn({{ name: 'autofill-inline-menu-list', sender: {{ tab: {{ id: 7 }} }} }});
+  assert(seenFrameId === 0, 'expected onConnect port.sender.frameId to default to 0, got ' + seenFrameId);
+
+  // 3. commands.getAll guarantees string shortcut/description (no undefined.split crash)
+  const cmds = await ctx.chrome.commands.getAll();
+  assert(cmds.length === 2, 'expected 2 commands');
+  assert(typeof cmds[0].shortcut === 'string' && cmds[0].shortcut === '', 'unbound shortcut must be empty string');
+  assert(typeof cmds[0].description === 'string', 'description must be string');
+
+  // 4. i18n.getUILanguage falls back to non-empty string
+  assert(ctx.chrome.i18n.getUILanguage() === 'en-US', 'getUILanguage fallback failed');
+
+  // 5. registerContentScripts retries without matchOriginAsFallback
+  await ctx.chrome.scripting.registerContentScripts([
+    {{ id: 'bw-overlay', matches: ['https://*/*'], js: ['/content/bootstrap-autofill-overlay.js'], matchOriginAsFallback: true }},
+  ]);
+  assert(regCalls.length === 2, 'expected retry after matchOriginAsFallback rejection');
+  assert(!('matchOriginAsFallback' in regCalls[1][0]), 'retry must strip matchOriginAsFallback');
+
+  // 6. tabs.sendMessage strips nullish frameId
+  await ctx.chrome.tabs.sendMessage(7, {{ command: 'ping' }}, {{ frameId: undefined }});
+  assert(sentMessages.length === 1 && sentMessages[0].opts === undefined, 'nullish frameId option should be omitted');
+
+  // 7. CONTENT_EXT_COMPAT_JS supplies chrome.storage fallback when missing
+  const contentChrome = {{ runtime: {{ id: 'bw', sendMessage: m => m, getURL: p => 'webkit-extension://bw/' + p }} }};
+  const cCtx = vm.createContext({{ console, Promise, Object, Array, Set, Symbol, chrome: contentChrome }});
+  cCtx.globalThis = cCtx;
+  cCtx.window = cCtx;
+  vm.runInContext(contentSrc, cCtx);
+  assert(cCtx.chrome.storage && typeof cCtx.chrome.storage.local.get === 'function', 'content compat must provide chrome.storage.local fallback');
+}})().catch(e => {{ console.error(e); process.exit(1); }});
+"#,
+        compat_src = serde_json::to_string(CHROME_EXT_COMPAT_JS).unwrap(),
+        content_src = serde_json::to_string(CONTENT_EXT_COMPAT_JS).unwrap(),
+    );
+
+    if let Ok(output) = std::process::Command::new("node")
+        .arg("-e")
+        .arg(&script)
+        .output()
+    {
+        assert!(
+            output.status.success(),
+            "Bitwarden compat shim test failed: stdout={} stderr={}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}

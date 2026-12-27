@@ -1,5 +1,26 @@
 fn main() {
     println!("cargo:rerun-if-changed=icons");
+    println!("cargo:rerun-if-changed=Info.plist");
+    // Embed Info.plist into unbundled macOS debug binaries so TCC checks
+    // (NSCameraUsageDescription, NSMicrophoneUsageDescription, NSLocation*UsageDescription)
+    // succeed during local development without aborting. Release .app bundles get
+    // the merged Info.plist via Tauri's bundler.
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos")
+        && std::env::var("PROFILE").as_deref() == Ok("debug")
+    {
+        if let Ok(manifest_dir) = std::env::var("CARGO_MANIFEST_DIR") {
+            let plist = std::path::Path::new(&manifest_dir).join("Info.plist");
+            if plist.is_file() {
+                if let Some(p) = plist.to_str() {
+                    if !p.contains(',') {
+                        println!(
+                            "cargo:rustc-link-arg-bin=navigator=-Wl,-sectcreate,__TEXT,__info_plist,{p}"
+                        );
+                    }
+                }
+            }
+        }
+    }
     tauri_build::try_build(
         tauri_build::Attributes::new().app_manifest(
             tauri_build::AppManifest::new().commands(&[
@@ -76,6 +97,7 @@ fn main() {
                 "chrome_toggle_active_bookmark",
                 "chrome_reveal_data_folder",
                 "chrome_get_downloads",
+                "chrome_get_download_thumbnail",
                 "chrome_open_downloads_window",
                 "chrome_cancel_download",
                 "chrome_retry_download",
@@ -94,6 +116,7 @@ fn main() {
                 "chrome_get_home_background",
                 "chrome_pick_home_background",
                 "chrome_clear_home_background",
+                "chrome_fetch_shortcut_icon",
                 "chrome_reset_browser_data",
                 "chrome_pick_download_folder",
                 "chrome_get_site_data_domains",
@@ -119,12 +142,19 @@ fn main() {
                 "chrome_tab_search_pick",
                 "chrome_toggle_bookmarks_bar",
                 "chrome_sleep_tab",
+                "chrome_reload_tab",
                 "chrome_open_performance_window",
                 "chrome_get_performance_snapshot",
+                "chrome_stop_performance_monitor",
+                "chrome_end_performance_process",
                 "chrome_sleep_idle_tabs_now",
                 "chrome_toggle_site_info_popover",
                 "chrome_hide_site_info_popover",
                 "chrome_resize_site_info_popover",
+                "chrome_report_tab_anchors",
+                "chrome_get_pending_permission_prompt",
+                "chrome_resolve_permission_prompt",
+                "chrome_resize_permission_popover",
                 "chrome_get_site_info",
                 "chrome_show_site_certificate",
                 "chrome_set_site_permission",
@@ -152,10 +182,29 @@ fn main() {
                 "chrome_read_local_image",
                 "chrome_reveal_local_file",
                 "chrome_open_local_file_externally",
+                "chrome_open_about_window",
                 "chrome_get_updater_state",
                 "chrome_check_for_updates",
                 "chrome_install_update",
+                "chrome_apply_update",
                 "chrome_set_update_repo",
+                "chrome_split_tabs",
+                "chrome_split_with_new_tab",
+                "chrome_unsplit_tab",
+                "chrome_swap_split_panes",
+                "chrome_focus_pane",
+                "chrome_show_tab_hover_card",
+                "chrome_hide_tab_hover_card",
+                "chrome_tab_hover_card_hover",
+                "chrome_toggle_tab_bookmark",
+                "chrome_pdf_set_zoom",
+                "chrome_pdf_show_zoom_menu",
+                "chrome_pdf_set_editing",
+                "chrome_pdf_set_draw_mode",
+                "chrome_pdf_highlight_selection",
+                "chrome_pdf_find",
+                "chrome_pdf_find_step",
+                "chrome_pdf_print",
                 "tab_bridge_request",
             ]),
         ),

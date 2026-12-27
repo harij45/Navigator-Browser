@@ -67,6 +67,7 @@
     if (!sitePermsList) return;
     sitePermsList.replaceChildren();
     const perms = info?.permissions || {};
+    const defaultPerms = info?.defaultPermissions || {};
     const origin = info?.origin || '';
     for (const def of PERM_DEFS) {
       const row = document.createElement('div');
@@ -80,8 +81,10 @@
       select.className = 'site-info-perm-select';
       select.setAttribute('aria-label', `${def.label} permission`);
       const currentVal = String(perms[def.key] || 'default').toLowerCase();
+      const globalDefault = String(defaultPerms[def.key] || 'ask').toLowerCase();
+      const defaultLabel = globalDefault === 'deny' ? 'Deny (default)' : 'Ask (default)';
       for (const [val, text] of [
-        ['default', 'Default'],
+        ['default', defaultLabel],
         ['allow', 'Allow'],
         ['deny', 'Block'],
       ]) {

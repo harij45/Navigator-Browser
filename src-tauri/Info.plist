@@ -26,6 +26,8 @@
   <string>Navigator requests microphone access only when you explicitly grant permission to a website.</string>
   <key>NSLocationWhenInUseUsageDescription</key>
   <string>Navigator requests location access only when you explicitly grant permission to a website.</string>
+  <key>NSLocationUsageDescription</key>
+  <string>Navigator requests location access only when you explicitly grant permission to a website.</string>
   <key>NSAppTransportSecurity</key>
   <dict>
     <key>NSAllowsArbitraryLoadsInWebContent</key>

@@ -13,21 +13,30 @@
     "browser-settings*",
     "browser-about*",
     "tab-popover*",
+    "tab-hover-card*",
     "menu-popover*",
     "omnibox-popover*",
     "find-bar*",
     "download-toast*",
     "tab-search*",
     "site-info-popover*",
+    "permission-popover*",
+    "bookmark-popover*",
+    "confirm-dialog*",
+    "pdf-tools-popover*",
+    "pdf-viewer-bar*",
+    "pdf-viewer-sidebar*",
     "downloads",
     "performance",
-    "settings"
+    "settings",
+    "about"
   ],
   "permissions": [
     "core:default",
     "core:event:default",
     "core:window:allow-start-dragging",
     "core:window:allow-toggle-maximize",
+    "core:window:allow-hide",
     "allow-chrome-commands"
   ]
 }

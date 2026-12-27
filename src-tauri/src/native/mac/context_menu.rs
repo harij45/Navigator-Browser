@@ -1,6 +1,7 @@
 use super::super::{
-    ClosedTabMenuAction, ClosedTabMenuEntry, ContextDownloadKind, ContextMenuAction,
-    ContextMenuPageInfo, TabContextMenuAction,
+    BookmarkFolderMenuAction, BookmarkFolderMenuItem, BookmarkPickerAction, ClosedTabMenuAction,
+    ClosedTabMenuEntry, ContextDownloadKind, ContextMenuAction, ContextMenuPageInfo,
+    TabContextMenuAction, TabSplitMenuInfo,
 };
 use super::{notify_nav_history_state, WK_LABELS};
 use objc2::rc::Retained;
@@ -184,6 +185,11 @@ define_class!(
             dispatch_context_action(ContextMenuAction::OpenLinkInNewTab);
         }
 
+        #[unsafe(method(wbOpenLinkInSplitView:))]
+        unsafe fn wbOpenLinkInSplitView(&self, _sender: *mut AnyObject) {
+            dispatch_context_action(ContextMenuAction::OpenLinkInSplitView);
+        }
+
         #[unsafe(method(wbOpenLinkNewWindow:))]
         unsafe fn wbOpenLinkNewWindow(&self, _sender: *mut AnyObject) {
             dispatch_context_action(ContextMenuAction::OpenLinkInNewWindow);
@@ -197,6 +203,16 @@ define_class!(
         #[unsafe(method(wbCopyLinkAddress:))]
         unsafe fn wbCopyLinkAddress(&self, _sender: *mut AnyObject) {
             dispatch_context_action(ContextMenuAction::CopyLinkAddress);
+        }
+
+        #[unsafe(method(wbShareLink:))]
+        unsafe fn wbShareLink(&self, _sender: *mut AnyObject) {
+            dispatch_context_action(ContextMenuAction::ShareLink);
+        }
+
+        #[unsafe(method(wbSharePage:))]
+        unsafe fn wbSharePage(&self, _sender: *mut AnyObject) {
+            dispatch_context_action(ContextMenuAction::SharePage);
         }
 
         #[unsafe(method(wbOpenImageNewTab:))]
@@ -267,6 +283,36 @@ define_class!(
         #[unsafe(method(wbCaptureSelection:))]
         unsafe fn wbCaptureSelection(&self, _sender: *mut AnyObject) {
             dispatch_context_action(ContextMenuAction::CaptureSelection);
+        }
+
+        #[unsafe(method(wbSwapSplitLeft:))]
+        unsafe fn wbSwapSplitLeft(&self, _sender: *mut AnyObject) {
+            dispatch_context_action(ContextMenuAction::SwapSplitLeft);
+        }
+
+        #[unsafe(method(wbSwapSplitRight:))]
+        unsafe fn wbSwapSplitRight(&self, _sender: *mut AnyObject) {
+            dispatch_context_action(ContextMenuAction::SwapSplitRight);
+        }
+
+        #[unsafe(method(wbEqualizeSplitWidths:))]
+        unsafe fn wbEqualizeSplitWidths(&self, _sender: *mut AnyObject) {
+            dispatch_context_action(ContextMenuAction::EqualizeSplitWidths);
+        }
+
+        #[unsafe(method(wbNewSplitTab:))]
+        unsafe fn wbNewSplitTab(&self, _sender: *mut AnyObject) {
+            dispatch_context_action(ContextMenuAction::NewSplitTab);
+        }
+
+        #[unsafe(method(wbRemoveFromSplit:))]
+        unsafe fn wbRemoveFromSplit(&self, _sender: *mut AnyObject) {
+            dispatch_context_action(ContextMenuAction::RemoveFromSplit);
+        }
+
+        #[unsafe(method(wbUnsplitAll:))]
+        unsafe fn wbUnsplitAll(&self, _sender: *mut AnyObject) {
+            dispatch_context_action(ContextMenuAction::UnsplitAll);
         }
     }
 );
@@ -513,6 +559,19 @@ unsafe fn build_browser_context_menu(
                 top_items.push(it);
             }
         }
+        if !existing_titles.contains("open link in split view") {
+            if let Some(it) = make_menu_item(
+                "Open Link in Split View",
+                sel!(wbOpenLinkInSplitView:),
+                handler_ptr,
+                "",
+                0,
+                true,
+                Some("rectangle.split.2x1"),
+            ) {
+                top_items.push(it);
+            }
+        }
         if !existing_titles.contains("open link in new window") {
             if let Some(it) = make_menu_item(
                 "Open Link in New Window",
@@ -552,6 +611,17 @@ unsafe fn build_browser_context_menu(
             ) {
                 top_items.push(it);
             }
+        }
+        if let Some(it) = make_menu_item(
+            "Share Link…",
+            sel!(wbShareLink:),
+            handler_ptr,
+            "",
+            0,
+            true,
+            Some("square.and.arrow.up"),
+        ) {
+            top_items.push(it);
         }
         if let Some(sep) = make_separator_item() {
             top_items.push(sep);
@@ -669,6 +739,143 @@ unsafe fn build_browser_context_menu(
         }
         if let Some(sep) = make_separator_item() {
             top_items.push(sep);
+        }
+
+        // Split View quick actions when the current pane is in a Split View
+        if info.in_split {
+            if let (Some(menu_cls), Some(item_cls)) =
+                (AnyClass::get(c"NSMenu"), AnyClass::get(c"NSMenuItem"))
+            {
+                let sub_alloc: *mut AnyObject = msg_send![menu_cls, alloc];
+                let sub_title = NSString::from_str("Split View");
+                let sub_ptr: *mut AnyObject = msg_send![sub_alloc, initWithTitle: &*sub_title];
+                if let Some(sub) = Retained::from_raw(sub_ptr) {
+                    let _: () = msg_send![&*sub, setAutoenablesItems: Bool::NO];
+                    if info.split_count == 2 {
+                        let swap_sel = if info.can_move_split_left {
+                            sel!(wbSwapSplitLeft:)
+                        } else {
+                            sel!(wbSwapSplitRight:)
+                        };
+                        if let Some(it) = make_menu_item(
+                            "Swap Tabs",
+                            swap_sel,
+                            handler_ptr,
+                            "",
+                            0,
+                            true,
+                            Some("arrow.left.arrow.right"),
+                        ) {
+                            let _: () = msg_send![&*sub, addItem: &*it];
+                        }
+                    } else {
+                        if info.can_move_split_left {
+                            if let Some(it) = make_menu_item(
+                                "Move Pane Left",
+                                sel!(wbSwapSplitLeft:),
+                                handler_ptr,
+                                "",
+                                0,
+                                true,
+                                Some("arrow.left.square"),
+                            ) {
+                                let _: () = msg_send![&*sub, addItem: &*it];
+                            }
+                        }
+                        if info.can_move_split_right {
+                            if let Some(it) = make_menu_item(
+                                "Move Pane Right",
+                                sel!(wbSwapSplitRight:),
+                                handler_ptr,
+                                "",
+                                0,
+                                true,
+                                Some("arrow.right.square"),
+                            ) {
+                                let _: () = msg_send![&*sub, addItem: &*it];
+                            }
+                        }
+                    }
+                    if let Some(it) = make_menu_item(
+                        "Equalize Widths",
+                        sel!(wbEqualizeSplitWidths:),
+                        handler_ptr,
+                        "",
+                        0,
+                        info.can_equalize_split,
+                        Some(if info.split_count > 2 {
+                            "rectangle.split.3x1"
+                        } else {
+                            "rectangle.split.2x1"
+                        }),
+                    ) {
+                        let _: () = msg_send![&*sub, addItem: &*it];
+                    }
+                    if info.can_add_split_tab {
+                        if let Some(it) = make_menu_item(
+                            "New Split Tab",
+                            sel!(wbNewSplitTab:),
+                            handler_ptr,
+                            "",
+                            0,
+                            true,
+                            Some("plus.square.on.square"),
+                        ) {
+                            let _: () = msg_send![&*sub, addItem: &*it];
+                        }
+                    }
+                    if let Some(sep) = make_separator_item() {
+                        let _: () = msg_send![&*sub, addItem: &*sep];
+                    }
+                    if info.split_count > 2 {
+                        if let Some(it) = make_menu_item(
+                            "Remove from Split View",
+                            sel!(wbRemoveFromSplit:),
+                            handler_ptr,
+                            "",
+                            0,
+                            true,
+                            Some("rectangle.portrait.and.arrow.right"),
+                        ) {
+                            let _: () = msg_send![&*sub, addItem: &*it];
+                        }
+                    }
+                    if let Some(it) = make_menu_item(
+                        "Exit Split View",
+                        sel!(wbUnsplitAll:),
+                        handler_ptr,
+                        "",
+                        0,
+                        true,
+                        Some("rectangle.arrowtriangle.2.outward"),
+                    ) {
+                        let _: () = msg_send![&*sub, addItem: &*it];
+                    }
+
+                    let root_alloc: *mut AnyObject = msg_send![item_cls, alloc];
+                    let empty_k = NSString::from_str("");
+                    let root_ptr: *mut AnyObject = msg_send![
+                        root_alloc,
+                        initWithTitle: &*sub_title,
+                        action: Option::<Sel>::None,
+                        keyEquivalent: &*empty_k
+                    ];
+                    if let Some(root_item) = Retained::from_raw(root_ptr) {
+                        if let Some(img) = sf_symbol_image(if info.split_count > 2 {
+                            "rectangle.split.3x1"
+                        } else {
+                            "rectangle.split.2x1"
+                        }) {
+                            let _: () = msg_send![&*root_item, setImage: &*img];
+                        }
+                        let _: () = msg_send![&*root_item, setSubmenu: &*sub];
+                        top_items.push(root_item);
+                        if let Some(sep) = make_separator_item() {
+                            top_items.push(sep);
+                        }
+                    }
+                }
+            }
         }
 
         let bm_title = if info.is_bookmarked {
@@ -1139,6 +1346,7 @@ pub fn show_tab_context_menu_native(
     can_close_others: bool,
     can_close_right: bool,
     selected_count: usize,
+    split_ctx: TabSplitMenuInfo,
 ) -> tokio::sync::oneshot::Receiver<Option<TabContextMenuAction>> {
     let (tx, rx) = tokio::sync::oneshot::channel();
     let tx_cell = Arc::new(Mutex::new(Some(tx)));
@@ -1198,6 +1406,16 @@ pub fn show_tab_context_menu_native(
                     };
 
                     if selected_count > 1 {
+                        if split_ctx.can_split_selected && (selected_count == 2 || selected_count == 3) {
+                            add_item(
+                                &format!("Open {selected_count} Tabs in Split View"),
+                                15,
+                                true,
+                                "rectangle.split.2x1",
+                            );
+                            let sep_sp: *mut AnyObject = msg_send![item_cls, separatorItem];
+                            let _: () = msg_send![menu, addItem: sep_sp];
+                        }
                         let pin_label = if is_pinned {
                             format!("Unpin {selected_count} Tabs")
                         } else {
@@ -1236,6 +1454,56 @@ pub fn show_tab_context_menu_native(
                         let _: () = msg_send![menu, addItem: sep];
                         add_item(&format!("Close {selected_count} Tabs"), 5, true, "xmark");
                     } else {
+                        let mut added_split = false;
+                        if !split_ctx.is_active && split_ctx.can_add_to_active_split {
+                            add_item("Add to Split View", 9, true, "rectangle.split.2x1");
+                            added_split = true;
+                        } else if split_ctx.is_active && split_ctx.can_split_with_new {
+                            add_item("New Split Tab", 10, true, "rectangle.split.2x1");
+                            added_split = true;
+                        }
+                        if split_ctx.in_split {
+                            if split_ctx.split_count == 2 {
+                                let swap_tag = if split_ctx.can_move_left { 12 } else { 13 };
+                                add_item("Swap Tabs", swap_tag, true, "arrow.left.arrow.right");
+                            } else {
+                                if split_ctx.can_move_left {
+                                    add_item("Move Pane Left", 12, true, "arrow.left.square");
+                                }
+                                if split_ctx.can_move_right {
+                                    add_item("Move Pane Right", 13, true, "arrow.right.square");
+                                }
+                            }
+                            add_item(
+                                "Equalize Widths",
+                                16,
+                                split_ctx.can_equalize,
+                                if split_ctx.split_count > 2 {
+                                    "rectangle.split.3x1"
+                                } else {
+                                    "rectangle.split.2x1"
+                                },
+                            );
+                            add_item(
+                                if split_ctx.split_count == 2 {
+                                    "Exit Split View"
+                                } else {
+                                    "Remove from Split View"
+                                },
+                                11,
+                                true,
+                                "rectangle.arrowtriangle.2.outward",
+                            );
+                            if split_ctx.split_count > 2 {
+                                add_item("Exit Split View", 14, true, "rectangle");
+                            }
+                            added_split = true;
+                        }
+                        if added_split {
+                            let sep_sp: *mut AnyObject = msg_send![item_cls, separatorItem];
+                            let _: () = msg_send![menu, addItem: sep_sp];
+                        }
+
                         add_item(
                             if is_pinned { "Unpin Tab" } else { "Pin Tab" },
                             1,
@@ -1279,6 +1547,14 @@ pub fn show_tab_context_menu_native(
                         Some(6) => Some(TabContextMenuAction::CloseOthers),
                         Some(7) => Some(TabContextMenuAction::CloseToRight),
                         Some(8) => Some(TabContextMenuAction::PutToSleep),
+                        Some(9) => Some(TabContextMenuAction::SplitWithActive),
+                        Some(10) => Some(TabContextMenuAction::NewSplitTab),
+                        Some(11) => Some(TabContextMenuAction::RemoveFromSplit),
+                        Some(12) => Some(TabContextMenuAction::SwapSplitLeft),
+                        Some(13) => Some(TabContextMenuAction::SwapSplitRight),
+                        Some(14) => Some(TabContextMenuAction::UnsplitAll),
+                        Some(15) => Some(TabContextMenuAction::SplitSelectedTabs),
+                        Some(16) => Some(TabContextMenuAction::EqualizeSplitWidths),
                         _ => None,
                     };
                 }
@@ -1578,6 +1854,447 @@ pub fn show_closed_tabs_menu_native(
                             Some(tag) if tag >= 1 => entries
                                 .get((tag - 1) as usize)
                                 .map(|e| ClosedTabMenuAction::Reopen(e.closed_index)),
+                            _ => None,
+                        };
+                    }
+                }
+            }
+        }
+        if let Some(sender) = tx_cell.lock().unwrap().take() {
+            let _ = sender.send(result);
+        }
+    });
+    if scheduled.is_err() {
+        if let Some(sender) = tx_fallback.lock().unwrap().take() {
+            let _ = sender.send(None);
+        }
+    }
+    rx
+}
+
+/// Show a native macOS dropdown NSMenu for a Bookmarks Bar folder (with recursive nested
+/// subfolders and "Open All in Tabs") anchored directly under the clicked folder pill.
+pub fn show_bookmark_folder_menu_native(
+    bar_webview: &tauri::Webview,
+    root_folder: String,
+    entries: Vec<BookmarkFolderMenuItem>,
+    all_folders: Vec<String>,
+    anchor_x: Option<f64>,
+) -> tokio::sync::oneshot::Receiver<Option<BookmarkFolderMenuAction>> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let tx_cell = Arc::new(Mutex::new(Some(tx)));
+    let tx_fallback = tx_cell.clone();
+    let scheduled = bar_webview.with_webview(move |pv| unsafe {
+        let mut result: Option<BookmarkFolderMenuAction> = None;
+        let ns_view = pv.inner() as *const NSView;
+        if !ns_view.is_null() {
+            let view_ref = &*ns_view;
+            if let Some(window) = view_ref.window() {
+                if let Some(mtm) = MainThreadMarker::new() {
+                    if let (Some(menu_cls), Some(item_cls)) =
+                        (AnyClass::get(c"NSMenu"), AnyClass::get(c"NSMenuItem"))
+                    {
+                        let target = WbTabContextMenuTarget::new(mtm);
+                        let target_ptr: *const AnyObject =
+                            (&*target) as *const WbTabContextMenuTarget as *const AnyObject;
+                        let img_cls = AnyClass::get(c"NSImage");
+                        let mut tag_actions: Vec<BookmarkFolderMenuAction> = Vec::new();
+
+                        fn populate_folder_menu(
+                            menu: *mut AnyObject,
+                            menu_cls: &AnyClass,
+                            item_cls: &AnyClass,
+                            img_cls: Option<&AnyClass>,
+                            target_ptr: *const AnyObject,
+                            folder_path: &str,
+                            entries: &[BookmarkFolderMenuItem],
+                            all_folders: &[String],
+                            tag_actions: &mut Vec<BookmarkFolderMenuAction>,
+                        ) {
+                            unsafe {
+                                let prefix = format!("{folder_path}/");
+                                let mut direct_children: Vec<String> = all_folders
+                                    .iter()
+                                    .filter_map(|f| {
+                                        let rest = f.strip_prefix(&prefix)?;
+                                        let first = rest.split('/').next()?.trim();
+                                        if first.is_empty() {
+                                            None
+                                        } else {
+                                            Some(format!("{folder_path}/{first}"))
+                                        }
+                                    })
+                                    .collect();
+                                direct_children.sort();
+                                direct_children.dedup();
+
+                                let direct_entries: Vec<&BookmarkFolderMenuItem> = entries
+                                    .iter()
+                                    .filter(|e| e.folder == folder_path)
+                                    .collect();
+
+                                let add_leaf = |target_menu: *mut AnyObject,
+                                                title: &str,
+                                                action: Option<BookmarkFolderMenuAction>,
+                                                symbol: Option<&str>,
+                                                tooltip: Option<&str>,
+                                                actions: &mut Vec<BookmarkFolderMenuAction>| {
+                                    let ns_t = NSString::from_str(title);
+                                    let ns_k = NSString::from_str("");
+                                    let item: *mut AnyObject = msg_send![item_cls, alloc];
+                                    let sel_opt = if action.is_some() {
+                                        Some(sel!(wbPickTabMenuItem:))
+                                    } else {
+                                        None
+                                    };
+                                    let item: *mut AnyObject = msg_send![
+                                        item,
+                                        initWithTitle: &*ns_t,
+                                        action: sel_opt,
+                                        keyEquivalent: &*ns_k
+                                    ];
+                                    if let Some(act) = action {
+                                        actions.push(act);
+                                        let tag = actions.len() as isize;
+                                        let _: () = msg_send![item, setTarget: target_ptr];
+                                        let _: () = msg_send![item, setTag: tag];
+                                        let _: () = msg_send![item, setEnabled: Bool::YES];
+                                    } else {
+                                        let _: () = msg_send![item, setEnabled: Bool::NO];
+                                    }
+                                    if let (Some(cls), Some(sym)) = (img_cls, symbol) {
+                                        let ns_sym = NSString::from_str(sym);
+                                        let img: *mut AnyObject = msg_send![
+                                            cls,
+                                            imageWithSystemSymbolName: &*ns_sym,
+                                            accessibilityDescription: std::ptr::null::<NSString>()
+                                        ];
+                                        if !img.is_null() {
+                                            let _: () = msg_send![item, setImage: img];
+                                        }
+                                    }
+                                    if let Some(tip) = tooltip {
+                                        if !tip.is_empty() {
+                                            let ns_tip = NSString::from_str(tip);
+                                            let _: () = msg_send![item, setToolTip: &*ns_tip];
+                                        }
+                                    }
+                                    let _: () = msg_send![target_menu, addItem: item];
+                                    let _: () = msg_send![item, release];
+                                };
+
+                                for child_path in &direct_children {
+                                    let label = child_path
+                                        .rsplit('/')
+                                        .next()
+                                        .unwrap_or(child_path.as_str());
+                                    let ns_t = NSString::from_str(label);
+                                    let ns_k = NSString::from_str("");
+                                    let item: *mut AnyObject = msg_send![item_cls, alloc];
+                                    let item: *mut AnyObject = msg_send![
+                                        item,
+                                        initWithTitle: &*ns_t,
+                                        action: Option::<Sel>::None,
+                                        keyEquivalent: &*ns_k
+                                    ];
+                                    if let Some(cls) = img_cls {
+                                        let ns_sym = NSString::from_str("folder");
+                                        let img: *mut AnyObject = msg_send![
+                                            cls,
+                                            imageWithSystemSymbolName: &*ns_sym,
+                                            accessibilityDescription: std::ptr::null::<NSString>()
+                                        ];
+                                        if !img.is_null() {
+                                            let _: () = msg_send![item, setImage: img];
+                                        }
+                                    }
+                                    let sub: *mut AnyObject = msg_send![menu_cls, alloc];
+                                    let sub: *mut AnyObject = msg_send![sub, initWithTitle: &*ns_t];
+                                    let _: () = msg_send![sub, setAutoenablesItems: Bool::NO];
+                                    populate_folder_menu(
+                                        sub,
+                                        menu_cls,
+                                        item_cls,
+                                        img_cls,
+                                        target_ptr,
+                                        child_path,
+                                        entries,
+                                        all_folders,
+                                        tag_actions,
+                                    );
+                                    let _: () = msg_send![item, setSubmenu: sub];
+                                    let _: () = msg_send![sub, release];
+                                    let _: () = msg_send![menu, addItem: item];
+                                    let _: () = msg_send![item, release];
+                                }
+
+                                if !direct_children.is_empty() && !direct_entries.is_empty() {
+                                    let sep: *mut AnyObject = msg_send![item_cls, separatorItem];
+                                    let _: () = msg_send![menu, addItem: sep];
+                                }
+
+                                for entry in &direct_entries {
+                                    let raw = if !entry.title.trim().is_empty() {
+                                        entry.title.trim()
+                                    } else {
+                                        entry.url.trim()
+                                    };
+                                    let truncated = if raw.chars().count() > 52 {
+                                        let mut s: String = raw.chars().take(51).collect();
+                                        s.push('…');
+                                        s
+                                    } else {
+                                        raw.to_string()
+                                    };
+                                    add_leaf(
+                                        menu,
+                                        &truncated,
+                                        Some(BookmarkFolderMenuAction::OpenUrl {
+                                            url: entry.url.clone(),
+                                            new_tab: false,
+                                        }),
+                                        Some("globe"),
+                                        Some(&entry.url),
+                                        tag_actions,
+                                    );
+                                }
+
+                                let total_in_subtree = entries
+                                    .iter()
+                                    .filter(|e| {
+                                        e.folder == folder_path || e.folder.starts_with(&prefix)
+                                    })
+                                    .count();
+
+                                if direct_children.is_empty() && direct_entries.is_empty() {
+                                    add_leaf(
+                                        menu,
+                                        "Empty Folder",
+                                        None,
+                                        Some("folder"),
+                                        None,
+                                        tag_actions,
+                                    );
+                                } else if total_in_subtree > 0 {
+                                    let sep: *mut AnyObject = msg_send![item_cls, separatorItem];
+                                    let _: () = msg_send![menu, addItem: sep];
+                                    let open_all_label = if total_in_subtree == 1 {
+                                        "Open in New Tab".to_string()
+                                    } else {
+                                        format!("Open All ({total_in_subtree}) in Tabs")
+                                    };
+                                    add_leaf(
+                                        menu,
+                                        &open_all_label,
+                                        Some(BookmarkFolderMenuAction::OpenAllInFolder(
+                                            folder_path.to_string(),
+                                        )),
+                                        Some("square.on.square"),
+                                        None,
+                                        tag_actions,
+                                    );
+                                }
+                            }
+                        }
+
+                        let ns_title = NSString::from_str(&root_folder);
+                        let menu: *mut AnyObject = msg_send![menu_cls, alloc];
+                        let menu: *mut AnyObject = msg_send![menu, initWithTitle: &*ns_title];
+                        let _: () = msg_send![menu, setAutoenablesItems: Bool::NO];
+
+                        populate_folder_menu(
+                            menu,
+                            menu_cls,
+                            item_cls,
+                            img_cls,
+                            target_ptr,
+                            &root_folder,
+                            &entries,
+                            &all_folders,
+                            &mut tag_actions,
+                        );
+
+                        let local_pt = if let Some(ax) = anchor_x {
+                            let bounds = view_ref.bounds();
+                            let y = if view_ref.isFlipped() {
+                                bounds.size.height
+                            } else {
+                                0.0
+                            };
+                            objc2_foundation::NSPoint::new(ax.max(4.0), y)
+                        } else {
+                            let win_pt = window.mouseLocationOutsideOfEventStream();
+                            view_ref.convertPoint_fromView(win_pt, None)
+                        };
+                        let _: Bool = msg_send![
+                            menu,
+                            popUpMenuPositioningItem: std::ptr::null::<AnyObject>(),
+                            atLocation: local_pt,
+                            inView: view_ref
+                        ];
+                        let _: () = msg_send![menu, release];
+
+                        let picked_tag = *target.ivars().picked.borrow();
+                        if let Some(tag) = picked_tag {
+                            if tag >= 1 {
+                                let idx = (tag - 1) as usize;
+                                if let Some(mut act) = tag_actions.get(idx).cloned() {
+                                    // Honor Cmd/Middle click to open bookmark in a new tab
+                                    if let BookmarkFolderMenuAction::OpenUrl {
+                                        ref mut new_tab, ..
+                                    } = act
+                                    {
+                                        if let Some(ev_cls) = AnyClass::get(c"NSEvent") {
+                                            let mods: usize = msg_send![ev_cls, modifierFlags];
+                                            if (mods & (1usize << 20)) != 0 {
+                                                *new_tab = true;
+                                            }
+                                        }
+                                    }
+                                    result = Some(act);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(sender) = tx_cell.lock().unwrap().take() {
+            let _ = sender.send(result);
+        }
+    });
+    if scheduled.is_err() {
+        if let Some(sender) = tx_fallback.lock().unwrap().take() {
+            let _ = sender.send(None);
+        }
+    }
+    rx
+}
+
+/// Show a quick native macOS folder picker menu when right-clicking the Bookmark Star button
+/// so users can save or move the active page directly into any bookmark folder.
+pub fn show_bookmark_folder_picker_native(
+    bar_webview: &tauri::Webview,
+    current_folder: Option<String>,
+    folders: Vec<String>,
+    is_bookmarked: bool,
+) -> tokio::sync::oneshot::Receiver<Option<BookmarkPickerAction>> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let tx_cell = Arc::new(Mutex::new(Some(tx)));
+    let tx_fallback = tx_cell.clone();
+    let scheduled = bar_webview.with_webview(move |pv| unsafe {
+        let mut result: Option<BookmarkPickerAction> = None;
+        let ns_view = pv.inner() as *const NSView;
+        if !ns_view.is_null() {
+            let view_ref = &*ns_view;
+            if let Some(window) = view_ref.window() {
+                if let Some(mtm) = MainThreadMarker::new() {
+                    if let (Some(menu_cls), Some(item_cls)) =
+                        (AnyClass::get(c"NSMenu"), AnyClass::get(c"NSMenuItem"))
+                    {
+                        let target = WbTabContextMenuTarget::new(mtm);
+                        let target_ptr: *const AnyObject =
+                            (&*target) as *const WbTabContextMenuTarget as *const AnyObject;
+                        let img_cls = AnyClass::get(c"NSImage");
+                        let ns_title = NSString::from_str("Bookmark Folder");
+                        let menu: *mut AnyObject = msg_send![menu_cls, alloc];
+                        let menu: *mut AnyObject = msg_send![menu, initWithTitle: &*ns_title];
+                        let _: () = msg_send![menu, setAutoenablesItems: Bool::NO];
+
+                        let add_item = |title: &str,
+                                        tag: isize,
+                                        enabled: bool,
+                                        checked: bool,
+                                        symbol: Option<&str>| {
+                            let ns_t = NSString::from_str(title);
+                            let ns_k = NSString::from_str("");
+                            let item: *mut AnyObject = msg_send![item_cls, alloc];
+                            let sel_opt = if enabled {
+                                Some(sel!(wbPickTabMenuItem:))
+                            } else {
+                                None
+                            };
+                            let item: *mut AnyObject = msg_send![
+                                item,
+                                initWithTitle: &*ns_t,
+                                action: sel_opt,
+                                keyEquivalent: &*ns_k
+                            ];
+                            if enabled {
+                                let _: () = msg_send![item, setTarget: target_ptr];
+                                let _: () = msg_send![item, setTag: tag];
+                            }
+                            let _: () = msg_send![item, setEnabled: Bool::new(enabled)];
+                            if checked {
+                                let _: () = msg_send![item, setState: 1isize];
+                            }
+                            if let (Some(cls), Some(sym)) = (img_cls, symbol) {
+                                let ns_sym = NSString::from_str(sym);
+                                let img: *mut AnyObject = msg_send![
+                                    cls,
+                                    imageWithSystemSymbolName: &*ns_sym,
+                                    accessibilityDescription: std::ptr::null::<NSString>()
+                                ];
+                                if !img.is_null() {
+                                    let _: () = msg_send![item, setImage: img];
+                                }
+                            }
+                            let _: () = msg_send![menu, addItem: item];
+                            let _: () = msg_send![item, release];
+                        };
+
+                        add_item(
+                            if is_bookmarked {
+                                "Move Bookmark to Folder"
+                            } else {
+                                "Save Bookmark to Folder"
+                            },
+                            0,
+                            false,
+                            false,
+                            None,
+                        );
+                        for (idx, folder) in folders.iter().enumerate() {
+                            let is_cur = current_folder.as_deref() == Some(folder.as_str());
+                            let label = folder.replace('/', " / ");
+                            add_item(
+                                &label,
+                                (idx as isize) + 1,
+                                true,
+                                is_cur,
+                                Some("folder"),
+                            );
+                        }
+                        let sep: *mut AnyObject = msg_send![item_cls, separatorItem];
+                        let _: () = msg_send![menu, addItem: sep];
+                        if is_bookmarked {
+                            add_item("Remove Bookmark", -1, true, false, Some("trash"));
+                        }
+                        add_item(
+                            "Manage Bookmarks & Folders…",
+                            -2,
+                            true,
+                            false,
+                            Some("book"),
+                        );
+
+                        let win_pt = window.mouseLocationOutsideOfEventStream();
+                        let local_pt = view_ref.convertPoint_fromView(win_pt, None);
+                        let _: Bool = msg_send![
+                            menu,
+                            popUpMenuPositioningItem: std::ptr::null::<AnyObject>(),
+                            atLocation: local_pt,
+                            inView: view_ref
+                        ];
+                        let _: () = msg_send![menu, release];
+
+                        result = match *target.ivars().picked.borrow() {
+                            Some(-1) => Some(BookmarkPickerAction::RemoveBookmark),
+                            Some(-2) => Some(BookmarkPickerAction::ManageBookmarks),
+                            Some(tag) if tag >= 1 => folders
+                                .get((tag - 1) as usize)
+                                .cloned()
+                                .map(BookmarkPickerAction::SaveToFolder),
                             _ => None,
                         };
                     }

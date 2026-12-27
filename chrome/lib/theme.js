@@ -82,6 +82,14 @@
   const tauri = window.__TAURI__;
   if (!tauri?.core?.invoke) return;
 
+  // Clicking inside an internal page or home tab pane in Split View immediately focuses it.
+  const wvLbl = tauri.webview?.getCurrentWebview?.()?.label || '';
+  if (/^browser-(home|history|bookmarks|passwords|extensions|settings)/.test(wvLbl)) {
+    window.addEventListener('pointerdown', () => {
+      tauri.core.invoke('chrome_focus_pane').catch(() => {});
+    }, { capture: true, passive: true });
+  }
+
   tauri.core.invoke('chrome_get_settings')
     .then(payload => {
       if (payload?.settings?.theme) {

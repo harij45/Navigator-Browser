@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Bookmark</title>
+  <link rel="stylesheet" href="styles/tokens.css" />
+  <link rel="stylesheet" href="styles/popovers.css" />
+  <link rel="stylesheet" href="styles/overrides.css" />
+  <link rel="stylesheet" href="styles/light-theme.css" />
+  <script src="lib/theme.js"></script>
+</head>
+<body class="bm-pop-body">
+  <form class="bm-pop-shell" id="bmPopForm" autocomplete="off">
+    <div class="bm-pop-header">
+      <h2 class="bm-pop-title" id="bmPopTitle">Bookmark added</h2>
+      <span class="bm-pop-favicon" id="bmPopFavicon" aria-hidden="true"></span>
+    </div>
+
+    <div class="bm-pop-field">
+      <label class="bm-pop-label" for="bmPopName">Name</label>
+      <input type="text" id="bmPopName" class="bm-pop-input" placeholder="Bookmark name" spellcheck="false" />
+    </div>
+
+    <div class="bm-pop-field bm-pop-field-top">
+      <span class="bm-pop-label bm-pop-label-top">Folders</span>
+      <div class="bm-pop-folder-col">
+        <div class="bm-pop-folder-chips" id="bmPopFolderChips" role="group" aria-label="Bookmark folders"></div>
+        <div class="bm-pop-new-folder-row" id="bmPopNewFolderRow" hidden>
+          <input type="text" id="bmPopNewFolderInput" class="bm-pop-input bm-pop-new-input" placeholder="New folder (e.g. Work/Design)" spellcheck="false" />
+          <button type="button" class="bm-pop-add-folder-btn" id="bmPopAddFolderBtn">Add</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="bm-pop-footer">
+      <button type="button" class="bm-pop-btn bm-pop-btn-secondary" id="bmPopRemoveBtn">Remove</button>
+      <button type="submit" class="bm-pop-btn bm-pop-btn-primary" id="bmPopDoneBtn">
+        <span>Done</span>
+        <span class="bm-pop-return-glyph" aria-hidden="true">↵</span>
+      </button>
+    </div>
+  </form>
+  <script src="bookmark-popover.js"></script>
+</body>
+</html>

@@ -40,6 +40,18 @@
   const DENY_NOTIFICATIONS = __DENY_NOTIFICATIONS__;
   const DISPATCH_SYM = Symbol.for('__wb_tab_dispatch');
 
+  // Single shared passive scroll tracker so hover/PiP overlays stay completely idle
+  // during scrolling and we avoid registering multiple per-frame window scroll listeners.
+  let lastScrollAt = 0;
+  const scrollListeners = [];
+  const isActivelyScrolling = () => lastScrollAt > 0 && (performance.now() - lastScrollAt) < 180;
+  window.addEventListener('scroll', () => {
+    lastScrollAt = performance.now();
+    for (let i = 0; i < scrollListeners.length; i += 1) {
+      try { scrollListeners[i](); } catch {}
+    }
+  }, { passive: true, capture: true });
+
   // ── Lightweight Per-Tab Network Telemetry (ResourceTiming Observer + MSE + Native Media) ──
   // Tracks uncapped ResourceTiming entries and MSE SourceBuffer.appendBuffer byte lengths
   // without touching fetch(), XMLHttpRequest, or ReadableStream bodies.
@@ -66,6 +78,7 @@
           if (typeof performance !== 'undefined' && typeof performance.setResourceTimingBufferSize === 'function') {
             performance.setResourceTimingBufferSize(120);
           }
+          let resBufferedCount = 0;
           const resObs = new PerformanceObserver((list) => {
             try {
               const entries = list.getEntries();
@@ -75,7 +88,9 @@
                 const b = Number(e.transferSize || e.encodedBodySize || 0);
                 if (b > 0) netState.resBytes += b;
               }
-              if (typeof performance !== 'undefined' && typeof performance.clearResourceTimings === 'function') {
+              resBufferedCount += entries.length;
+              if (resBufferedCount >= 80 && typeof performance !== 'undefined' && typeof performance.clearResourceTimings === 'function') {
+                resBufferedCount = 0;
                 performance.clearResourceTimings();
               }
             } catch {}
@@ -84,6 +99,7 @@
           netState.observerActive = true;
           if (typeof performance !== 'undefined' && typeof performance.addEventListener === 'function') {
             performance.addEventListener('resourcetimingbufferfull', () => {
+              resBufferedCount = 0;
               try { performance.clearResourceTimings(); } catch {}
             });
           }
@@ -123,7 +139,196 @@
     }
   } catch {}
 
-  // ── Site Permissions (default: deny; configurable in Settings with per-origin prompts) ──
+  // ── Lightweight Tab Sleep-Guard Activity Tracker (calls, uploads, unsaved forms) ──
+  // Used by Performance Monitor & tab sleeping to avoid unloading active calls,
+  // in-flight uploads, or unsaved user form edits.
+  const ACT_SYM = Symbol.for('__wb_tab_activity_v1');
+  try {
+    if (!globalThis[ACT_SYM]) {
+      const liveTracks = new Set();
+      const activePcs = new Set();
+      const actState = {
+        activeUploads: 0,
+        unsavedForm: false,
+        get liveTracks() {
+          for (const t of Array.from(liveTracks)) {
+            if (!t || t.readyState === 'ended') liveTracks.delete(t);
+          }
+          return liveTracks.size;
+        },
+        isOnCall() {
+          for (const t of Array.from(liveTracks)) {
+            if (!t || t.readyState === 'ended') liveTracks.delete(t);
+          }
+          if (liveTracks.size > 0) return true;
+          for (const pc of Array.from(activePcs)) {
+            const st = pc && (pc.connectionState || pc.iceConnectionState);
+            if (!pc || st === 'closed' || st === 'failed') {
+              activePcs.delete(pc);
+            } else if (st === 'connected' || st === 'connecting' || st === 'completed') {
+              return true;
+            }
+          }
+          return false;
+        },
+      };
+      globalThis[ACT_SYM] = actState;
+
+      const trackStream = (stream) => {
+        try {
+          if (!stream || typeof stream.getTracks !== 'function') return;
+          for (const tr of stream.getTracks()) {
+            if (!tr || tr.readyState === 'ended') continue;
+            liveTracks.add(tr);
+            tr.addEventListener('ended', () => liveTracks.delete(tr), { once: true });
+          }
+        } catch {}
+      };
+      if (navigator.mediaDevices) {
+        for (const fnName of ['getUserMedia', 'getDisplayMedia']) {
+          if (typeof navigator.mediaDevices[fnName] === 'function') {
+            const origFn = navigator.mediaDevices[fnName].bind(navigator.mediaDevices);
+            try {
+              Object.defineProperty(navigator.mediaDevices, fnName, {
+                value(...args) {
+                  return Promise.resolve(origFn(...args)).then((stream) => {
+                    trackStream(stream);
+                    return stream;
+                  });
+                },
+                configurable: true,
+                writable: true,
+              });
+            } catch {}
+          }
+        }
+      }
+      if (typeof window.RTCPeerConnection === 'function') {
+        const OrigRTC = window.RTCPeerConnection;
+        try {
+          const WrappedRTC = function (...args) {
+            const pc = new OrigRTC(...args);
+            activePcs.add(pc);
+            try {
+              pc.addEventListener('connectionstatechange', () => {
+                if (pc.connectionState === 'closed' || pc.connectionState === 'failed') {
+                  activePcs.delete(pc);
+                }
+              });
+            } catch {}
+            return pc;
+          };
+          WrappedRTC.prototype = OrigRTC.prototype;
+          Object.setPrototypeOf(WrappedRTC, OrigRTC);
+          window.RTCPeerConnection = WrappedRTC;
+        } catch {}
+      }
+
+      const hasUploadBody = (body) => {
+        if (body == null) return false;
+        if (typeof body === 'string') return body.length > 0;
+        if (typeof FormData !== 'undefined' && body instanceof FormData) return true;
+        if (typeof Blob !== 'undefined' && body instanceof Blob) return body.size > 0;
+        if (typeof ArrayBuffer !== 'undefined' && (body instanceof ArrayBuffer || ArrayBuffer.isView(body))) {
+          return body.byteLength > 0;
+        }
+        return true;
+      };
+      if (typeof XMLHttpRequest === 'function' && XMLHttpRequest.prototype) {
+        const origSend = XMLHttpRequest.prototype.send;
+        XMLHttpRequest.prototype.send = function (body) {
+          if (hasUploadBody(body)) {
+            actState.activeUploads += 1;
+            let done = false;
+            const finish = () => {
+              if (done) return;
+              done = true;
+              actState.activeUploads = Math.max(0, actState.activeUploads - 1);
+            };
+            try {
+              this.addEventListener('loadend', finish, { once: true });
+              this.addEventListener('abort', finish, { once: true });
+              this.addEventListener('error', finish, { once: true });
+            } catch {
+              finish();
+            }
+          }
+          return origSend.apply(this, arguments);
+        };
+      }
+      if (typeof window.fetch === 'function') {
+        const origFetch = window.fetch.bind(window);
+        window.fetch = function (input, init) {
+          const method = String(
+            (init && init.method) || (input && typeof input === 'object' && input.method) || 'GET'
+          ).toUpperCase();
+          const isUpload =
+            (method === 'POST' || method === 'PUT' || method === 'PATCH') &&
+            hasUploadBody(init && init.body);
+          if (!isUpload) return origFetch(input, init);
+          actState.activeUploads += 1;
+          let done = false;
+          const finish = () => {
+            if (done) return;
+            done = true;
+            actState.activeUploads = Math.max(0, actState.activeUploads - 1);
+          };
+          try {
+            return Promise.resolve(origFetch(input, init)).finally(finish);
+          } catch (err) {
+            finish();
+            throw err;
+          }
+        };
+      }
+
+      const isTrackableField = (el) => {
+        if (!el || el.nodeType !== 1) return false;
+        if (el.isContentEditable) return true;
+        const tag = String(el.tagName || '').toUpperCase();
+        if (tag === 'TEXTAREA' || tag === 'SELECT') return true;
+        if (tag === 'INPUT') {
+          const type = String(el.type || 'text').toLowerCase();
+          return !['search', 'button', 'submit', 'reset', 'image', 'hidden'].includes(type);
+        }
+        return false;
+      };
+      document.addEventListener(
+        'input',
+        (e) => {
+          if (e && e.isTrusted && isTrackableField(e.target)) {
+            actState.unsavedForm = true;
+          }
+        },
+        true
+      );
+      document.addEventListener(
+        'change',
+        (e) => {
+          if (e && e.isTrusted && isTrackableField(e.target)) {
+            actState.unsavedForm = true;
+          }
+        },
+        true
+      );
+      document.addEventListener(
+        'submit',
+        () => {
+          actState.unsavedForm = false;
+        },
+        true
+      );
+      document.addEventListener(
+        'reset',
+        () => {
+          actState.unsavedForm = false;
+        },
+        true
+      );
+    }
+  } catch {}
+
+  // ── Site Permissions (live per-origin + global policy; OS TCC handled in native layer) ──
   const deniedGeoErr = () => ({
     code: 1,
     PERMISSION_DENIED: 1,
@@ -131,6 +336,32 @@
     TIMEOUT: 3,
     message: 'User denied Geolocation',
   });
+
+  const permStatusListeners = new Map();
+  let liveNotifPerm = DENY_NOTIFICATIONS ? 'denied' : 'default';
+
+  const notifyPermissionStatusWatchers = (permName, nextState) => {
+    const key = String(permName || '').toLowerCase();
+    if (key === 'notifications') {
+      liveNotifPerm = nextState === 'granted' ? 'granted' : (nextState === 'denied' ? 'denied' : 'default');
+    }
+    const set = permStatusListeners.get(key);
+    if (!set) return;
+    for (const st of set) {
+      if (st.state !== nextState) {
+        st.state = nextState;
+        const ev = typeof Event === 'function' ? new Event('change') : { type: 'change' };
+        try { if (typeof st.onchange === 'function') st.onchange(ev); } catch {}
+        for (const fn of Array.from(st.__listeners)) {
+          try { fn.call(st, ev); } catch {}
+        }
+      }
+    }
+  };
+  try {
+    globalThis[Symbol.for('__wb_sync_site_perm')] = notifyPermissionStatusWatchers;
+  } catch {}
+
   try {
     if (navigator.geolocation) {
       const origGetPos = typeof navigator.geolocation.getCurrentPosition === 'function'
@@ -142,21 +373,7 @@
       const origClearWatch = typeof navigator.geolocation.clearWatch === 'function'
         ? navigator.geolocation.clearWatch.bind(navigator.geolocation)
         : null;
-      if (DENY_LOCATION) {
-        Object.defineProperty(navigator.geolocation, 'getCurrentPosition', {
-          value(_success, error) {
-            if (typeof error === 'function') queueMicrotask(() => error(deniedGeoErr()));
-          },
-          configurable: true,
-        });
-        Object.defineProperty(navigator.geolocation, 'watchPosition', {
-          value(_success, error) {
-            if (typeof error === 'function') queueMicrotask(() => error(deniedGeoErr()));
-            return 0;
-          },
-          configurable: true,
-        });
-      } else if (origGetPos && origWatchPos) {
+      if (origGetPos && origWatchPos) {
         let nextWatchToken = 10000;
         const activeWatches = new Map();
         const requestGeoPermission = () =>
@@ -210,82 +427,153 @@
 
   try {
     if (typeof window.Notification === 'function') {
-      if (DENY_NOTIFICATIONS) {
-        Object.defineProperty(window.Notification, 'permission', {
-          get() { return 'denied'; },
+      const OrigNotification = window.Notification;
+      const origReqNotif = typeof OrigNotification.requestPermission === 'function'
+        ? OrigNotification.requestPermission.bind(OrigNotification)
+        : null;
+
+      // Sync initial Notification.permission live from Rust so per-site Allow overrides global Deny.
+      void sendToRust({ type: 'QUERY_SITE_PERMISSION', permission: 'notifications' })
+        .then(r => {
+          const st = r?.state;
+          if (st === 'granted' || st === 'denied' || st === 'prompt') {
+            notifyPermissionStatusWatchers('notifications', st);
+          }
+        })
+        .catch(() => {});
+
+      const WrappedNotification = function (title, options) {
+        const opts = options && typeof options === 'object' ? options : {};
+        if (liveNotifPerm === 'granted') {
+          void sendToRust({
+            type: 'SHOW_SITE_NOTIFICATION',
+            title: String(title ?? ''),
+            body: String(opts.body ?? ''),
+            tag: opts.tag != null ? String(opts.tag) : undefined,
+          }).catch(() => {});
+        }
+        try {
+          return new OrigNotification(title, options);
+        } catch {
+          const fallback = {
+            title: String(title ?? ''),
+            body: String(opts.body ?? ''),
+            tag: opts.tag != null ? String(opts.tag) : '',
+            onclick: null,
+            onclose: null,
+            onerror: null,
+            onshow: null,
+            close() {},
+            addEventListener() {},
+            removeEventListener() {},
+          };
+          if (liveNotifPerm === 'granted') {
+            queueMicrotask(() => {
+              try { if (typeof fallback.onshow === 'function') fallback.onshow({ type: 'show' }); } catch {}
+            });
+          } else {
+            queueMicrotask(() => {
+              try { if (typeof fallback.onerror === 'function') fallback.onerror({ type: 'error' }); } catch {}
+            });
+          }
+          return fallback;
+        }
+      };
+      WrappedNotification.prototype = OrigNotification.prototype;
+      try { Object.setPrototypeOf(WrappedNotification, OrigNotification); } catch {}
+      Object.defineProperty(WrappedNotification, 'permission', {
+        get() { return liveNotifPerm; },
+        configurable: true,
+      });
+      Object.defineProperty(WrappedNotification, 'requestPermission', {
+        value(cb) {
+          const p = sendToRust({ type: 'REQUEST_SITE_PERMISSION', permission: 'notifications', origin: location.origin })
+            .then(r => {
+              const allowed = Boolean(r?.allowed);
+              const res = allowed ? 'granted' : 'denied';
+              notifyPermissionStatusWatchers('notifications', res);
+              if (allowed && origReqNotif) {
+                try { void Promise.resolve(origReqNotif()).catch(() => {}); } catch {}
+              }
+              return res;
+            })
+            .catch(() => 'denied');
+          if (typeof cb === 'function') {
+            void p.then(res => cb(res));
+          }
+          return p;
+        },
+        configurable: true,
+      });
+      try {
+        Object.defineProperty(window, 'Notification', {
+          value: WrappedNotification,
           configurable: true,
+          writable: true,
         });
-        Object.defineProperty(window.Notification, 'requestPermission', {
-          value(cb) {
-            if (typeof cb === 'function') queueMicrotask(() => cb('denied'));
-            return Promise.resolve('denied');
-          },
-          configurable: true,
-        });
-      } else if (typeof window.Notification.requestPermission === 'function') {
-        const origReqNotif = window.Notification.requestPermission.bind(window.Notification);
-        Object.defineProperty(window.Notification, 'requestPermission', {
-          value(cb) {
-            const p = sendToRust({ type: 'REQUEST_SITE_PERMISSION', permission: 'notifications', origin: location.origin })
-              .then(r => (r?.allowed ? origReqNotif() : 'denied'))
-              .catch(() => 'denied');
-            if (typeof cb === 'function') {
-              void p.then(res => cb(res));
-            }
-            return p;
-          },
-          configurable: true,
-        });
+      } catch {
+        window.Notification = WrappedNotification;
       }
     }
   } catch {}
 
-  if (DENY_CAMERA || DENY_MIC) {
-    try {
-      if (navigator.mediaDevices && typeof navigator.mediaDevices.getUserMedia === 'function') {
-        const origGum = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
-        Object.defineProperty(navigator.mediaDevices, 'getUserMedia', {
-          value(constraints) {
-            const wantsVideo = Boolean(constraints?.video);
-            const wantsAudio = Boolean(constraints?.audio);
-            if ((wantsVideo && DENY_CAMERA) || (wantsAudio && DENY_MIC) || (!wantsVideo && !wantsAudio && DENY_CAMERA && DENY_MIC)) {
-              return Promise.reject(new DOMException('Permission denied', 'NotAllowedError'));
-            }
-            return origGum(constraints);
-          },
-          configurable: true,
-        });
-      }
-    } catch {}
-  }
+  // Camera & microphone capture go directly to WebKit's WKUIDelegate
+  // (webView:requestMediaCapturePermissionForOrigin:...) so per-site Allow/Block
+  // rules, global Ask/Deny settings, iframes, and macOS AVCaptureDevice TCC are
+  // always enforced live without stale JS pre-blocking.
 
   try {
     if (navigator.permissions && typeof navigator.permissions.query === 'function') {
       const origQuery = navigator.permissions.query.bind(navigator.permissions);
-      const DENIED_PERMS = new Set([
-        ...(DENY_CAMERA ? ['camera'] : []),
-        ...(DENY_MIC ? ['microphone'] : []),
-        ...(DENY_LOCATION ? ['geolocation'] : []),
-        ...(DENY_NOTIFICATIONS ? ['notifications'] : []),
-      ]);
-      if (DENIED_PERMS.size > 0) {
-        Object.defineProperty(navigator.permissions, 'query', {
-          value(desc) {
-            const name = String(desc?.name || '').toLowerCase();
-            if (DENIED_PERMS.has(name)) {
-              return Promise.resolve({
+      const MANAGED_PERMS = new Set(['camera', 'microphone', 'geolocation', 'notifications']);
+      Object.defineProperty(navigator.permissions, 'query', {
+        value(desc) {
+          const name = String(desc?.name || '').toLowerCase();
+          if (MANAGED_PERMS.has(name)) {
+            return sendToRust({ type: 'QUERY_SITE_PERMISSION', permission: name })
+              .then(r => {
+                const rawState = r?.state;
+                const state = (rawState === 'granted' || rawState === 'prompt' || rawState === 'denied')
+                  ? rawState
+                  : 'denied';
+                if (name === 'notifications') {
+                  notifyPermissionStatusWatchers('notifications', state);
+                }
+                const listeners = new Set();
+                const statusObj = {
+                  name,
+                  state,
+                  onchange: null,
+                  __listeners: listeners,
+                  addEventListener(type, fn) {
+                    if (type === 'change' && typeof fn === 'function') listeners.add(fn);
+                  },
+                  removeEventListener(type, fn) {
+                    if (type === 'change') listeners.delete(fn);
+                  },
+                  dispatchEvent() { return false; },
+                };
+                let bucket = permStatusListeners.get(name);
+                if (!bucket) {
+                  bucket = new Set();
+                  permStatusListeners.set(name, bucket);
+                }
+                bucket.add(statusObj);
+                return statusObj;
+              })
+              .catch(() => ({
+                name,
                 state: 'denied',
                 onchange: null,
                 addEventListener() {},
                 removeEventListener() {},
                 dispatchEvent() { return false; },
-              });
-            }
-            return origQuery(desc);
-          },
-          configurable: true,
-        });
-      }
+              }));
+          }
+          return origQuery(desc);
+        },
+        configurable: true,
+      });
     }
   } catch {}
 
@@ -320,6 +608,12 @@
       return { ok: false, error: err?.message || 'Tab bridge error.' };
     }
   }
+
+  // Report pane click/focus so clicking an inactive Split View pane immediately
+  // moves active toolbar controls and border highlight to that pane.
+  window.addEventListener('pointerdown', () => {
+    void sendToRust({ type: 'PANE_FOCUS' });
+  }, { capture: true, passive: true });
 
   __CONTEXT_MENU_HELPERS__
   __MEDIA_REMUX_HELPERS__
@@ -1079,9 +1373,8 @@
     'webkitpresentationmodechanged',
   ]) {
     document.addEventListener(evt, (e) => {
-      if (evt === 'enterpictureinpicture' || evt === 'leavepictureinpicture' || evt === 'webkitpresentationmodechanged') {
-        refreshPipExitButton();
-        if (evt === 'webkitpresentationmodechanged') reportElementFullscreen();
+      if (evt === 'webkitpresentationmodechanged') {
+        reportElementFullscreen();
       }
       const target = (e.target instanceof HTMLMediaElement)
         ? e.target
@@ -1298,11 +1591,8 @@
   const pipOverlay = (() => {
     let host = null;
     let btn = null;
-    let exitBtn = null;
     let targetVideo = null;
-    let exitVideo = null;
     let visible = false;
-    let exitVisible = false;
     let hoveringBtn = false;
     let pointerDragging = false;
     let hideTimer = null;
@@ -1315,7 +1605,7 @@
       return isElementFullscreenNowDeep();
     }
 
-    function getEligibleVideoRect(v) {
+    function getEligibleVideoRect(v, skipStyleCheck) {
       try {
         if (!v || !v.isConnected) return null;
         if (isElementFullscreenNow() || isVideoInPip(v)) return null;
@@ -1324,9 +1614,11 @@
         if (r.width < 240 || r.height < 140) return null;
         if (r.bottom <= 20 || r.top >= window.innerHeight - 20) return null;
         if (r.right <= 20 || r.left >= window.innerWidth - 20) return null;
-        const cs = window.getComputedStyle(v);
-        if (cs.visibility === 'hidden' || cs.display === 'none' || Number(cs.opacity) <= 0.05) {
-          return null;
+        if (!skipStyleCheck) {
+          const cs = window.getComputedStyle(v);
+          if (cs.visibility === 'hidden' || cs.display === 'none' || Number(cs.opacity) <= 0.05) {
+            return null;
+          }
         }
         return r;
       } catch {
@@ -1341,7 +1633,7 @@
       host = document.createElement('div');
       host.setAttribute('data-wb-pip-overlay', '1');
       host.style.cssText =
-        'position:fixed !important;inset:0 !important;pointer-events:none !important;z-index:2147483647 !important;margin:0 !important;padding:0 !important;border:0 !important;background:transparent !important;';
+        'position:fixed !important;left:0 !important;top:0 !important;width:0 !important;height:0 !important;overflow:visible !important;pointer-events:none !important;z-index:2147483647 !important;margin:0 !important;padding:0 !important;border:0 !important;background:transparent !important;';
       const shadow = host.attachShadow({ mode: 'closed' });
       const style = document.createElement('style');
       style.textContent = `
@@ -1385,50 +1677,6 @@
           transform: translate3d(0, -50%, 0) scale(0.95);
         }
         .wb-pip-btn svg {
-          display: block;
-          pointer-events: none;
-        }
-        .wb-pip-exit {
-          position: fixed;
-          left: 50%;
-          top: 14px;
-          display: inline-flex;
-          align-items: center;
-          gap: 7px;
-          height: 30px;
-          padding: 0 12px;
-          margin: 0;
-          border-radius: 9px;
-          border: 1px solid rgba(255, 255, 255, 0.24);
-          background: rgba(18, 20, 28, 0.90);
-          color: rgba(246, 248, 252, 0.96);
-          font: 600 11.5px -apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif;
-          letter-spacing: 0.01em;
-          box-shadow: 0 4px 16px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.12);
-          cursor: pointer;
-          pointer-events: none;
-          opacity: 0;
-          transform: translateY(-5px) scale(0.97);
-          transition: opacity 170ms cubic-bezier(0.22, 1, 0.36, 1), transform 170ms cubic-bezier(0.22, 1, 0.36, 1), background 140ms ease, border-color 140ms ease;
-          outline: none;
-          white-space: nowrap;
-          -webkit-user-select: none;
-          user-select: none;
-        }
-        .wb-pip-exit.is-visible {
-          opacity: 1;
-          pointer-events: auto;
-          transform: translateY(0) scale(1);
-        }
-        .wb-pip-exit.is-visible:hover {
-          background: rgba(28, 32, 46, 0.94);
-          border-color: rgba(255, 255, 255, 0.38);
-          color: #ffffff;
-        }
-        .wb-pip-exit.is-visible:active {
-          transform: scale(0.97);
-        }
-        .wb-pip-exit svg {
           display: block;
           pointer-events: none;
         }
@@ -1496,112 +1744,10 @@
         }
       }, true);
 
-      exitBtn = document.createElement('button');
-      exitBtn.type = 'button';
-      exitBtn.className = 'wb-pip-exit';
-      exitBtn.title = 'Exit Picture-in-Picture';
-      exitBtn.setAttribute('aria-label', 'Exit Picture-in-Picture');
-      const exitSvg = document.createElementNS(SVG_NS, 'svg');
-      exitSvg.setAttribute('width', '13');
-      exitSvg.setAttribute('height', '13');
-      exitSvg.setAttribute('viewBox', '0 0 24 24');
-      exitSvg.setAttribute('fill', 'none');
-      exitSvg.setAttribute('stroke', 'currentColor');
-      exitSvg.setAttribute('stroke-width', '2.2');
-      exitSvg.setAttribute('stroke-linecap', 'round');
-      exitSvg.setAttribute('stroke-linejoin', 'round');
-      exitSvg.setAttribute('aria-hidden', 'true');
-      const exitLine1 = document.createElementNS(SVG_NS, 'line');
-      exitLine1.setAttribute('x1', '18');
-      exitLine1.setAttribute('y1', '6');
-      exitLine1.setAttribute('x2', '6');
-      exitLine1.setAttribute('y2', '18');
-      const exitLine2 = document.createElementNS(SVG_NS, 'line');
-      exitLine2.setAttribute('x1', '6');
-      exitLine2.setAttribute('y1', '6');
-      exitLine2.setAttribute('x2', '18');
-      exitLine2.setAttribute('y2', '18');
-      exitSvg.appendChild(exitLine1);
-      exitSvg.appendChild(exitLine2);
-      const exitTxt = document.createElement('span');
-      exitTxt.textContent = 'Exit Picture-in-Picture';
-      exitBtn.append(exitSvg, exitTxt);
-      const exitSwallow = (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        if (typeof e.stopImmediatePropagation === 'function') e.stopImmediatePropagation();
-      };
-      exitBtn.addEventListener('pointerdown', exitSwallow, true);
-      exitBtn.addEventListener('mousedown', exitSwallow, true);
-      exitBtn.addEventListener('mouseup', exitSwallow, true);
-      exitBtn.addEventListener('click', (e) => {
-        exitSwallow(e);
-        hideExitNow();
-        exitPipIfActive(true);
-      }, true);
-
       shadow.appendChild(style);
       shadow.appendChild(btn);
-      shadow.appendChild(exitBtn);
       rootEl.appendChild(host);
       return true;
-    }
-
-    function findPipVideo() {
-      try {
-        const el = document.pictureInPictureElement;
-        if (el) return el;
-      } catch {}
-      for (const v of collectVideosFast(null)) {
-        try {
-          if (v.webkitPresentationMode === 'picture-in-picture') return v;
-        } catch {}
-      }
-      return null;
-    }
-
-    function positionExit() {
-      if (!exitBtn || !exitVideo) return false;
-      let r = null;
-      try {
-        r = exitVideo.getBoundingClientRect();
-      } catch {}
-      const bw = exitBtn.offsetWidth || 190;
-      const bh = exitBtn.offsetHeight || 30;
-      let left = (window.innerWidth - bw) / 2;
-      let top = 14;
-      if (r && r.width >= 80 && r.height >= 40) {
-        left = r.left + (r.width - bw) / 2;
-        top = r.top + (r.height - bh) / 2;
-      }
-      left = Math.max(8, Math.min(left, window.innerWidth - bw - 8));
-      top = Math.max(8, Math.min(top, window.innerHeight - bh - 8));
-      exitBtn.style.left = `${Math.round(left)}px`;
-      exitBtn.style.top = `${Math.round(top)}px`;
-      return true;
-    }
-
-    function hideExitNow() {
-      exitVisible = false;
-      exitVideo = null;
-      if (exitBtn) exitBtn.classList.remove('is-visible');
-    }
-
-    function syncExit() {
-      if (isElementFullscreenNow()) {
-        hideExitNow();
-        return;
-      }
-      const v = findPipVideo();
-      if (!v) {
-        hideExitNow();
-        return;
-      }
-      if (!ensureUi()) return;
-      exitVideo = v;
-      exitVisible = true;
-      exitBtn.classList.add('is-visible');
-      positionExit();
     }
 
     function updatePosition(precomputedRect) {
@@ -1636,7 +1782,6 @@
       rafPos = requestAnimationFrame(() => {
         rafPos = null;
         if (visible) updatePosition(null);
-        if (exitVisible) positionExit();
       });
     }
 
@@ -1713,13 +1858,19 @@
       let bestRect = null;
       let bestScore = -1;
       for (const v of videos) {
-        const r = getEligibleVideoRect(v);
+        const r = getEligibleVideoRect(v, true);
         if (!r) continue;
         if (x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) {
           // Do not pop in the PiP overlay while interacting with bottom player controls
           // (volume slider, scrub bar, settings, fullscreen).
           const controlBarH = Math.min(72, r.height * 0.22);
           if (y > r.bottom - controlBarH) continue;
+          try {
+            const cs = window.getComputedStyle(v);
+            if (cs.visibility === 'hidden' || cs.display === 'none' || Number(cs.opacity) <= 0.05) {
+              continue;
+            }
+          } catch {}
           let score = 0;
           if (!v.paused && !v.ended) score += 100;
           score += Math.min(r.width * r.height, 2000000) / 100000;
@@ -1746,13 +1897,13 @@
 
     let lastMoveCheck = 0;
     const handlePointerMove = (e) => {
-      if (hoveringBtn) return;
+      if (hoveringBtn || isActivelyScrolling()) return;
       if (pointerDragging || (typeof e.buttons === 'number' && e.buttons !== 0)) {
         if (visible) hideNow();
         return;
       }
       const now = performance.now();
-      if (now - lastMoveCheck < 120) return;
+      if (now - lastMoveCheck < 140) return;
       lastMoveCheck = now;
       if (isElementFullscreenNow()) {
         if (visible) hideNow();
@@ -1770,7 +1921,9 @@
     document.addEventListener('mouseleave', () => {
       if (!hoveringBtn && visible) scheduleHide(120);
     });
-    window.addEventListener('scroll', schedulePosition, { passive: true, capture: true });
+    scrollListeners.push(() => {
+      if (visible && !hoveringBtn) hideNow();
+    });
     window.addEventListener('resize', schedulePosition, { passive: true });
 
     return {
@@ -1786,15 +1939,12 @@
       refresh() {
         if (isElementFullscreenNow()) {
           hideNow();
-          hideExitNow();
           return;
         }
         if (visible && targetVideo) {
           updatePosition(null);
         }
-        syncExit();
       },
-      syncExit,
     };
   })();
 
@@ -1803,9 +1953,6 @@
   }
   function refreshFloatingPipButton() {
     try { pipOverlay.refresh(); } catch {}
-  }
-  function refreshPipExitButton() {
-    try { pipOverlay.syncExit(); } catch {}
   }
 
   let lastElementFullscreen = false;
@@ -2020,8 +2167,14 @@
     }
     reportNavigation(false, false);
     if (trackedMedia.size > 0) reportAudioState(false, false);
-    reportElementFullscreen();
-    refreshPipExitButton();
+    if (
+      trackedMedia.size > 0 ||
+      lastElementFullscreen ||
+      document.fullscreenElement ||
+      document.webkitFullscreenElement
+    ) {
+      reportElementFullscreen();
+    }
   }, 5000);
 
   // ── macOS Keychain Password Manager & Autofill (Shadow DOM, Trusted Types Safe) ──
@@ -2182,6 +2335,10 @@
       dropdownAnchor = null;
     }
 
+    scrollListeners.push(() => {
+      if (dropdownHost) hideAutofillDropdown();
+    });
+
     function showAutofillDropdown(anchorInput, userInput, pwInput, creds) {
       hideAutofillDropdown();
       if (!anchorInput || !creds || creds.length === 0) return;
@@ -2286,7 +2443,6 @@
       if (e.target === dropdownAnchor || dropdownHost.contains(e.target)) return;
       hideAutofillDropdown();
     }, true);
-    window.addEventListener('scroll', hideAutofillDropdown, { passive: true, capture: true });
     window.addEventListener('keydown', (e) => {
       if (e.key === 'Escape' && dropdownHost) hideAutofillDropdown();
     }, true);
@@ -2495,9 +2651,13 @@
     let showTimer = null;
     let hideTimer = null;
     let visible = false;
+    let isRight = false;
     let activeHref = '';
     let lastX = 0;
     let lastY = 0;
+    let lastHoverTarget = null;
+    let lastHoverLink = null;
+    let lastFormattedHref = '';
 
     function ensureEl() {
       if (pill && host && host.isConnected) return pill;
@@ -2505,7 +2665,7 @@
       if (!rootEl) return null;
       host = document.createElement('div');
       host.setAttribute('aria-hidden', 'true');
-      host.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:2147483646;display:block;border:0;margin:0;padding:0;background:transparent;';
+      host.style.cssText = 'position:fixed;left:0;top:0;width:0;height:0;overflow:visible;pointer-events:none;z-index:2147483646;display:block;border:0;margin:0;padding:0;background:transparent;';
       const shadow = host.attachShadow({ mode: 'closed' });
       const style = document.createElement('style');
       style.textContent = `
@@ -2522,25 +2682,24 @@
           overflow: hidden;
           text-overflow: ellipsis;
           pointer-events: none;
+          contain: layout style paint;
           opacity: 0;
-          transform: translateY(2px);
-          transition: opacity 110ms ease, transform 110ms ease;
-          background: rgba(24, 24, 28, 0.92);
-          color: rgba(240, 240, 245, 0.92);
-          border: 1px solid rgba(255, 255, 255, 0.12);
+          transform: translate3d(0, 2px, 0);
+          transition: opacity 90ms ease, transform 90ms ease;
+          background: rgba(24, 24, 28, 0.96);
+          color: rgba(240, 240, 245, 0.94);
+          border: 1px solid rgba(255, 255, 255, 0.13);
           box-shadow: 0 3px 10px rgba(0, 0, 0, 0.34);
-          backdrop-filter: blur(12px);
-          -webkit-backdrop-filter: blur(12px);
         }
         @media (prefers-color-scheme: light) {
           .wb-link-preview {
-            background: rgba(255, 251, 250, 0.94);
+            background: rgba(255, 251, 250, 0.97);
             color: #3a2b2b;
             border: 1px solid rgba(224, 108, 117, 0.28);
             box-shadow: 0 3px 10px rgba(58, 43, 43, 0.12);
           }
         }
-        .wb-link-preview.is-visible { opacity: 1; transform: translateY(0); }
+        .wb-link-preview.is-visible { opacity: 1; transform: translate3d(0, 0, 0); }
         .wb-link-preview.is-right { left: auto; right: 4px; }
       `;
       pill = document.createElement('div');
@@ -2569,7 +2728,10 @@
     function updateCorner(x, y) {
       if (!pill) return;
       const dodgeRight = y > window.innerHeight - 54 && x < 580;
-      pill.classList.toggle('is-right', dodgeRight);
+      if (dodgeRight !== isRight) {
+        isRight = dodgeRight;
+        pill.classList.toggle('is-right', dodgeRight);
+      }
     }
 
     function show(url) {
@@ -2577,12 +2739,15 @@
       if (hideTimer) { clearTimeout(hideTimer); hideTimer = null; }
       const applyShow = () => {
         showTimer = null;
+        if (isActivelyScrolling()) return;
         const el = ensureEl();
         if (!el) return;
-        el.textContent = url;
+        if (el.textContent !== url) el.textContent = url;
         updateCorner(lastX, lastY);
-        el.classList.add('is-visible');
-        visible = true;
+        if (!visible) {
+          el.classList.add('is-visible');
+          visible = true;
+        }
       };
       if (visible) {
         if (showTimer) { clearTimeout(showTimer); showTimer = null; }
@@ -2593,9 +2758,22 @@
       }
     }
 
+    function hideImmediate() {
+      if (showTimer) { clearTimeout(showTimer); showTimer = null; }
+      if (hideTimer) { clearTimeout(hideTimer); hideTimer = null; }
+      activeHref = '';
+      lastHoverTarget = null;
+      lastHoverLink = null;
+      lastFormattedHref = '';
+      if (!visible) return;
+      visible = false;
+      if (pill) pill.classList.remove('is-visible');
+    }
+
     function hide() {
       if (showTimer) { clearTimeout(showTimer); showTimer = null; }
       activeHref = '';
+      lastHoverTarget = null;
       if (!visible) return;
       if (hideTimer) clearTimeout(hideTimer);
       hideTimer = setTimeout(() => {
@@ -2611,31 +2789,49 @@
     }
 
     document.addEventListener('mouseover', (e) => {
+      if (isActivelyScrolling()) return;
+      const target = e.target;
+      if (target === lastHoverTarget) return;
+      lastHoverTarget = target;
       lastX = e.clientX;
       lastY = e.clientY;
-      const link = findLink(e.target);
+      const link = findLink(target);
       if (!link) {
-        hide();
+        lastHoverLink = null;
+        lastFormattedHref = '';
+        if (visible || showTimer) hide();
+        return;
+      }
+      if (link === lastHoverLink && lastFormattedHref) {
+        activeHref = lastFormattedHref;
+        show(lastFormattedHref);
         return;
       }
       const raw = link.getAttribute('href');
       if (!raw || raw.startsWith('javascript:')) {
-        hide();
+        lastHoverLink = null;
+        lastFormattedHref = '';
+        if (visible || showTimer) hide();
         return;
       }
       const formatted = formatPreviewUrl(link.href || raw);
       if (!formatted) {
-        hide();
+        lastHoverLink = null;
+        lastFormattedHref = '';
+        if (visible || showTimer) hide();
         return;
       }
+      lastHoverLink = link;
+      lastFormattedHref = formatted;
       activeHref = formatted;
       show(formatted);
     }, { capture: true, passive: true });
 
     document.addEventListener('mousemove', (e) => {
+      if (!visible) return;
       lastX = e.clientX;
       lastY = e.clientY;
-      if (visible) updateCorner(lastX, lastY);
+      updateCorner(lastX, lastY);
     }, { capture: true, passive: true });
 
     document.addEventListener('mouseout', (e) => {
@@ -2657,9 +2853,9 @@
     }, { capture: true, passive: true });
 
     document.addEventListener('focusout', hide, { capture: true, passive: true });
-    document.addEventListener('mousedown', hide, { capture: true, passive: true });
-    window.addEventListener('scroll', hide, { capture: true, passive: true });
-    window.addEventListener('blur', hide, { passive: true });
+    document.addEventListener('mousedown', hideImmediate, { capture: true, passive: true });
+    scrollListeners.push(hideImmediate);
+    window.addEventListener('blur', hideImmediate, { passive: true });
   }
 
   function onDomReady() {

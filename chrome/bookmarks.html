@@ -5,69 +5,202 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Bookmarks</title>
   <link rel="stylesheet" href="styles/tokens.css" />
-  <link rel="stylesheet" href="styles/chrome-bar.css" />
-  <link rel="stylesheet" href="styles/popovers.css" />
-  <link rel="stylesheet" href="styles/pages.css" />
-  <link rel="stylesheet" href="styles/overrides.css" />
-  <link rel="stylesheet" href="styles/light-theme.css" />
+  <link rel="stylesheet" href="styles/bookmarks.css" />
   <script src="lib/theme.js"></script>
 </head>
-<body class="internal-page-body">
-  <div class="internal-page-shell">
-    <header class="internal-page-header">
-      <div class="internal-header-inner">
-        <div class="internal-title-group">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path>
-          </svg>
-          <h1 class="internal-page-title">Bookmarks</h1>
-          <span class="settings-toast-pill" id="bookmarksToast" hidden></span>
-        </div>
+<body class="bm-body">
+  <div class="bm-shell">
+    <!-- 1. Toolbar -->
+    <header class="bm-toolbar">
+      <div class="bm-toolbar-left">
+        <h1 class="bm-title">Bookmarks</h1>
+        <span class="bm-status-text" id="bmStatusText">0 bookmarks</span>
+      </div>
 
-        <div class="internal-header-tools">
-          <div class="dl-win-search-wrap">
-            <svg class="dl-win-search-icon" width="12.5" height="12.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
-              <circle cx="11" cy="11" r="8"></circle>
-              <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+      <div class="bm-toolbar-spacer"></div>
+
+      <div class="bm-toolbar-controls">
+        <button type="button" class="bm-tool-btn" id="toggleSelectBookmarksBtn">Select</button>
+        <button type="button" class="bm-tool-btn" id="toggleNewFolderBtn">New folder</button>
+        <button type="button" class="bm-tool-btn is-primary" id="toggleAddBookmarkBtn">Add bookmark</button>
+
+        <div class="bm-overflow-wrap">
+          <button type="button" class="bm-tool-btn bm-icon-btn" id="bmOverflowBtn" aria-haspopup="menu" aria-expanded="false" aria-label="More actions" title="More actions">
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+              <circle cx="3" cy="8" r="1.4"></circle>
+              <circle cx="8" cy="8" r="1.4"></circle>
+              <circle cx="13" cy="8" r="1.4"></circle>
             </svg>
-            <input type="search" id="bookmarksSearchInput" class="dl-win-search" placeholder="Search bookmarks…" spellcheck="false" autocomplete="off" aria-label="Search bookmarks" />
+          </button>
+          <div class="bm-menu" id="bmOverflowMenu" role="menu" hidden>
+            <button type="button" class="bm-menu-item" role="menuitem" id="importBookmarksBtn">Import HTML…</button>
+            <button type="button" class="bm-menu-item" role="menuitem" id="exportBookmarksBtn">Export HTML…</button>
           </div>
-          <button type="button" class="dl-win-btn" id="importBookmarksBtn">Import…</button>
-          <button type="button" class="dl-win-btn" id="exportBookmarksBtn">Export…</button>
-          <button type="button" class="dl-win-btn primary" id="toggleAddBookmarkBtn">Add bookmark</button>
         </div>
       </div>
     </header>
 
-    <main class="internal-page-scroll">
-      <div class="internal-page-content">
-        <form class="bookmark-editor-card" id="bookmarkForm" hidden>
-          <div class="bookmark-editor-head">
-            <span class="bookmark-editor-title" id="bookmarkFormTitle">Add bookmark</span>
-          </div>
-          <div class="bookmark-editor-grid">
-            <input type="text" id="bmTitleInput" class="settings-text-input" placeholder="Title" autocomplete="off" />
-            <input type="text" id="bmUrlInput" class="settings-text-input" placeholder="https://example.com" spellcheck="false" autocomplete="off" required />
-            <input type="text" id="bmFolderInput" class="settings-text-input" placeholder="Folder (e.g. Bookmarks)" autocomplete="off" />
-          </div>
-          <div class="bookmark-editor-actions">
-            <button type="button" class="dl-win-btn" id="bmCancelBtn">Cancel</button>
-            <button type="submit" class="dl-win-btn primary" id="bmSaveBtn">Save</button>
-          </div>
-        </form>
+    <!-- 2. Main 3-Pane Workspace: Folders Sidebar + Bookmarks Table + Inspector -->
+    <div class="bm-workspace">
+      <!-- Left Sidebar: Folders -->
+      <aside class="bm-sidebar" aria-label="Bookmark folders">
+        <div class="bm-sidebar-head">
+          <span class="bm-sidebar-title">Folders</span>
+        </div>
+        <nav class="bm-folder-list" id="bookmarkFolders" role="listbox" aria-label="Folders"></nav>
+        <div class="bm-sidebar-footer" id="bookmarkFolderControls" hidden>
+          <button type="button" class="bm-tool-btn is-compact" id="renameFolderBtn">Rename</button>
+          <button type="button" class="bm-tool-btn is-compact is-danger" id="deleteFolderBtn">Delete</button>
+        </div>
+      </aside>
 
-        <div class="bookmark-folder-bar" id="bookmarkFolders" hidden></div>
-
-        <div class="settings-card" id="bookmarksCard" hidden>
-          <div id="bookmarksList"></div>
+      <!-- Center Pane: Search, Bulk Bar & Bookmarks Table -->
+      <section class="bm-table-pane" aria-label="Bookmarks list">
+        <div class="bm-filter-bar">
+          <div class="bm-filter-input-wrap">
+            <svg class="bm-filter-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
+              <circle cx="11" cy="11" r="8"></circle>
+              <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+            </svg>
+            <input type="search" id="bookmarksSearchInput" class="bm-filter-input" placeholder="Search bookmarks (⌘F)" spellcheck="false" autocomplete="off" aria-label="Search bookmarks" />
+          </div>
+          <span class="bm-table-meta" id="bmTableMeta">0 bookmarks</span>
         </div>
 
-        <div class="dl-win-empty" id="bookmarksEmpty" hidden>
-          <div class="dl-win-empty-title" id="bookmarksEmptyTitle">No bookmarks saved yet</div>
-          <div class="dl-win-empty-sub" id="bookmarksEmptySub">Click the bookmark icon in the address bar or press ⌘D on any page to bookmark it.</div>
+        <!-- Bulk Action Strip (visible only in Select mode) -->
+        <div class="bm-bulk-bar" id="bookmarksBulkBar" hidden>
+          <div class="bm-bulk-left">
+            <span class="bm-bulk-count" id="bmBulkCount">0 selected</span>
+            <button type="button" class="bm-tool-btn is-compact" id="bmBulkSelectAllBtn">Select all</button>
+          </div>
+          <div class="bm-bulk-actions">
+            <select id="bmBulkFolderSelect" class="bm-select is-compact" aria-label="Target folder"></select>
+            <button type="button" class="bm-tool-btn is-compact" id="bmBulkMoveBtn" disabled>Move</button>
+            <button type="button" class="bm-tool-btn is-compact" id="bmBulkCopyBtn" disabled title="Keep in current folder and also add to chosen folder">Add to folder</button>
+            <button type="button" class="bm-tool-btn is-compact" id="bmBulkOpenBtn" disabled>Open</button>
+            <button type="button" class="bm-tool-btn is-compact is-danger" id="bmBulkDeleteBtn" disabled>Delete</button>
+            <button type="button" class="bm-tool-btn is-compact is-primary" id="bmBulkDoneBtn">Done</button>
+          </div>
+        </div>
+
+        <div class="bm-table-head" id="bmTableHead" role="row">
+          <button type="button" class="bm-col-btn is-left is-sorted" data-sort="title">Name</button>
+          <button type="button" class="bm-col-btn is-left" data-sort="url">Address</button>
+          <button type="button" class="bm-col-btn is-left" data-sort="folder">Folder</button>
+        </div>
+
+        <div class="bm-table-body" id="bookmarksList" role="grid" tabindex="0" aria-label="Bookmarks">
+          <div class="bm-empty" id="bookmarksEmpty" hidden>
+            <div class="bm-empty-title" id="bookmarksEmptyTitle">No bookmarks saved yet</div>
+            <div class="bm-empty-sub" id="bookmarksEmptySub">Click the bookmark icon in the address bar or press ⌘D on any page to bookmark it.</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Right Pane: Selected Bookmark Inspector & Inline Editor -->
+      <aside class="bm-inspector" id="bmInspector" aria-label="Bookmark inspector">
+        <div class="bm-inspector-empty" id="bmInspEmpty">
+          Select a bookmark to view, open, or edit its details.
+        </div>
+
+        <div class="bm-inspector-content" id="bmInspContent" hidden>
+          <div class="bm-insp-header">
+            <div class="bm-insp-icon" id="bmInspIcon" aria-hidden="true"></div>
+            <div class="bm-insp-titles">
+              <h2 class="bm-insp-name" id="bmInspName">—</h2>
+              <div class="bm-insp-sub" id="bmInspHost">—</div>
+            </div>
+          </div>
+
+          <div class="bm-insp-actions">
+            <button type="button" class="bm-action-btn is-primary" id="bmInspOpenBtn">Open</button>
+            <button type="button" class="bm-action-btn" id="bmInspNewTabBtn">New tab</button>
+            <button type="button" class="bm-action-btn" id="bmInspCopyBtn">Copy link</button>
+            <button type="button" class="bm-action-btn is-danger" id="bmInspDeleteBtn">Delete</button>
+          </div>
+
+          <form class="bm-insp-form" id="bmInspForm">
+            <label class="bm-field">
+              <span class="bm-field-label">Title</span>
+              <input type="text" id="bmInspTitleInput" class="bm-input" placeholder="Bookmark title" autocomplete="off" />
+            </label>
+
+            <label class="bm-field">
+              <span class="bm-field-label">Address</span>
+              <input type="text" id="bmInspUrlInput" class="bm-input is-mono" placeholder="https://example.com" spellcheck="false" autocomplete="off" required />
+            </label>
+
+            <label class="bm-field">
+              <span class="bm-field-label">Folder</span>
+              <select id="bmInspFolderSelect" class="bm-select" aria-label="Folder"></select>
+              <input type="text" id="bmInspNewFolderInput" class="bm-input" placeholder="New folder path (e.g. Work/Design)" autocomplete="off" hidden />
+            </label>
+
+            <div class="bm-insp-form-actions">
+              <button type="submit" class="bm-action-btn is-primary" id="bmInspSaveBtn" disabled>Save changes</button>
+              <button type="button" class="bm-action-btn" id="bmInspRevertBtn" disabled>Revert</button>
+            </div>
+          </form>
+        </div>
+      </aside>
+    </div>
+
+    <!-- Modal Sheet: Add Bookmark -->
+    <div class="bm-modal-backdrop" id="bmAddModalBackdrop" hidden>
+      <form class="bm-modal" id="bookmarkForm" role="dialog" aria-modal="true" aria-labelledby="bookmarkFormTitle">
+        <h3 class="bm-modal-title" id="bookmarkFormTitle">Add bookmark</h3>
+        <div class="bm-modal-fields">
+          <label class="bm-field">
+            <span class="bm-field-label">Address</span>
+            <input type="text" id="bmUrlInput" class="bm-input is-mono" placeholder="https://example.com" spellcheck="false" autocomplete="off" required />
+          </label>
+          <label class="bm-field">
+            <span class="bm-field-label">Title</span>
+            <input type="text" id="bmTitleInput" class="bm-input" placeholder="Optional title" autocomplete="off" />
+          </label>
+          <label class="bm-field">
+            <span class="bm-field-label">Folder</span>
+            <select id="bmFolderSelect" class="bm-select" aria-label="Folder"></select>
+            <input type="text" id="bmNewFolderInput" class="bm-input" placeholder="New folder path (e.g. Work or Work/Design)" autocomplete="off" hidden />
+          </label>
+        </div>
+        <div class="bm-modal-actions">
+          <button type="button" class="bm-action-btn" id="bmCancelBtn">Cancel</button>
+          <button type="submit" class="bm-action-btn is-primary" id="bmSaveBtn">Add bookmark</button>
+        </div>
+      </form>
+    </div>
+
+    <!-- Modal Sheet: New / Rename Folder -->
+    <div class="bm-modal-backdrop" id="bmFolderModalBackdrop" hidden>
+      <form class="bm-modal" id="folderForm" role="dialog" aria-modal="true" aria-labelledby="folderFormTitle">
+        <h3 class="bm-modal-title" id="folderFormTitle">New folder</h3>
+        <div class="bm-modal-fields">
+          <label class="bm-field">
+            <span class="bm-field-label">Folder path</span>
+            <input type="text" id="folderNameInput" class="bm-input" placeholder="e.g. Work or Work/Design" autocomplete="off" required />
+          </label>
+        </div>
+        <div class="bm-modal-actions">
+          <button type="button" class="bm-action-btn" id="folderCancelBtn">Cancel</button>
+          <button type="submit" class="bm-action-btn is-primary" id="folderSaveBtn">Create folder</button>
+        </div>
+      </form>
+    </div>
+
+    <!-- Modal Sheet: Destructive Confirm -->
+    <div class="bm-modal-backdrop" id="bmConfirmBackdrop" hidden>
+      <div class="bm-modal" role="dialog" aria-modal="true" aria-labelledby="bmConfirmTitle">
+        <h3 class="bm-modal-title" id="bmConfirmTitle">Delete bookmark?</h3>
+        <p class="bm-modal-body" id="bmConfirmBody"></p>
+        <div class="bm-modal-actions">
+          <button type="button" class="bm-action-btn" id="bmConfirmCancel">Cancel</button>
+          <button type="button" class="bm-action-btn is-danger-solid" id="bmConfirmOk">Delete</button>
         </div>
       </div>
-    </main>
+    </div>
+
+    <div class="bm-toast" id="bookmarksToast" role="status" aria-live="polite" hidden></div>
   </div>
   <script src="bookmarks.js"></script>
 </body>

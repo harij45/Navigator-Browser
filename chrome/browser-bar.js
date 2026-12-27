@@ -16,6 +16,7 @@
     mergeOmniboxItems,
     findUrlWordBoundaryLeft,
     findUrlWordBoundaryRight,
+    computeUrlWindowDragZone,
   } = window.WBUtils;
 
   const browserBar = document.getElementById('browserBar');
@@ -96,6 +97,7 @@
   let justFocusedUrl = false;
   let lastShowSiteControls = null;
   let lastActiveTabId = '';
+  let lastActiveSplitGroupId = '';
   let lastLayoutSig = '';
   let lastStateSeq = 0;
   let lastRenderedTabs = [];
@@ -106,13 +108,14 @@
   let morphGen = 0;
   let morphTimer = null;
   let morphActive = false;
+  let editingTargetAnchor = null;
   let homeHoverTimer = null;
   let progressFadeTimer = null;
   let activeIsLoading = false;
   const resolvedFaviconCache = new Map();
   const siblingSlideTimers = new WeakMap();
   let dragSettleTimer = null;
-  let dragSettlingEl = null;
+  let dragSettlingEls = [];
   let bookmarksBarVisible = false;
   let bookmarksBarLoaded = false;
 
@@ -184,15 +187,18 @@
     const rightActionsW = activeTabActions && !activeTabActions.hidden
       ? activeTabActions.offsetWidth
       : 0;
-    const zoneLeft = Math.ceil(leadingPad + textW + 28);
-    const zoneRight = rightActionsW + 4;
-    const availW = formW - zoneLeft - zoneRight;
-    if (availW < 28) {
+    const zone = computeUrlWindowDragZone({
+      formWidth: formW,
+      textWidth: textW,
+      leadingPad,
+      rightActionsWidth: rightActionsW,
+    });
+    if (!zone) {
       urlWindowDragZone.hidden = true;
       return;
     }
-    urlWindowDragZone.style.left = `${zoneLeft}px`;
-    urlWindowDragZone.style.right = `${zoneRight}px`;
+    urlWindowDragZone.style.left = `${zone.left}px`;
+    urlWindowDragZone.style.right = `${zone.right}px`;
     urlWindowDragZone.hidden = false;
   }
 
@@ -207,6 +213,7 @@
     dismissUrlEditing(true);
     void invoke('chrome_hide_tab_popover').catch(() => {});
     void invoke('chrome_hide_menu_popover').catch(() => {});
+    hideHoverCardNow();
     try {
       const winApi = window.__TAURI__?.window;
       if (winApi?.getCurrentWindow) {
@@ -226,12 +233,12 @@
     }
   }
 
-  function dismissUrlEditing(notifyBackend = true) {
+  function dismissUrlEditing(notifyBackend = true, animate = true) {
     cancelPendingUrlFocusOpen();
     closeOmnibox(notifyBackend);
     editingUrl = false;
     justFocusedUrl = false;
-    setActiveTabEditingClass(false, true);
+    setActiveTabEditingClass(false, animate);
     if (currentState?.activeTab?.url) {
       urlInput.value = formatDisplayUrl(currentState.activeTab.url);
     } else {
@@ -256,7 +263,7 @@
     setActiveTabEditingClass(true, true);
     const fullUrl = currentState?.activeTab?.url || '';
     urlInput.value = fullUrl;
-    urlInput.focus();
+    urlInput.focus({ preventScroll: true });
     urlInput.select();
     if (alreadyFocused) {
       urlFocusExplicit = false;
@@ -283,6 +290,7 @@
   window.addEventListener('blur', () => {
     clearPointerInside();
     cancelPendingUrlFocusOpen();
+    cancelHoverCardTimer();
     windowDragPending = null;
     if (tabDrag) {
       finishTabDrag(null, true);
@@ -296,7 +304,8 @@
     const btn = e.target?.closest?.('button');
     if (btn) {
       suppressUrlFocusUntil = performance.now() + 280;
-      dismissUrlEditing(true);
+      // Avoid running a shrink morph on newTabBtn mousedown right before click opens a new tab
+      dismissUrlEditing(true, btn !== newTabBtn);
       e.preventDefault();
       return;
     }
@@ -317,7 +326,7 @@
       e.preventDefault();
     } else if (e.button === 0 && editingUrl && e.target !== urlInput) {
       e.preventDefault();
-      urlInput.focus();
+      urlInput.focus({ preventScroll: true });
     }
   }, true);
 
@@ -554,13 +563,30 @@
     siteNavGroup.style.visibility = '';
   }
 
+  function getTargetSplitMarginLeft(el) {
+    if (!el) return 0;
+    return (el.classList.contains('is-split-mid') || el.classList.contains('is-split-last')) ? -4 : 0;
+  }
+
+  function syncUrlInputPlaceholder() {
+    if (!urlInput) return;
+    const isPrivate = Boolean(currentState?.isPrivate);
+    const isCompactSplit = Boolean(activeTabWrap?.classList.contains('is-split-tab')) && !editingUrl;
+    if (isCompactSplit) {
+      urlInput.placeholder = isPrivate ? 'Private' : 'New Tab';
+    } else {
+      urlInput.placeholder = isPrivate ? 'Search privately or enter URL' : 'Search or enter URL';
+    }
+  }
+
   function finishTabMorphImmediately() {
     morphGen += 1;
     clearTimeout(morphTimer);
     morphTimer = null;
     morphActive = false;
+    editingTargetAnchor = null;
     if (tabStrip) {
-      tabStrip.classList.remove('is-morphing');
+      tabStrip.classList.remove('is-morphing', 'is-scrolling-morph');
       for (const ghost of tabStrip.querySelectorAll('.tab-pill.is-closing-ghost, .tab-pill.is-closing')) {
         ghost.remove();
       }
@@ -575,11 +601,13 @@
   function finishDragSettleImmediately() {
     clearTimeout(dragSettleTimer);
     dragSettleTimer = null;
-    if (dragSettlingEl) {
-      dragSettlingEl.classList.remove('is-settling');
-      dragSettlingEl.style.transition = '';
-      dragSettlingEl.style.transform = '';
-      dragSettlingEl = null;
+    if (dragSettlingEls.length > 0) {
+      for (const el of dragSettlingEls) {
+        el.classList.remove('is-settling');
+        el.style.transition = '';
+        el.style.transform = '';
+      }
+      dragSettlingEls = [];
     }
   }
 
@@ -593,10 +621,17 @@
       const id = el.dataset.tabId;
       if (!id) return;
       const r = el.getBoundingClientRect();
+      const cs = window.getComputedStyle(el);
+      const splitClasses = [];
+      for (const cls of ['is-split-tab', 'is-split-active-group', 'is-split-first', 'is-split-mid', 'is-split-last']) {
+        if (el.classList.contains(cls)) splitClasses.push(cls);
+      }
       rects.set(id, {
         width: r.width,
         left: r.left - stripRect.left,
+        marginLeft: parseFloat(cs.marginLeft) || 0,
         wasActive: el === activeTabWrap,
+        splitClasses,
       });
       orderMap.set(id, idx);
     });
@@ -644,9 +679,12 @@
     };
   }
 
-  function createClosingGhostForActiveTab(prevTab, oldIndex) {
+  function createClosingGhostForActiveTab(prevTab, oldIndex, splitClasses = []) {
     const ghost = document.createElement('div');
     ghost.className = 'tab-pill is-closing-ghost was-active';
+    for (const cls of splitClasses) {
+      ghost.classList.add(cls);
+    }
     ghost.setAttribute('aria-hidden', 'true');
     ghost.style.order = String(oldIndex * 2);
 
@@ -668,11 +706,13 @@
     if (!activeTabWrap) return;
     const target = Boolean(nextEditing);
     const current = activeTabWrap.classList.contains('is-editing');
-    if (current === target) return;
+    if (current === target) {
+      syncUrlInputPlaceholder();
+      return;
+    }
 
     if (
       !animate ||
-      morphActive ||
       prefersReducedMotion() ||
       fullscreenTransitioning ||
       !hasRenderedTabsOnce ||
@@ -681,41 +721,110 @@
       !currentState?.tabs ||
       currentState.tabs.length <= 1
     ) {
+      editingTargetAnchor = null;
       activeTabWrap.classList.toggle('is-editing', target);
+      syncUrlInputPlaceholder();
       return;
     }
 
     const els = getOrderedTabElements();
     const beforeWidths = new Map();
+    const beforeMargins = new Map();
     for (const el of els) {
       beforeWidths.set(el, el.getBoundingClientRect().width);
+      beforeMargins.set(el, parseFloat(window.getComputedStyle(el).marginLeft) || 0);
+    }
+    const activeBeforeOpacity = parseFloat(window.getComputedStyle(activeTabWrap).opacity);
+    const activeWasFadingIn = Number.isFinite(activeBeforeOpacity) && activeBeforeOpacity < 0.98;
+
+    // Cleanly interrupt any in-flight morph so fast click/Escape blends smoothly from the
+    // current visual frame without snapping siteNavGroup.
+    if (morphActive) {
+      morphGen += 1;
+      clearTimeout(morphTimer);
+      morphTimer = null;
+      morphActive = false;
+      tabStrip.classList.remove('is-morphing', 'is-scrolling-morph');
+      for (const ghost of tabStrip.querySelectorAll('.tab-pill.is-closing-ghost, .tab-pill.is-closing')) {
+        ghost.remove();
+      }
+      for (const el of els) {
+        clearTabMorphStyles(el);
+      }
     }
 
     activeTabWrap.classList.toggle('is-editing', target);
+    syncUrlInputPlaceholder();
 
     const afterWidths = new Map();
-    let changed = false;
+    const afterMargins = new Map();
+    let changed = activeWasFadingIn;
     for (const el of els) {
       const w1 = el.getBoundingClientRect().width;
+      const ml1 = getTargetSplitMarginLeft(el);
       afterWidths.set(el, w1);
+      afterMargins.set(el, ml1);
       if (Math.abs((beforeWidths.get(el) || 0) - w1) > 0.75) {
         changed = true;
       }
+      if (Math.abs((beforeMargins.get(el) || 0) - ml1) > 0.25) {
+        changed = true;
+      }
     }
-    if (!changed) return;
+
+    let targetScrollLeft = null;
+    if (target) {
+      const targetRect = (urlForm || activeTabWrap).getBoundingClientRect();
+      let anchorLeft = targetRect.left;
+      if (tabStrip.scrollWidth > tabStrip.clientWidth + 2) {
+        const stripRect = tabStrip.getBoundingClientRect();
+        const absLeft = targetRect.left - stripRect.left + tabStrip.scrollLeft;
+        const absRight = absLeft + targetRect.width;
+        if (absLeft < tabStrip.scrollLeft + 4) {
+          targetScrollLeft = Math.max(0, absLeft - 8);
+        } else if (absRight > tabStrip.scrollLeft + tabStrip.clientWidth - 4) {
+          targetScrollLeft = Math.max(0, absRight - tabStrip.clientWidth + 8);
+        }
+        if (targetScrollLeft !== null) {
+          anchorLeft += tabStrip.scrollLeft - targetScrollLeft;
+        }
+      }
+      editingTargetAnchor = targetRect.width > 0
+        ? { x: anchorLeft, width: targetRect.width }
+        : null;
+    } else {
+      editingTargetAnchor = null;
+    }
+
+    if (!changed) {
+      editingTargetAnchor = null;
+      return;
+    }
 
     const gen = ++morphGen;
     clearTimeout(morphTimer);
     morphActive = true;
     tabStrip.classList.add('is-morphing');
+    tabStrip.classList.toggle('is-scrolling-morph', targetScrollLeft !== null);
 
+    const marginAnimEls = new Set();
     for (const el of els) {
       const w0 = beforeWidths.get(el) || 0;
+      const ml0 = beforeMargins.get(el) || 0;
+      const ml1 = afterMargins.get(el) || 0;
       el.style.transition = 'none';
       el.style.flex = `0 0 ${w0.toFixed(2)}px`;
       el.style.width = `${w0.toFixed(2)}px`;
       el.style.minWidth = '0px';
       el.style.maxWidth = 'none';
+      if (Math.abs(ml0 - ml1) > 0.25) {
+        el.style.marginLeft = `${ml0.toFixed(2)}px`;
+        marginAnimEls.add(el);
+      }
+    }
+    if (activeWasFadingIn) {
+      activeTabWrap.classList.add('is-entering-morph');
+      activeTabWrap.style.opacity = String(activeBeforeOpacity);
     }
     void browserBar.offsetWidth;
 
@@ -724,6 +833,17 @@
       el.style.transition = TAB_MORPH_TRANSITION;
       el.style.flex = `0 0 ${w1.toFixed(2)}px`;
       el.style.width = `${w1.toFixed(2)}px`;
+      if (marginAnimEls.has(el)) {
+        el.style.marginLeft = `${afterMargins.get(el) || 0}px`;
+      }
+    }
+    if (activeWasFadingIn) {
+      activeTabWrap.style.opacity = '1';
+    }
+    if (targetScrollLeft !== null) {
+      try {
+        tabStrip.scrollTo({ left: targetScrollLeft, behavior: 'smooth' });
+      } catch {}
     }
 
     morphTimer = setTimeout(() => {
@@ -748,21 +868,37 @@
     const before = morphCtx?.before || null;
     const navStateChanged = Boolean(morphCtx?.navStateChanged);
 
-    // If switching active tab, leave URL editing mode before measuring target widths
-    if (activeSwitched && editingUrl) {
+    const activeIndex = Math.max(0, tabs.findIndex(t => t.id === activeId));
+    const activeTab = tabs[activeIndex] || snap.activeTab || {};
+    const isEnteringNewEmptyTab = Boolean(
+      activeSwitched &&
+      before &&
+      !before.rects.has(activeId) &&
+      !(before.rects.size === 1 && tabs.length === 1) &&
+      !activeTab.url
+    );
+
+    // If switching active tab, leave URL editing mode before measuring target widths —
+    // EXCEPT when a brand-new empty tab just opened (+, ⌘T, ⌥⌘S), which enters URL editing
+    // directly so the entire transition runs as ONE smooth morph with zero double-jump.
+    if (activeSwitched) {
       closeOmnibox(true);
-      editingUrl = false;
-      setActiveTabEditingClass(false, false);
-      if (document.activeElement === urlInput) urlInput.blur();
+      if (isEnteringNewEmptyTab) {
+        editingUrl = true;
+        activeTabWrap.classList.add('is-editing');
+        syncUrlInputPlaceholder();
+      } else if (editingUrl) {
+        editingUrl = false;
+        setActiveTabEditingClass(false, false);
+        if (document.activeElement === urlInput) urlInput.blur();
+      }
     }
 
     tabStrip.classList.toggle('multi-tab', multiTab);
 
-    const activeIndex = Math.max(0, tabs.findIndex(t => t.id === activeId));
     activeTabWrap.style.order = String(activeIndex * 2 + 1);
     activeTabWrap.dataset.tabId = activeId;
 
-    const activeTab = tabs[activeIndex] || snap.activeTab || {};
     const activeHasUrl = Boolean(activeTab.url);
     const activeIsWeb = isWebTab(activeTab);
     const activeKind = tabIconKind(activeTab, Boolean(snap.isPrivate));
@@ -825,11 +961,11 @@
       activeTabBookmark.classList.toggle('is-bookmarked', activeBookmarked);
       activeTabBookmark.setAttribute('aria-pressed', String(activeBookmarked));
       activeTabBookmark.title = activeBookmarked
-        ? 'Remove bookmark (⌘D)'
+        ? 'Edit bookmark (⌘D)'
         : 'Bookmark this page (⌘D)';
       activeTabBookmark.setAttribute(
         'aria-label',
-        activeBookmarked ? 'Remove bookmark' : 'Bookmark this page'
+        activeBookmarked ? 'Edit bookmark' : 'Bookmark this page'
       );
     }
     const activeHasAudio = syncAudioButton(activeTabAudio, activeTab);
@@ -850,6 +986,40 @@
     for (const el of tabStrip.querySelectorAll('.tab-pill[data-tab-id]')) {
       existingPills.set(el.dataset.tabId, el);
     }
+
+    // Build split-group lookup for joined tab pill styling
+    const splitGroups = Array.isArray(snap.splitGroups) ? snap.splitGroups : [];
+    const splitMetaByTabId = new Map();
+    for (const g of splitGroups) {
+      const ids = Array.isArray(g?.tabIds) ? g.tabIds : [];
+      if (ids.length < 2) continue;
+      const isActiveGroup = ids.includes(activeId);
+      ids.forEach((tid, i) => {
+        splitMetaByTabId.set(tid, {
+          groupId: g.id,
+          index: i,
+          count: ids.length,
+          isActiveGroup,
+        });
+      });
+    }
+    const applySplitClasses = (el, tabId) => {
+      if (!el) return;
+      const meta = splitMetaByTabId.get(tabId);
+      el.classList.toggle('is-split-tab', Boolean(meta));
+      el.classList.toggle('is-split-active-group', Boolean(meta?.isActiveGroup));
+      el.classList.toggle('is-split-first', Boolean(meta && meta.index === 0));
+      el.classList.toggle('is-split-mid', Boolean(meta && meta.index > 0 && meta.index < meta.count - 1));
+      el.classList.toggle('is-split-last', Boolean(meta && meta.index === meta.count - 1));
+    };
+    applySplitClasses(activeTabWrap, activeId);
+    const activeSplitGroupId = splitMetaByTabId.get(activeId)?.groupId || '';
+    const sameSplitGroupSwitch = Boolean(
+      activeSwitched &&
+      activeSplitGroupId &&
+      lastActiveSplitGroupId &&
+      activeSplitGroupId === lastActiveSplitGroupId
+    );
 
     const allTabIds = new Set(tabs.map(t => t.id));
     const inactiveIds = new Set();
@@ -896,15 +1066,12 @@
       const isPrivateWin = Boolean(snap.isPrivate);
       const kind = tabIconKind(tab, isPrivateWin);
       const titleText = formatTabTitle(tab, isPrivateWin);
-      const fullTitle = String(tab.title || '').trim();
-      const baseTooltip = tab.url
-        ? (fullTitle && fullTitle !== tab.url ? `${fullTitle}\n${tab.url}` : tab.url)
-        : (isPrivateWin ? 'Private Tab' : 'New Tab');
-      const tooltip = tab.sleeping ? `${baseTooltip}\nSleeping — click to wake` : baseTooltip;
-      if (pill.title !== tooltip) pill.title = tooltip;
+      // Remove native OS tooltip so it never collides with the Dia-style Tab Hover Card
+      if (pill.hasAttribute('title')) pill.removeAttribute('title');
       pill.classList.toggle('is-loading', Boolean(tab.loading));
       pill.classList.toggle('is-pinned', Boolean(tab.pinned));
       pill.classList.toggle('is-sleeping', Boolean(tab.sleeping));
+      applySplitClasses(pill, tab.id);
       const closeBtnEl = pill.querySelector('.tab-close-btn');
       if (closeBtnEl) closeBtnEl.hidden = Boolean(tab.pinned);
 
@@ -962,7 +1129,7 @@
               el,
               width: prevRect.width,
               opacity: 1,
-              marginLeft: 0,
+              marginLeft: prevRect.marginLeft ?? 0,
               marginRight: 0,
               paddingLeft: null,
               paddingRight: null,
@@ -983,12 +1150,12 @@
       const oldIdx = before.orderMap.get(lastActiveTabId) ?? 0;
       const prevTab = lastRenderedTabs.find(t => t.id === lastActiveTabId);
       if (prevRect && prevRect.width > 1) {
-        const ghost = createClosingGhostForActiveTab(prevTab || {}, oldIdx);
+        const ghost = createClosingGhostForActiveTab(prevTab || {}, oldIdx, prevRect.splitClasses || []);
         closingGhosts.push({
           el: ghost,
           width: prevRect.width,
           opacity: 1,
-          marginLeft: 0,
+          marginLeft: prevRect.marginLeft ?? 0,
           marginRight: 0,
           paddingLeft: null,
           paddingRight: null,
@@ -1069,6 +1236,12 @@
             needsMorph = true;
             break;
           }
+          const ml0 = prev ? (prev.marginLeft ?? 0) : 0;
+          const ml1 = getTargetSplitMarginLeft(el);
+          if (Math.abs(ml0 - ml1) > 0.25) {
+            needsMorph = true;
+            break;
+          }
         }
       }
 
@@ -1077,6 +1250,7 @@
         clearTimeout(morphTimer);
         morphActive = true;
         tabStrip.classList.add('is-morphing');
+        tabStrip.classList.toggle('is-scrolling-morph', targetScrollLeft !== null);
 
         // Pass 1: restore visual t=0 geometry (siteNavGroup + live tabs + closing ghosts)
         if (navStateChanged && siteNavGroup && before.navSnap) {
@@ -1096,6 +1270,7 @@
 
         const enteringEls = new Set();
         const permutedEls = new Set();
+        const marginAnimEls = new Map();
         const resetStartW = isSingleTabReset ? (before.rects.values().next().value?.width || 0) : 0;
 
         for (const el of liveEls) {
@@ -1104,6 +1279,7 @@
           const w1 = afterWidths.get(id) || 0;
           const isEntering = !prev && !isSingleTabReset;
           const w0 = prev ? prev.width : (isSingleTabReset ? resetStartW : 0);
+          const targetMl = getTargetSplitMarginLeft(el);
 
           el.style.transition = 'none';
           el.style.flex = `0 0 ${w0.toFixed(2)}px`;
@@ -1129,6 +1305,12 @@
                 el.style.marginLeft = '-4px';
               }
             }
+          } else if (prev) {
+            const prevMl = prev.marginLeft ?? 0;
+            if (Math.abs(prevMl - targetMl) > 0.25) {
+              el.style.marginLeft = `${prevMl.toFixed(2)}px`;
+              marginAnimEls.set(el, targetMl);
+            }
           }
         }
 
@@ -1148,7 +1330,7 @@
           if (g.borderRight !== null) g.el.style.borderRightWidth = `${g.borderRight.toFixed(2)}px`;
         }
 
-        // If tab order permuted (pin/unpin), measure t=0 positions to add smooth cross-over translateX
+        // If tab order permuted (pin/unpin or split-group reorder), measure t=0 positions to add smooth cross-over translateX
         if (orderPermuted) {
           const stripLeft0 = tabStrip.getBoundingClientRect().left;
           for (const el of liveEls) {
@@ -1175,6 +1357,7 @@
         for (const el of liveEls) {
           const id = el.dataset.tabId;
           const w1 = afterWidths.get(id) || 0;
+          const targetMl = getTargetSplitMarginLeft(el);
           el.style.transition = TAB_MORPH_TRANSITION;
           el.style.flex = `0 0 ${w1.toFixed(2)}px`;
           el.style.width = `${w1.toFixed(2)}px`;
@@ -1183,9 +1366,11 @@
             el.style.paddingRight = '';
             el.style.borderLeftWidth = '';
             el.style.borderRightWidth = '';
-            el.style.marginLeft = '0px';
+            el.style.marginLeft = `${targetMl}px`;
             el.style.marginRight = '0px';
             el.style.opacity = '1';
+          } else if (marginAnimEls.has(el)) {
+            el.style.marginLeft = `${marginAnimEls.get(el)}px`;
           }
           if (permutedEls.has(el)) {
             el.style.transform = 'translateX(0)';
@@ -1208,7 +1393,14 @@
           }
         }
 
-        if (activeSwitched && activeTabWrap && !prefersReducedMotion()) {
+        if (
+          activeSwitched &&
+          !sameSplitGroupSwitch &&
+          !editingUrl &&
+          !enteringEls.has(activeTabWrap) &&
+          activeTabWrap &&
+          !prefersReducedMotion()
+        ) {
           activeTabWrap.classList.add('is-activating');
           activateTimer = setTimeout(() => {
             activeTabWrap.classList.remove('is-activating');
@@ -1235,7 +1427,7 @@
             tabStrip.scrollTo({ left: targetScrollLeft, behavior: 'smooth' });
           } catch {}
         }
-        if (activeSwitched && activeTabWrap && !prefersReducedMotion()) {
+        if (activeSwitched && !sameSplitGroupSwitch && !editingUrl && activeTabWrap && !prefersReducedMotion()) {
           clearTimeout(activateTimer);
           activeTabWrap.classList.remove('is-activating');
           void activeTabWrap.offsetWidth;
@@ -1260,6 +1452,7 @@
     }
 
     lastActiveTabId = activeId;
+    lastActiveSplitGroupId = activeSplitGroupId;
     lastRenderedTabs = tabs.map(t => ({
       id: t.id,
       url: t.url || '',
@@ -1284,6 +1477,9 @@
   }
 
   function getOmniboxAnchor() {
+    if (morphActive && editingTargetAnchor && editingTargetAnchor.width > 0) {
+      return editingTargetAnchor;
+    }
     const rect = (urlForm || activeTabWrap)?.getBoundingClientRect();
     if (!rect || rect.width <= 0) {
       return { x: 120, width: 480 };
@@ -1449,8 +1645,13 @@
 
     const tabs = Array.isArray(snap.tabs) ? snap.tabs : [];
     const activeId = snap.activeTabId || (tabs[0]?.id || '');
+    const splitGroups = Array.isArray(snap.splitGroups) ? snap.splitGroups : [];
+    const splitSig = splitGroups
+      .filter(g => Array.isArray(g?.tabIds) && g.tabIds.length >= 2)
+      .map(g => g.tabIds.join('+'))
+      .join(';');
     const orderSig = `${activeId}|${tabs.map(t => t.id).join(',')}`;
-    const layoutSig = `${activeId}|${showSiteControls ? 1 : 0}|${tabs.map(t => `${t.id}${t.pinned ? ':p' : ''}`).join(',')}`;
+    const layoutSig = `${activeId}|${showSiteControls ? 1 : 0}|${tabs.map(t => `${t.id}${t.pinned ? ':p' : ''}`).join(',')}|${splitSig}`;
 
     const navStateChanged =
       hasRenderedTabsOnce &&
@@ -1517,21 +1718,23 @@
     renderTabs(snap, true, morphCtx);
     lastLayoutSig = layoutSig;
 
-    const urlPlaceholder = isPrivate ? 'Search privately or enter URL' : 'Search or enter URL';
     if (hasActivePage) {
       if (!editingUrl) {
         urlInput.value = formatDisplayUrl(tab.url || '');
       }
-      urlInput.placeholder = urlPlaceholder;
+      syncUrlInputPlaceholder();
       loadingDot.hidden = !(showSiteControls && tab.loading);
     } else {
       if (!editingUrl) {
         urlInput.value = '';
       }
-      urlInput.placeholder = urlPlaceholder;
+      syncUrlInputPlaceholder();
       loadingDot.hidden = true;
     }
-    requestAnimationFrame(updateUrlWindowDragZone);
+    requestAnimationFrame(() => {
+      updateUrlWindowDragZone();
+      scheduleReportTabAnchors();
+    });
 
     if (!hasReadyClass) {
       hasReadyClass = true;
@@ -1686,7 +1889,20 @@
   activeTabBookmark?.addEventListener('click', e => {
     e.preventDefault();
     e.stopPropagation();
-    void invoke('chrome_toggle_active_bookmark').catch(err => console.error(err));
+    const rect = activeTabBookmark.getBoundingClientRect();
+    void invoke('chrome_open_bookmark_popover', {
+      tabId: null,
+      anchorX: rect.left + rect.width / 2,
+    }).catch(err => console.error(err));
+  });
+  activeTabBookmark?.addEventListener('contextmenu', e => {
+    e.preventDefault();
+    e.stopPropagation();
+    const rect = activeTabBookmark.getBoundingClientRect();
+    void invoke('chrome_open_bookmark_popover', {
+      tabId: null,
+      anchorX: rect.left + rect.width / 2,
+    }).catch(err => console.error(err));
   });
 
   if (newTabBtn) {
@@ -1864,8 +2080,47 @@
       e.preventDefault();
     }
   }, { passive: false });
+  let tabAnchorReportRaf = null;
+  let lastReportedAnchorsKey = '';
+  function scheduleReportTabAnchors() {
+    if (tabAnchorReportRaf !== null) return;
+    tabAnchorReportRaf = requestAnimationFrame(() => {
+      tabAnchorReportRaf = null;
+      const anchors = [];
+      if (activeTabWrap?.dataset?.tabId) {
+        const r = activeTabWrap.getBoundingClientRect();
+        if (r.width > 4) {
+          anchors.push({
+            tabId: activeTabWrap.dataset.tabId,
+            x: Math.round(r.left),
+            width: Math.round(r.width),
+          });
+        }
+      }
+      if (tabStrip) {
+        const splitPills = tabStrip.querySelectorAll('.tab-pill.is-split-active-group[data-tab-id]');
+        for (const pill of splitPills) {
+          const r = pill.getBoundingClientRect();
+          if (r.width > 4 && pill.dataset.tabId) {
+            anchors.push({
+              tabId: pill.dataset.tabId,
+              x: Math.round(r.left),
+              width: Math.round(r.width),
+            });
+          }
+        }
+      }
+      if (!anchors.length) return;
+      const key = anchors.map(a => `${a.tabId}:${a.x}:${a.width}`).join('|');
+      if (key === lastReportedAnchorsKey) return;
+      lastReportedAnchorsKey = key;
+      void invoke('chrome_report_tab_anchors', { anchors }).catch(() => {});
+    });
+  }
+
   tabStrip?.addEventListener('scroll', () => {
     updateTabOverflow();
+    scheduleReportTabAnchors();
     if (omniboxOpen && editingUrl) pushOmniboxOverlay();
   }, { passive: true });
 
@@ -1877,6 +2132,7 @@
       }
       const w = entries?.[0]?.contentRect?.width;
       updateTabDensity(undefined, w);
+      scheduleReportTabAnchors();
       if (omniboxOpen && editingUrl) pushOmniboxOverlay();
     });
     stripObserver.observe(tabStrip);
@@ -1888,17 +2144,46 @@
       updateTabOverflow();
       scheduleUrlWindowDragZone();
     }
+    scheduleReportTabAnchors();
   });
   if (urlForm && typeof ResizeObserver === 'function') {
     const urlFormObserver = new ResizeObserver(() => {
-      if (fullscreenTransitioning) return;
+      if (fullscreenTransitioning || morphActive) return;
       scheduleUrlWindowDragZone();
+      scheduleReportTabAnchors();
       if (omniboxOpen && editingUrl) pushOmniboxOverlay();
     });
     urlFormObserver.observe(urlForm);
   }
 
   // ── Tab drag-to-reorder & tear-off to new window ──
+  // Partition tab IDs into cohesive drag units so split groups always drag together
+  // as one unified block and normal tabs hop cleanly over split groups.
+  function buildDragUnits(orderedIds, splitGroups) {
+    const groupByTab = new Map();
+    for (const g of Array.isArray(splitGroups) ? splitGroups : []) {
+      const ids = Array.isArray(g?.tabIds) ? g.tabIds : [];
+      if (ids.length < 2) continue;
+      for (const tid of ids) groupByTab.set(tid, g);
+    }
+    const units = [];
+    const seenGroups = new Set();
+    for (const tid of orderedIds) {
+      const g = groupByTab.get(tid);
+      if (g) {
+        if (seenGroups.has(g.id)) continue;
+        seenGroups.add(g.id);
+        const members = g.tabIds.filter(id => orderedIds.includes(id));
+        if (members.length >= 2) {
+          units.push({ key: g.id, tabIds: members, isSplit: true });
+          continue;
+        }
+      }
+      units.push({ key: tid, tabIds: [tid], isSplit: false });
+    }
+    return units;
+  }
+
   function getOrderedTabElements() {
     if (!tabStrip) return [];
     const items = [];
@@ -1924,11 +2209,11 @@
     });
   }
 
-  function animateSiblingSlide(beforeLefts, draggedEl) {
+  function animateSiblingSlide(beforeLefts, draggedElsSet) {
     if (prefersReducedMotion()) return;
     const moves = [];
     for (const [el, prevLeft] of beforeLefts.entries()) {
-      if (el === draggedEl) continue;
+      if (draggedElsSet && draggedElsSet.has(el)) continue;
       // Compute true settled layout left (without any in-flight transform)
       const prevTransform = el.style.transform;
       const prevTransition = el.style.transition;
@@ -1954,7 +2239,7 @@
       el.style.transition = `transform 180ms ${TAB_MORPH_EASE}`;
       el.style.transform = 'translateX(0)';
       const tid = setTimeout(() => {
-        if (!tabDrag || tabDrag.el !== el) {
+        if (!tabDrag || !tabDrag.elsSet?.has(el)) {
           el.style.transition = '';
           el.style.transform = '';
         }
@@ -1966,7 +2251,9 @@
 
   function updateDetachHintVisual(willDetach) {
     if (!tabDrag) return;
-    tabDrag.el.classList.toggle('is-detaching', willDetach);
+    for (const node of tabDrag.els) {
+      node.classList.toggle('is-detaching', willDetach && (tabDrag.els.length === 1 || node === tabDrag.el));
+    }
     tabStrip?.classList.toggle('is-detaching-tab', willDetach);
     document.body.classList.toggle('is-detaching-tab', willDetach);
     if (tabDetachHint) {
@@ -2005,6 +2292,18 @@
       });
   }
 
+  function computeUnitWidth(unit, widthsById) {
+    let total = 0;
+    for (const id of unit.tabIds) {
+      total += widthsById.get(id) || 80;
+    }
+    if (unit.tabIds.length > 1) {
+      // Welded split segments overlap the 4px flex gap via margin-left: -4px
+      total -= 4 * (unit.tabIds.length - 1);
+    }
+    return Math.max(40, total);
+  }
+
   function startTabDragSession(drag) {
     if (morphActive) {
       finishTabMorphImmediately();
@@ -2013,9 +2312,10 @@
     drag.started = true;
     suppressUrlFocusUntil = performance.now() + 400;
     clearLocalMergeHighlight();
-    dismissUrlEditing(true);
+    dismissUrlEditing(true, false);
     void invoke('chrome_hide_tab_popover').catch(() => {});
     void invoke('chrome_hide_menu_popover').catch(() => {});
+    hideHoverCardNow();
 
     // Snapshot settled layout widths for stable, oscillation-free reorder hit-testing
     drag.widthsById = new Map();
@@ -2023,31 +2323,38 @@
       const id = node.dataset.tabId;
       if (id) drag.widthsById.set(id, node.getBoundingClientRect().width);
     }
-    const freshRect = drag.el.getBoundingClientRect();
+    const leadEl = drag.els[0] || drag.el;
+    const freshRect = leadEl.getBoundingClientRect();
     drag.elStartLeft = freshRect.left;
     drag.layoutLeft = freshRect.left;
-    drag.elWidth = freshRect.width;
+    drag.unitWidth = computeUnitWidth(drag.unit, drag.widthsById);
 
     tabStrip?.classList.add('is-dragging-tabs');
-    drag.el.classList.add('is-dragging');
+    for (const node of drag.els) {
+      node.classList.add('is-dragging');
+    }
     try {
       drag.el.setPointerCapture(drag.pointerId);
     } catch {}
   }
 
-  function settleDraggedElement(el, fromVisualLeft) {
-    if (!el || prefersReducedMotion()) return;
-    const targetLeft = el.getBoundingClientRect().left;
+  function settleDraggedElements(els, fromVisualLeft) {
+    if (!els || !els.length || prefersReducedMotion()) return;
+    const targetLeft = els[0].getBoundingClientRect().left;
     const dx = fromVisualLeft - targetLeft;
     if (Math.abs(dx) <= 1) return;
     finishDragSettleImmediately();
-    dragSettlingEl = el;
-    el.classList.add('is-settling');
-    el.style.transition = 'none';
-    el.style.transform = `translateX(${dx.toFixed(2)}px)`;
-    void el.offsetWidth;
-    el.style.transition = `transform 170ms ${TAB_MORPH_EASE}`;
-    el.style.transform = 'translateX(0)';
+    dragSettlingEls = els.slice();
+    for (const el of dragSettlingEls) {
+      el.classList.add('is-settling');
+      el.style.transition = 'none';
+      el.style.transform = `translateX(${dx.toFixed(2)}px)`;
+    }
+    void dragSettlingEls[0].offsetWidth;
+    for (const el of dragSettlingEls) {
+      el.style.transition = `transform 170ms ${TAB_MORPH_EASE}`;
+      el.style.transform = 'translateX(0)';
+    }
     dragSettleTimer = setTimeout(() => {
       finishDragSettleImmediately();
     }, 190);
@@ -2064,7 +2371,8 @@
       }
     } catch {}
 
-    const visualLeftBeforeRelease = drag.started ? drag.el.getBoundingClientRect().left : null;
+    const leadEl = drag.els[0] || drag.el;
+    const visualLeftBeforeRelease = drag.started ? leadEl.getBoundingClientRect().left : null;
 
     tabStrip?.classList.remove('is-dragging-tabs', 'is-detaching-tab');
     document.body.classList.remove('is-detaching-tab');
@@ -2081,7 +2389,10 @@
       el.style.transition = '';
       el.style.transform = '';
     }
-    requestAnimationFrame(updateUrlWindowDragZone);
+    requestAnimationFrame(() => {
+      updateUrlWindowDragZone();
+      scheduleReportTabAnchors();
+    });
 
     const deferredSnap = pendingStateAfterDrag;
     pendingStateAfterDrag = null;
@@ -2100,7 +2411,7 @@
       if (currentState?.tabs) {
         applyDomTabOrder(currentState.tabs.map(t => t.id));
         if (typeof visualLeftBeforeRelease === 'number') {
-          settleDraggedElement(drag.el, visualLeftBeforeRelease);
+          settleDraggedElements(drag.els, visualLeftBeforeRelease);
         }
       }
       if (deferredSnap) renderState(deferredSnap);
@@ -2148,15 +2459,19 @@
       return;
     }
 
-    if (drag.currentIndex !== drag.initialIndex) {
+    if (drag.currentUnitIndex !== drag.initialUnitIndex) {
       if (typeof visualLeftBeforeRelease === 'number') {
-        settleDraggedElement(drag.el, visualLeftBeforeRelease);
+        settleDraggedElements(drag.els, visualLeftBeforeRelease);
+      }
+      let flatToIndex = 0;
+      for (let i = 0; i < drag.currentUnitIndex; i++) {
+        flatToIndex += drag.units[i].tabIds.length;
       }
       const activeId = currentState?.activeTabId || activeTabWrap?.dataset.tabId || '';
       skipNextFlipOrderSig = `${activeId}|${drag.orderedIds.join(',')}`;
       void invoke('chrome_move_tab', {
         tabId: drag.tabId,
-        toIndex: drag.currentIndex,
+        toIndex: flatToIndex,
       })
         .then(snap => {
           renderState(snap);
@@ -2173,7 +2488,7 @@
       applyDomTabOrder(currentState.tabs.map(t => t.id));
     }
     if (typeof visualLeftBeforeRelease === 'number') {
-      settleDraggedElement(drag.el, visualLeftBeforeRelease);
+      settleDraggedElements(drag.els, visualLeftBeforeRelease);
     }
     if (deferredSnap) renderState(deferredSnap);
   }
@@ -2220,22 +2535,35 @@
     if (!tabId) return;
 
     const orderedEls = getOrderedTabElements();
+    const elById = new Map();
+    for (const node of orderedEls) {
+      if (node.dataset.tabId) elById.set(node.dataset.tabId, node);
+    }
     const orderedIds = orderedEls.map(node => node.dataset.tabId).filter(Boolean);
-    const initialIndex = orderedIds.indexOf(tabId);
-    if (initialIndex < 0) return;
+    const units = buildDragUnits(orderedIds, currentState?.splitGroups);
+    const initialUnitIndex = units.findIndex(u => u.tabIds.includes(tabId));
+    if (initialUnitIndex < 0) return;
+
+    const unit = units[initialUnitIndex];
+    const els = unit.tabIds.map(id => elById.get(id)).filter(Boolean);
+    if (!els.length) return;
 
     const tabsArr = Array.isArray(currentState?.tabs) ? currentState.tabs : [];
     const pinnedCount = tabsArr.filter(t => t.pinned).length;
     const draggedTabObj = tabsArr.find(t => t.id === tabId);
     const isPinned = Boolean(draggedTabObj?.pinned);
-    const minIndex = isPinned ? 0 : pinnedCount;
-    const maxIndex = isPinned ? Math.max(0, pinnedCount - 1) : Math.max(0, orderedIds.length - 1);
+    const minUnitIndex = isPinned ? 0 : pinnedCount;
+    const maxUnitIndex = isPinned ? Math.max(0, pinnedCount - 1) : Math.max(0, units.length - 1);
 
-    const rect = el.getBoundingClientRect();
+    const leadRect = els[0].getBoundingClientRect();
     tabDrag = {
       pointerId: e.pointerId,
       tabId,
       el,
+      els,
+      elsSet: new Set(els),
+      unit,
+      units,
       isActive: inActive,
       deferredUrlFocus: inActive,
       startX: e.clientX,
@@ -2243,16 +2571,16 @@
       lastScreenX: e.screenX,
       lastScreenY: e.screenY,
       startScrollLeft: tabStrip.scrollLeft,
-      elStartLeft: rect.left,
-      layoutLeft: rect.left,
-      elWidth: rect.width,
+      elStartLeft: leadRect.left,
+      layoutLeft: leadRect.left,
+      unitWidth: leadRect.width,
       widthsById: new Map(),
-      minIndex,
-      maxIndex,
+      minUnitIndex,
+      maxUnitIndex,
       translateX: 0,
       orderedIds,
-      initialIndex,
-      currentIndex: initialIndex,
+      initialUnitIndex,
+      currentUnitIndex: initialUnitIndex,
       started: false,
       willDetach: false,
       mergeTarget: null,
@@ -2318,66 +2646,67 @@
     const scrollDelta = tabStrip.scrollLeft - drag.startScrollLeft;
     const desiredLeft = drag.elStartLeft + dx - scrollDelta;
     const minLeft = stripRect.left - 24;
-    const maxLeft = stripRect.right - Math.min(drag.elWidth || drag.el.offsetWidth || 80, 120) + 24;
+    const maxLeft = stripRect.right - Math.min(drag.unitWidth || 100, 140) + 24;
     const clampedLeft = drag.willDetach
       ? desiredLeft
       : Math.max(minLeft, Math.min(maxLeft, desiredLeft));
 
-    if (!drag.willDetach) {
+    if (!drag.willDetach && drag.units.length > 1) {
       const GAP = 4;
       const HYSTERESIS = 4;
-      const wD = drag.widthsById.get(drag.tabId) || drag.elWidth || 100;
-      const othersIds = drag.orderedIds.filter(id => id !== drag.tabId);
+      const wD = drag.unitWidth || 100;
+      const otherUnits = drag.units.filter(u => u !== drag.unit);
       const dragVisualLeft = (clampedLeft - stripRect.left) + tabStrip.scrollLeft;
 
       const leftSumBefore = pos => {
         let x = 0;
         for (let i = 0; i < pos; i++) {
-          x += (drag.widthsById.get(othersIds[i]) || 80) + GAP;
+          x += computeUnitWidth(otherUnits[i], drag.widthsById) + GAP;
         }
         return x;
       };
 
-      let nextIndex = drag.currentIndex;
-      while (nextIndex < drag.maxIndex && nextIndex < othersIds.length) {
-        const curLeft = leftSumBefore(nextIndex);
-        const wR = drag.widthsById.get(othersIds[nextIndex]) || 80;
+      let nextUnitIndex = drag.currentUnitIndex;
+      while (nextUnitIndex < drag.maxUnitIndex && nextUnitIndex < otherUnits.length) {
+        const curLeft = leftSumBefore(nextUnitIndex);
+        const wR = computeUnitWidth(otherUnits[nextUnitIndex], drag.widthsById);
         const rightMid = curLeft + wD + GAP + wR / 2;
         if (dragVisualLeft + wD > rightMid + HYSTERESIS) {
-          nextIndex += 1;
+          nextUnitIndex += 1;
         } else {
           break;
         }
       }
-      if (nextIndex === drag.currentIndex) {
-        while (nextIndex > drag.minIndex && nextIndex > 0) {
-          const leftStart = leftSumBefore(nextIndex - 1);
-          const wL = drag.widthsById.get(othersIds[nextIndex - 1]) || 80;
+      if (nextUnitIndex === drag.currentUnitIndex) {
+        while (nextUnitIndex > drag.minUnitIndex && nextUnitIndex > 0) {
+          const leftStart = leftSumBefore(nextUnitIndex - 1);
+          const wL = computeUnitWidth(otherUnits[nextUnitIndex - 1], drag.widthsById);
           const leftMid = leftStart + wL / 2;
           if (dragVisualLeft < leftMid - HYSTERESIS) {
-            nextIndex -= 1;
+            nextUnitIndex -= 1;
           } else {
             break;
           }
         }
       }
 
-      if (nextIndex !== drag.currentIndex) {
-        const others = getOrderedTabElements().filter(node => node !== drag.el);
+      if (nextUnitIndex !== drag.currentUnitIndex) {
+        const others = getOrderedTabElements().filter(node => !drag.elsSet.has(node));
         const beforeLefts = new Map();
         for (const other of others) {
           beforeLefts.set(other, other.getBoundingClientRect().left);
         }
-        const remaining = drag.orderedIds.filter(id => id !== drag.tabId);
-        remaining.splice(nextIndex, 0, drag.tabId);
-        drag.orderedIds = remaining;
+        const remainingUnits = drag.units.filter(u => u !== drag.unit);
+        remainingUnits.splice(nextUnitIndex, 0, drag.unit);
+        drag.units = remainingUnits;
+        drag.orderedIds = drag.units.flatMap(u => u.tabIds);
         applyDomTabOrder(drag.orderedIds);
-        drag.currentIndex = nextIndex;
-        animateSiblingSlide(beforeLefts, drag.el);
+        drag.currentUnitIndex = nextUnitIndex;
+        animateSiblingSlide(beforeLefts, drag.elsSet);
 
-        // Refresh dragged element's base layout left after order change so it stays glued under cursor
-        drag.el.style.transform = '';
-        drag.layoutLeft = drag.el.getBoundingClientRect().left;
+        // Refresh dragged unit's base layout left after order change so it stays glued under cursor
+        for (const node of drag.els) node.style.transform = '';
+        drag.layoutLeft = (drag.els[0] || drag.el).getBoundingClientRect().left;
       }
     }
 
@@ -2385,9 +2714,18 @@
 
     if (drag.willDetach) {
       const pullY = Math.max(-5, Math.min(7, dy * 0.14));
-      drag.el.style.transform = `translate(${drag.translateX.toFixed(2)}px, ${pullY.toFixed(2)}px) scale(0.95)`;
+      for (const node of drag.els) {
+        if (drag.els.length === 1 || node === drag.el) {
+          node.style.transform = `translate(${drag.translateX.toFixed(2)}px, ${pullY.toFixed(2)}px) scale(0.95)`;
+        } else {
+          node.style.transform = '';
+        }
+      }
     } else {
-      drag.el.style.transform = `translateX(${drag.translateX.toFixed(2)}px)`;
+      const tx = `translateX(${drag.translateX.toFixed(2)}px)`;
+      for (const node of drag.els) {
+        node.style.transform = tx;
+      }
     }
   });
 
@@ -2735,7 +3073,7 @@
         editingUrl = true;
         urlInput.value = picked.displayUrl;
         omniboxUserTyped = picked.displayUrl;
-        urlInput.focus();
+        urlInput.focus({ preventScroll: true });
         const end = picked.displayUrl.length;
         urlInput.setSelectionRange(end, end);
         requestOmniboxSuggestions(picked.displayUrl, { allowInline: false, caretAtEnd: true });
@@ -2776,6 +3114,11 @@
     activeTabSecurity?.classList.toggle('popover-open', open);
     activeTabSecurity?.setAttribute('aria-expanded', String(open));
   });
+  void listen('bookmark-popover-visibility', event => {
+    const open = Boolean(event.payload);
+    activeTabBookmark?.classList.toggle('popover-open', open);
+    activeTabBookmark?.setAttribute('aria-expanded', String(open));
+  });
   void listen('omnibox-visibility', event => {
     const open = Boolean(event.payload);
     if (!open) {
@@ -2789,7 +3132,7 @@
     editingUrl = true;
     urlInput.value = text;
     omniboxUserTyped = text;
-    urlInput.focus();
+    urlInput.focus({ preventScroll: true });
     const end = text.length;
     urlInput.setSelectionRange(end, end);
     requestOmniboxSuggestions(text, { allowInline: false, caretAtEnd: true });
@@ -2920,19 +3263,71 @@
 
   const BM_GLOBE_SVG =
     '<svg width="11.5" height="11.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"></circle><line x1="3.6" y1="9" x2="20.4" y2="9"></line><line x1="3.6" y1="15" x2="20.4" y2="15"></line><path d="M11.5 3a17 17 0 0 0 0 18"></path><path d="M12.5 3a17 17 0 0 1 0 18"></path></svg>';
+  const BM_FOLDER_SVG =
+    '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg>';
+  const BM_CHEVRON_SVG =
+    '<svg class="bm-bar-folder-chevron" width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"></polyline></svg>';
 
-  function renderBookmarksBarEntries(entries) {
+  function renderBookmarksBarEntries(entries, folders = []) {
     if (!bookmarksBar) return;
     bookmarksBar.replaceChildren();
-    const list = Array.isArray(entries) ? entries.slice(0, 24) : [];
-    if (list.length === 0) {
+    const list = Array.isArray(entries) ? entries : [];
+    const folderSet = new Set();
+    for (const f of Array.isArray(folders) ? folders : []) {
+      const top = String(f || '').split('/')[0]?.trim();
+      if (top && top !== 'Bookmarks') folderSet.add(top);
+    }
+    for (const bm of list) {
+      const top = String(bm?.folder || 'Bookmarks').split('/')[0]?.trim();
+      if (top && top !== 'Bookmarks') folderSet.add(top);
+    }
+    const topFolders = Array.from(folderSet).sort((a, b) => a.localeCompare(b));
+    const rootBookmarks = list.filter(bm => !bm?.folder || bm.folder === 'Bookmarks').slice(0, 24);
+
+    if (topFolders.length === 0 && rootBookmarks.length === 0) {
       const empty = document.createElement('span');
       empty.className = 'bm-bar-empty';
       empty.textContent = 'No bookmarks yet — press ⌘D to bookmark a page';
       bookmarksBar.appendChild(empty);
       return;
     }
-    for (const bm of list) {
+
+    for (const folderName of topFolders) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'bm-bar-item is-folder';
+      btn.title = `${folderName} folder`;
+      const icon = document.createElement('span');
+      icon.className = 'bm-bar-icon';
+      icon.setAttribute('aria-hidden', 'true');
+      icon.innerHTML = BM_FOLDER_SVG;
+      const lbl = document.createElement('span');
+      lbl.className = 'bm-bar-label';
+      lbl.textContent = folderName;
+      btn.append(icon, lbl);
+      btn.insertAdjacentHTML('beforeend', BM_CHEVRON_SVG);
+      btn.addEventListener('click', () => {
+        const rect = btn.getBoundingClientRect();
+        void invoke('chrome_show_bookmark_folder_menu', {
+          folder: folderName,
+          anchorX: rect.left,
+        })
+          .then(snap => {
+            if (snap) renderState(snap);
+          })
+          .catch(err => console.error(err));
+      });
+      bookmarksBar.appendChild(btn);
+    }
+
+    if (topFolders.length > 0 && rootBookmarks.length > 0) {
+      const sep = document.createElement('span');
+      sep.className = 'bm-bar-sep';
+      sep.setAttribute('aria-hidden', 'true');
+      bookmarksBar.appendChild(sep);
+    }
+
+    for (const bm of rootBookmarks) {
       if (!bm || !bm.url) continue;
       const btn = document.createElement('button');
       btn.type = 'button';
@@ -2979,7 +3374,7 @@
     if (!bookmarksBar || !bookmarksBarVisible) return;
     bookmarksBarLoaded = true;
     void invoke('chrome_get_bookmarks')
-      .then(res => renderBookmarksBarEntries(res?.entries || res || []))
+      .then(res => renderBookmarksBarEntries(res?.entries || res || [], res?.folders || []))
       .catch(() => {});
   }
 
@@ -3041,7 +3436,7 @@
       justFocusedUrl = false;
       setActiveTabEditingClass(true, true);
       updateUrlWindowDragZone();
-      urlInput.focus();
+      urlInput.focus({ preventScroll: true });
       urlInput.value = cleanText;
       urlInput.setSelectionRange(cleanText.length, cleanText.length);
       ensureUrlCaretVisible(cleanText.length);
@@ -3109,15 +3504,92 @@
   window.addEventListener('dragend', clearTextDropTargets);
   window.addEventListener('blur', clearTextDropTargets);
 
+  let hoverCardVisible = false;
+  let hoverCardTabId = null;
+  let hoverCardTimer = null;
+
+  function cancelHoverCardTimer() {
+    if (hoverCardTimer !== null) {
+      clearTimeout(hoverCardTimer);
+      hoverCardTimer = null;
+    }
+  }
+
+  function hideHoverCardNow() {
+    cancelHoverCardTimer();
+    hoverCardTabId = null;
+    if (hoverCardVisible) {
+      hoverCardVisible = false;
+      void invoke('chrome_hide_tab_hover_card').catch(() => {});
+    }
+  }
+
+  void listen('tab-hover-card-visibility', event => {
+    hoverCardVisible = Boolean(event?.payload);
+    if (!hoverCardVisible) hoverCardTabId = null;
+  });
+
+  tabStrip?.addEventListener('pointerover', e => {
+    const pill = e.target?.closest?.('.tab-pill[data-tab-id]');
+    if (!pill || tabDrag || editingUrl) return;
+    const tid = pill.dataset.tabId;
+    if (!tid) return;
+    if (tid === hoverCardTabId && hoverCardVisible) {
+      cancelHoverCardTimer();
+      void invoke('chrome_tab_hover_card_hover', { source: 'pill', hovered: true }).catch(() => {});
+      return;
+    }
+    cancelHoverCardTimer();
+    const delay = hoverCardVisible ? 0 : 220;
+    hoverCardTimer = setTimeout(() => {
+      hoverCardTimer = null;
+      if (tabDrag || editingUrl || !pill.isConnected) return;
+      const rect = pill.getBoundingClientRect();
+      hoverCardTabId = tid;
+      void invoke('chrome_show_tab_hover_card', {
+        tabId: tid,
+        anchorX: rect.left,
+        anchorW: rect.width,
+      }).catch(() => {});
+    }, delay);
+  });
+
+  tabStrip?.addEventListener('pointerout', e => {
+    const fromPill = e.target?.closest?.('.tab-pill[data-tab-id]');
+    if (!fromPill) return;
+    const toPill = e.relatedTarget?.closest?.('.tab-pill[data-tab-id]');
+    if (toPill === fromPill) return;
+    if (!toPill) {
+      cancelHoverCardTimer();
+      void invoke('chrome_tab_hover_card_hover', { source: 'pill', hovered: false }).catch(() => {});
+    }
+  });
+
+  tabStrip?.addEventListener('mouseleave', () => {
+    cancelHoverCardTimer();
+    void invoke('chrome_tab_hover_card_hover', { source: 'pill', hovered: false }).catch(() => {});
+  });
+
+  tabStrip?.addEventListener('pointerdown', () => {
+    hideHoverCardNow();
+  }, { capture: true });
+
+  tabStrip?.addEventListener('contextmenu', () => {
+    hideHoverCardNow();
+  }, { capture: true });
+
   const menuUpdateDot = document.getElementById('menuUpdateDot');
   function syncMenuUpdateDot(snap) {
     if (!menuUpdateDot) return;
-    const hasUpdate = snap?.status === 'available';
+    const isReady = snap?.status === 'ready';
+    const hasUpdate = snap?.status === 'available' || isReady;
     menuUpdateDot.hidden = !hasUpdate;
     if (menuBtn) {
-      menuBtn.title = hasUpdate
-        ? `Menu — Update v${snap.latestVersion || ''} available`
-        : 'Menu';
+      menuBtn.title = isReady
+        ? `Menu — Restart to update to v${snap.latestVersion || ''}`
+        : hasUpdate
+          ? `Menu — Update v${snap.latestVersion || ''} available`
+          : 'Menu';
     }
   }
   void listen('updater-state-changed', event => syncMenuUpdateDot(event.payload));

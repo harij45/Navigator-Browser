@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Site Permission</title>
+  <link rel="stylesheet" href="styles/tokens.css" />
+  <link rel="stylesheet" href="styles/popovers.css" />
+  <link rel="stylesheet" href="styles/overrides.css" />
+  <link rel="stylesheet" href="styles/light-theme.css" />
+  <script src="lib/theme.js"></script>
+</head>
+<body class="perm-pop-body">
+  <div class="perm-pop-shell" id="permPopShell" role="dialog" aria-modal="true" aria-labelledby="permPopTitle" aria-describedby="permPopSub">
+    <div class="perm-pop-header">
+      <div class="perm-pop-icon" id="permPopIcon" aria-hidden="true"></div>
+      <div class="perm-pop-copy">
+        <div class="perm-pop-title" id="permPopTitle"></div>
+        <div class="perm-pop-sub-row" id="permPopSub">
+          <span class="perm-pop-sub-icon" id="permPopSubIcon" aria-hidden="true"></span>
+          <span class="perm-pop-sub-text" id="permPopSubText"></span>
+        </div>
+      </div>
+      <button type="button" class="perm-pop-close" id="permPopClose" title="Dismiss (Esc)" aria-label="Dismiss">
+        <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true">
+          <line x1="18" y1="6" x2="6" y2="18"></line>
+          <line x1="6" y1="6" x2="18" y2="18"></line>
+        </svg>
+      </button>
+    </div>
+
+    <div class="perm-pop-divider" aria-hidden="true"></div>
+
+    <div class="perm-pop-footer">
+      <div class="perm-pop-note" id="permPopNote">Manage anytime from the lock icon or Settings.</div>
+      <div class="perm-pop-actions">
+        <button type="button" class="perm-pop-btn perm-pop-btn-secondary" id="permDenyBtn">Deny</button>
+        <button type="button" class="perm-pop-btn perm-pop-btn-secondary" id="permOnceBtn">Allow Once</button>
+        <button type="button" class="perm-pop-btn perm-pop-btn-primary" id="permAlwaysBtn">Always Allow</button>
+      </div>
+    </div>
+  </div>
+  <script src="lib/wb-utils.js"></script>
+  <script src="permission-popover.js"></script>
+</body>
+</html>

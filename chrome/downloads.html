@@ -5,52 +5,160 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Downloads</title>
   <link rel="stylesheet" href="styles/tokens.css" />
-  <link rel="stylesheet" href="styles/chrome-bar.css" />
-  <link rel="stylesheet" href="styles/popovers.css" />
-  <link rel="stylesheet" href="styles/pages.css" />
-  <link rel="stylesheet" href="styles/overrides.css" />
-  <link rel="stylesheet" href="styles/light-theme.css" />
+  <link rel="stylesheet" href="styles/downloads.css" />
   <script src="lib/theme.js"></script>
 </head>
-<body class="dl-win-body">
-  <div class="dl-win-shell">
-    <header class="dl-win-header" id="dlWinHeader" data-tauri-drag-region>
-      <div class="dl-win-title-group" data-tauri-drag-region>
-        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
-          <polyline points="7 10 12 15 17 10"></polyline>
-          <line x1="12" y1="15" x2="12" y2="3"></line>
-        </svg>
-        <h1 class="dl-win-title" data-tauri-drag-region>Downloads</h1>
-        <span class="dl-win-count" id="dlCountBadge">0</span>
+<body class="dl-body">
+  <div class="dl-shell">
+    <!-- 1. Toolbar -->
+    <header class="dl-toolbar" id="dlToolbar" data-tauri-drag-region>
+      <div class="dl-toolbar-left" data-tauri-drag-region>
+        <h1 class="dl-title" data-tauri-drag-region>Downloads</h1>
+        <span class="dl-status-text" id="dlStatusText" data-tauri-drag-region>0 items</span>
       </div>
 
-      <div class="dl-win-drag-gap" data-tauri-drag-region></div>
+      <div class="dl-toolbar-spacer" data-tauri-drag-region></div>
 
-      <div class="dl-win-tools">
-        <div class="dl-win-search-wrap">
-          <svg class="dl-win-search-icon" width="12.5" height="12.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
-            <circle cx="11" cy="11" r="8"></circle>
-            <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
-          </svg>
-          <input type="search" id="dlSearchInput" class="dl-win-search" placeholder="Filter downloads…" spellcheck="false" autocomplete="off" aria-label="Filter downloads" />
+      <div class="dl-toolbar-controls">
+        <div class="dl-segmented" role="group" aria-label="Filter downloads by status" id="dlFilterGroup">
+          <button type="button" class="dl-seg-btn is-active" data-filter="all">All</button>
+          <button type="button" class="dl-seg-btn" data-filter="active">Active</button>
+          <button type="button" class="dl-seg-btn" data-filter="completed">Completed</button>
+          <button type="button" class="dl-seg-btn" data-filter="failed">Failed</button>
         </div>
-        <button type="button" class="dl-header-btn" id="dlOpenFolderBtn" title="Open Downloads folder in Finder">Open Folder</button>
-        <button type="button" class="dl-header-btn" id="dlClearBtn" title="Clear completed and failed downloads">Clear</button>
+
+        <button type="button" class="dl-tool-btn" id="dlOpenFolderBtn" title="Open Downloads folder in Finder">Open folder</button>
+
+        <div class="dl-overflow-wrap">
+          <button type="button" class="dl-tool-btn dl-icon-btn" id="dlOverflowBtn" aria-haspopup="menu" aria-expanded="false" aria-label="More actions" title="More actions">
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+              <circle cx="3" cy="8" r="1.4"></circle>
+              <circle cx="8" cy="8" r="1.4"></circle>
+              <circle cx="13" cy="8" r="1.4"></circle>
+            </svg>
+          </button>
+          <div class="dl-menu" id="dlOverflowMenu" role="menu" hidden>
+            <button type="button" class="dl-menu-item" role="menuitem" id="dlClearItem">Clear completed</button>
+            <button type="button" class="dl-menu-item" role="menuitem" id="dlMenuOpenFolder">Show Downloads in Finder</button>
+          </div>
+        </div>
       </div>
     </header>
 
-    <div class="dl-win-subbar" id="dlSubbar">
-      <span class="dl-win-dir" id="dlFolderLabel">~/Downloads</span>
-      <span class="dl-win-shortcut">Shortcut: <kbd>⌘J</kbd></span>
+    <!-- 2. Main Workspace: Table + Inspector -->
+    <div class="dl-workspace">
+      <section class="dl-table-pane" aria-label="Downloads list">
+        <div class="dl-filter-bar">
+          <div class="dl-filter-input-wrap">
+            <svg class="dl-filter-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
+              <circle cx="11" cy="11" r="8"></circle>
+              <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+            </svg>
+            <input type="search" id="dlSearchInput" class="dl-filter-input" placeholder="Filter downloads (⌘F)" spellcheck="false" autocomplete="off" aria-label="Filter downloads" />
+          </div>
+          <span class="dl-table-meta" id="dlTableMeta">0 items</span>
+          <span class="dl-shortcut-hint">⌘J</span>
+        </div>
+
+        <div class="dl-table-head" id="dlTableHead" role="row">
+          <button type="button" class="dl-col-btn is-left" data-sort="name">Name</button>
+          <button type="button" class="dl-col-btn is-right" data-sort="size">Size</button>
+          <button type="button" class="dl-col-btn is-left" data-sort="status">Status</button>
+          <button type="button" class="dl-col-btn is-right is-sorted" data-sort="date">Date</button>
+        </div>
+
+        <div class="dl-table-body" id="dlList" role="grid" tabindex="0" aria-label="Downloads">
+          <div class="dl-empty" id="dlEmptyState" hidden>
+            <div class="dl-empty-title">No downloads yet</div>
+            <div class="dl-empty-sub">Files you download in Navigator appear here.</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Inspector Side Panel -->
+      <aside class="dl-inspector" id="dlInspector" aria-label="Selected download details">
+        <div class="dl-inspector-empty" id="dlInspEmpty">
+          Select a download to inspect its details and actions.
+        </div>
+
+        <div class="dl-inspector-content" id="dlInspContent" hidden>
+          <div class="dl-insp-preview" id="dlInspPreview" hidden title="Double-click to open file">
+            <img class="dl-insp-preview-img" id="dlInspPreviewImg" alt="" />
+          </div>
+
+          <div class="dl-insp-header">
+            <div class="dl-insp-icon" id="dlInspIcon" aria-hidden="true"></div>
+            <div class="dl-insp-titles">
+              <h2 class="dl-insp-name" id="dlInspName">—</h2>
+              <div class="dl-insp-sub" id="dlInspHost">—</div>
+            </div>
+          </div>
+
+          <div class="dl-insp-progress" id="dlInspProgress" hidden>
+            <div class="dl-progress-track">
+              <div class="dl-progress-fill" id="dlInspProgressFill"></div>
+            </div>
+            <div class="dl-insp-progress-meta" id="dlInspProgressMeta"></div>
+          </div>
+
+          <div class="dl-insp-error" id="dlInspError" hidden></div>
+
+          <div class="dl-insp-actions" id="dlInspActions"></div>
+
+          <dl class="dl-insp-kv">
+            <div class="dl-kv-row">
+              <dt>Status</dt>
+              <dd id="dlInspStatus">—</dd>
+            </div>
+            <div class="dl-kv-row">
+              <dt>Size</dt>
+              <dd id="dlInspSize">—</dd>
+            </div>
+            <div class="dl-kv-row" id="dlInspSpeedRow" hidden>
+              <dt>Speed</dt>
+              <dd id="dlInspSpeed">—</dd>
+            </div>
+            <div class="dl-kv-row">
+              <dt>Date</dt>
+              <dd id="dlInspDate">—</dd>
+            </div>
+            <div class="dl-kv-row is-stack">
+              <dt>Source</dt>
+              <dd class="is-mono" id="dlInspUrl">—</dd>
+            </div>
+            <div class="dl-kv-row is-stack" id="dlInspPathRow">
+              <dt>Saved to</dt>
+              <dd class="is-mono" id="dlInspPath">—</dd>
+            </div>
+          </dl>
+        </div>
+      </aside>
     </div>
 
-    <main class="dl-win-list" id="dlList">
-      <div class="dl-win-empty" id="dlEmptyState" hidden>
-        <div class="dl-win-empty-title">No downloads yet</div>
-        <div class="dl-win-empty-sub">Files you download in Navigator appear here.</div>
+    <!-- 3. Finder-style Footer Status Bar -->
+    <footer class="dl-footer" aria-label="Save location and summary">
+      <button type="button" class="dl-footer-path" id="dlFooterFolderBtn" title="Show Downloads folder in Finder">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
+        </svg>
+        <span id="dlFooterFolderText">Saving to ~/Downloads</span>
+      </button>
+      <span class="dl-footer-summary" id="dlFooterSummary">0 items</span>
+    </footer>
+
+    <!-- Confirm Modal -->
+    <div class="dl-modal-backdrop" id="dlConfirmBackdrop" hidden>
+      <div class="dl-modal" role="dialog" aria-modal="true" aria-labelledby="dlConfirmTitle">
+        <h3 class="dl-modal-title" id="dlConfirmTitle">Move file to Trash?</h3>
+        <p class="dl-modal-body" id="dlConfirmBody"></p>
+        <div class="dl-modal-actions">
+          <button type="button" class="dl-action-btn" id="dlConfirmCancel">Cancel</button>
+          <button type="button" class="dl-action-btn is-danger-solid" id="dlConfirmOk">Move to Trash</button>
+        </div>
       </div>
-    </main>
+    </div>
+
+    <div class="dl-toast" id="dlToast" role="status" aria-live="polite" hidden></div>
   </div>
   <script src="downloads.js"></script>
 </body>

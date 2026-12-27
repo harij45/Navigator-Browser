@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 pub const HOME_BG_MAX_BYTES: u64 = 25 * 1024 * 1024;
+pub const MAX_HOME_SHORTCUTS: usize = 6;
 const HOME_BG_STEM: &str = "home-background";
 const HOME_BG_EXTS: &[&str] = &[
     "png", "jpg", "jpeg", "webp", "gif", "avif", "bmp", "tif", "tiff", "heic", "heif",
@@ -11,19 +12,23 @@ const HOME_BG_EXTS: &[&str] = &[
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default, rename_all = "camelCase")]
 pub struct PermissionSettings {
-    pub camera: String,        // "deny" | "ask"
-    pub microphone: String,    // "deny" | "ask"
-    pub location: String,      // "deny" | "ask"
-    pub notifications: String, // "deny" | "ask"
+    pub camera: String,        // "ask" | "deny"
+    pub microphone: String,    // "ask" | "deny"
+    pub location: String,      // "ask" | "deny"
+    pub notifications: String, // "ask" | "deny"
+    /// Tracks one-time migration from the legacy "deny" default to "ask".
+    #[serde(default)]
+    pub default_ask_migrated: bool,
 }
 
 impl Default for PermissionSettings {
     fn default() -> Self {
         Self {
-            camera: "deny".to_string(),
-            microphone: "deny".to_string(),
-            location: "deny".to_string(),
-            notifications: "deny".to_string(),
+            camera: "ask".to_string(),
+            microphone: "ask".to_string(),
+            location: "ask".to_string(),
+            notifications: "ask".to_string(),
+            default_ask_migrated: true,
         }
     }
 }
@@ -123,6 +128,92 @@ impl Default for DownloadSettings {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct HomeShortcut {
+    pub id: String,
+    pub title: String,
+    pub url: String,
+}
+
+impl Default for HomeShortcut {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            title: String::new(),
+            url: String::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct HomeWidgetSettings {
+    pub show_shortcuts: bool,
+    pub show_time: bool,
+    pub show_date: bool,
+    pub shortcuts: Vec<HomeShortcut>,
+}
+
+impl Default for HomeWidgetSettings {
+    fn default() -> Self {
+        Self {
+            show_shortcuts: false,
+            show_time: false,
+            show_date: false,
+            shortcuts: Vec::new(),
+        }
+    }
+}
+
+impl HomeWidgetSettings {
+    pub fn sanitize(&mut self) {
+        let mut seen_ids = std::collections::HashSet::new();
+        let mut clean = Vec::new();
+        for (idx, item) in self.shortcuts.iter().enumerate() {
+            let raw_url = item.url.trim();
+            if raw_url.is_empty() {
+                continue;
+            }
+            let candidate = if raw_url.contains("://") {
+                raw_url.to_string()
+            } else {
+                format!("https://{raw_url}")
+            };
+            let Ok(parsed) = url::Url::parse(&candidate) else {
+                continue;
+            };
+            if !matches!(parsed.scheme(), "http" | "https") {
+                continue;
+            }
+            let Some(host) = parsed.host_str().filter(|h| !h.trim().is_empty()) else {
+                continue;
+            };
+            let normalized_url = parsed.to_string();
+            let raw_title: String = item.title.trim().chars().take(40).collect();
+            let title = if raw_title.is_empty() {
+                host.trim_start_matches("www.").chars().take(40).collect()
+            } else {
+                raw_title
+            };
+            let mut id: String = item.id.trim().chars().take(64).collect();
+            if id.is_empty() || !seen_ids.insert(id.clone()) {
+                id = format!("sc-{}-{}", idx + 1, uuid::Uuid::new_v4().simple());
+                seen_ids.insert(id.clone());
+            }
+            clean.push(HomeShortcut {
+                id,
+                title,
+                url: normalized_url,
+            });
+            if clean.len() >= MAX_HOME_SHORTCUTS {
+                break;
+            }
+        }
+        self.shortcuts = clean;
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default, rename_all = "camelCase")]
 pub struct BrowserSettings {
@@ -159,11 +250,13 @@ pub struct BrowserSettings {
     pub show_bookmarks_bar: bool,
     pub home_background_image: String, // stored filename inside data_dir ("" => none)
     pub home_background_name: String,  // original display filename ("" => none)
+    pub home_widgets: HomeWidgetSettings,
 
     // 7. Privacy & Security
     pub content_blocker_enabled: bool,
     pub content_blocker_allowlist: Vec<String>,
     pub https_only_mode: bool,
+    pub safe_browsing_enabled: bool,
 
     // 8. Updates
     pub update_repo: String, // "owner/repo" on GitHub Releases
@@ -193,9 +286,11 @@ impl Default for BrowserSettings {
             show_bookmarks_bar: false,
             home_background_image: String::new(),
             home_background_name: String::new(),
+            home_widgets: HomeWidgetSettings::default(),
             content_blocker_enabled: true,
             content_blocker_allowlist: Vec::new(),
             https_only_mode: false,
+            safe_browsing_enabled: true,
             update_repo: String::new(),
         }
     }
@@ -216,10 +311,10 @@ impl BrowserSettings {
         self.default_zoom = (self.default_zoom.clamp(0.75, 1.50) * 100.0).round() / 100.0;
 
         let norm_perm = |v: &str| -> String {
-            if v.eq_ignore_ascii_case("ask") {
-                "ask".to_string()
-            } else {
+            if v.eq_ignore_ascii_case("deny") {
                 "deny".to_string()
+            } else {
+                "ask".to_string()
             }
         };
         self.permissions.camera = norm_perm(&self.permissions.camera);
@@ -291,6 +386,7 @@ impl BrowserSettings {
                 .take(256)
                 .collect()
         };
+        self.home_widgets.sanitize();
         self.update_repo = crate::updater::sanitize_github_repo(&self.update_repo);
     }
 
@@ -429,7 +525,25 @@ pub fn load_browser_settings(data_dir: &Path) -> BrowserSettings {
         return BrowserSettings::default();
     };
     let mut parsed: BrowserSettings = serde_json::from_str(&raw).unwrap_or_default();
+    let had_migration_flag = serde_json::from_str::<serde_json::Value>(&raw)
+        .ok()
+        .and_then(|v| v.get("permissions").and_then(|p| p.get("defaultAskMigrated")).cloned())
+        .is_some();
     parsed.sanitize();
+    if !had_migration_flag {
+        if parsed.permissions.camera == "deny"
+            && parsed.permissions.microphone == "deny"
+            && parsed.permissions.location == "deny"
+            && parsed.permissions.notifications == "deny"
+        {
+            parsed.permissions.camera = "ask".to_string();
+            parsed.permissions.microphone = "ask".to_string();
+            parsed.permissions.location = "ask".to_string();
+            parsed.permissions.notifications = "ask".to_string();
+        }
+        parsed.permissions.default_ask_migrated = true;
+        let _ = save_browser_settings(data_dir, &parsed);
+    }
     parsed
 }
 
@@ -464,10 +578,10 @@ mod tests {
         assert_eq!(s.user_agent_mode, "safari");
         assert_eq!(s.default_zoom, 1.0);
         assert!(s.allow_pip_and_fullscreen);
-        assert_eq!(s.permissions.camera, "deny");
-        assert_eq!(s.permissions.microphone, "deny");
-        assert_eq!(s.permissions.location, "deny");
-        assert_eq!(s.permissions.notifications, "deny");
+        assert_eq!(s.permissions.camera, "ask");
+        assert_eq!(s.permissions.microphone, "ask");
+        assert_eq!(s.permissions.location, "ask");
+        assert_eq!(s.permissions.notifications, "ask");
         assert_eq!(s.max_alive_webviews, 5);
         assert!(s.suspend_hidden_browser);
         assert!(s.pause_media_on_blur);
@@ -475,15 +589,95 @@ mod tests {
         s.search_engine = "unknown".to_string();
         s.default_zoom = 4.0;
         s.max_alive_webviews = 99;
-        s.permissions.camera = "ASK".to_string();
+        s.permissions.camera = "DENY".to_string();
         s.permissions.location = "invalid".to_string();
         s.sanitize();
 
         assert_eq!(s.search_engine, "duckduckgo");
         assert_eq!(s.default_zoom, 1.5);
         assert_eq!(s.max_alive_webviews, 12);
-        assert_eq!(s.permissions.camera, "ask");
-        assert_eq!(s.permissions.location, "deny");
+        assert_eq!(s.permissions.camera, "deny");
+        assert_eq!(s.permissions.location, "ask");
+    }
+
+    #[test]
+    fn legacy_all_deny_permissions_migrate_once_to_ask() {
+        let dir = std::env::temp_dir().join(format!("wb-perm-mig-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let legacy_json = r#"{
+            "permissions": {
+                "camera": "deny",
+                "microphone": "deny",
+                "location": "deny",
+                "notifications": "deny"
+            }
+        }"#;
+        std::fs::write(settings_file_path(&dir), legacy_json).unwrap();
+
+        let loaded = load_browser_settings(&dir);
+        assert_eq!(loaded.permissions.camera, "ask");
+        assert_eq!(loaded.permissions.microphone, "ask");
+        assert_eq!(loaded.permissions.location, "ask");
+        assert_eq!(loaded.permissions.notifications, "ask");
+        assert!(loaded.permissions.default_ask_migrated);
+
+        // Once migrated, explicitly setting all to "deny" persists across reloads.
+        let mut explicit_deny = loaded;
+        explicit_deny.permissions.camera = "deny".to_string();
+        explicit_deny.permissions.microphone = "deny".to_string();
+        explicit_deny.permissions.location = "deny".to_string();
+        explicit_deny.permissions.notifications = "deny".to_string();
+        save_browser_settings(&dir, &explicit_deny).unwrap();
+
+        let reloaded = load_browser_settings(&dir);
+        assert_eq!(reloaded.permissions.camera, "deny");
+        assert_eq!(reloaded.permissions.microphone, "deny");
+        assert_eq!(reloaded.permissions.location, "deny");
+        assert_eq!(reloaded.permissions.notifications, "deny");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn home_widgets_default_off_and_sanitize_shortcuts() {
+        let mut s = BrowserSettings::default();
+        assert!(!s.home_widgets.show_shortcuts);
+        assert!(!s.home_widgets.show_time);
+        assert!(!s.home_widgets.show_date);
+        assert!(s.home_widgets.shortcuts.is_empty());
+
+        s.home_widgets.show_shortcuts = true;
+        s.home_widgets.show_time = true;
+        s.home_widgets.shortcuts = vec![
+            HomeShortcut {
+                id: "s1".to_string(),
+                title: "  GitHub  ".to_string(),
+                url: "github.com".to_string(),
+            },
+            HomeShortcut {
+                id: "bad-js".to_string(),
+                title: "XSS".to_string(),
+                url: "javascript:alert(1)".to_string(),
+            },
+            HomeShortcut {
+                id: "".to_string(),
+                title: "".to_string(),
+                url: "https://www.wikipedia.org/".to_string(),
+            },
+            HomeShortcut { id: "s3".into(), title: "A".into(), url: "https://a.example".into() },
+            HomeShortcut { id: "s4".into(), title: "B".into(), url: "https://b.example".into() },
+            HomeShortcut { id: "s5".into(), title: "C".into(), url: "https://c.example".into() },
+            HomeShortcut { id: "s6".into(), title: "D".into(), url: "https://d.example".into() },
+            HomeShortcut { id: "s7-overflow".into(), title: "E".into(), url: "https://e.example".into() },
+        ];
+        s.sanitize();
+
+        assert_eq!(s.home_widgets.shortcuts.len(), MAX_HOME_SHORTCUTS);
+        assert_eq!(s.home_widgets.shortcuts[0].title, "GitHub");
+        assert_eq!(s.home_widgets.shortcuts[0].url, "https://github.com/");
+        assert_eq!(s.home_widgets.shortcuts[1].title, "wikipedia.org");
+        assert!(!s.home_widgets.shortcuts[1].id.is_empty());
+        assert!(s.home_widgets.shortcuts.iter().all(|sc| sc.id != "bad-js" && sc.id != "s7-overflow"));
     }
 
     #[test]

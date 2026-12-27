@@ -404,6 +404,15 @@
           host.style.right = Math.max(8, Math.round(window.innerWidth - rect.right + 14)) + 'px';
         }
 
+        let repositionRaf = null;
+        function scheduleReposition() {
+          if (repositionRaf !== null) return;
+          repositionRaf = requestAnimationFrame(() => {
+            repositionRaf = null;
+            reposition();
+          });
+        }
+
         const onDocClick = (ev) => {
           if (menuOpen && !host.contains(ev.target)) {
             setMenuOpen(false);
@@ -412,13 +421,13 @@
         const onElMove = () => wakePill();
         let ro = null;
         try {
-          ro = new ResizeObserver(reposition);
+          ro = new ResizeObserver(scheduleReposition);
           ro.observe(el);
         } catch {}
-        window.addEventListener('resize', reposition, { passive: true });
-        window.addEventListener('scroll', reposition, { passive: true, capture: true });
-        document.addEventListener('fullscreenchange', reposition);
-        document.addEventListener('webkitfullscreenchange', reposition);
+        window.addEventListener('resize', scheduleReposition, { passive: true });
+        window.addEventListener('scroll', scheduleReposition, { passive: true, capture: true });
+        document.addEventListener('fullscreenchange', scheduleReposition);
+        document.addEventListener('webkitfullscreenchange', scheduleReposition);
         document.addEventListener('click', onDocClick, true);
         el.addEventListener('pointermove', onElMove, { passive: true });
         const checkAliveInterval = setInterval(() => {
@@ -432,12 +441,16 @@
         remuxTrackUiMap.set(el, {
           cleanup() {
             if (idleTimer) clearTimeout(idleTimer);
+            if (repositionRaf !== null) {
+              cancelAnimationFrame(repositionRaf);
+              repositionRaf = null;
+            }
             clearInterval(checkAliveInterval);
             try { if (ro) ro.disconnect(); } catch {}
-            window.removeEventListener('resize', reposition);
-            window.removeEventListener('scroll', reposition, true);
-            document.removeEventListener('fullscreenchange', reposition);
-            document.removeEventListener('webkitfullscreenchange', reposition);
+            window.removeEventListener('resize', scheduleReposition);
+            window.removeEventListener('scroll', scheduleReposition, true);
+            document.removeEventListener('fullscreenchange', scheduleReposition);
+            document.removeEventListener('webkitfullscreenchange', scheduleReposition);
             document.removeEventListener('click', onDocClick, true);
             el.removeEventListener('pointermove', onElMove);
             try { host.remove(); } catch {}

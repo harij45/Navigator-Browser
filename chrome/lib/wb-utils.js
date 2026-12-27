@@ -154,6 +154,170 @@
     return i;
   }
 
+  function computeUrlWindowDragZone({ formWidth, textWidth, leadingPad, rightActionsWidth }) {
+    const fw = Number(formWidth) || 0;
+    if (fw <= 0) return null;
+    const pad = Math.max(0, Number(leadingPad) || 0);
+    const zoneRight = Math.max(0, Number(rightActionsWidth) || 0) + 4;
+    const contentRight = fw - zoneRight;
+    const innerWidth = contentRight - pad;
+    if (innerWidth < 16) return null;
+
+    const tw = Math.max(0, Number(textWidth) || 0);
+    const gap = Math.round(Math.min(24, Math.max(6, innerWidth * 0.08)));
+    const idealLeft = Math.ceil(pad + tw + gap);
+
+    // Adapt the right-hand window-drag zone to the active pill's available width
+    // so narrow pills or long URLs keep a usable window-drag handle while the
+    // left side (favicon + start of URL) remains a tab-drag target.
+    const minDragWidth = Math.min(64, Math.max(20, Math.round(innerWidth * 0.48)));
+    const minTabTextWidth = Math.min(44, Math.max(8, Math.round(innerWidth * 0.34)));
+    const fallbackLeft = Math.max(pad + minTabTextWidth, contentRight - minDragWidth);
+    const zoneLeft = Math.min(idealLeft, fallbackLeft);
+    const availWidth = contentRight - zoneLeft;
+    if (availWidth < 14) return null;
+
+    return {
+      left: zoneLeft,
+      right: zoneRight,
+      width: availWidth,
+    };
+  }
+
+  function formatHomeClockLine(date, options = {}) {
+    const { showTime = false, showDate = false, locale = undefined } = options;
+    if (!showTime && !showDate) return '';
+    const d = date instanceof Date ? date : new Date(date);
+    if (Number.isNaN(d.getTime())) return '';
+
+    const parts = [];
+    if (showTime) {
+      try {
+        parts.push(
+          new Intl.DateTimeFormat(locale, {
+            hour: 'numeric',
+            minute: '2-digit',
+          }).format(d)
+        );
+      } catch {
+        const hh = String(d.getHours()).padStart(2, '0');
+        const mm = String(d.getMinutes()).padStart(2, '0');
+        parts.push(`${hh}:${mm}`);
+      }
+    }
+    if (showDate) {
+      try {
+        parts.push(
+          new Intl.DateTimeFormat(locale, {
+            weekday: 'long',
+            day: 'numeric',
+            month: 'long',
+          }).format(d)
+        );
+      } catch {
+        parts.push(d.toDateString());
+      }
+    }
+    return parts.join(' · ');
+  }
+
+  function normalizeShortcutUrl(raw) {
+    const trimmed = String(raw || '').trim();
+    if (!trimmed) return '';
+    const candidate = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(trimmed)
+      ? trimmed
+      : `https://${trimmed}`;
+    try {
+      const parsed = new URL(candidate);
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
+      if (!parsed.hostname || !parsed.hostname.includes('.') && parsed.hostname !== 'localhost') {
+        return '';
+      }
+      return parsed.toString();
+    } catch {
+      return '';
+    }
+  }
+
+  function defaultShortcutTitle(rawUrl) {
+    try {
+      const u = new URL(rawUrl);
+      const host = u.hostname.replace(/^www\./i, '');
+      const seg = host.split('.')[0] || host;
+      return seg ? seg.charAt(0).toUpperCase() + seg.slice(1) : host;
+    } catch {
+      return String(rawUrl || '').trim();
+    }
+  }
+
+  function reorderList(items, fromIndex, toIndex) {
+    if (!Array.isArray(items)) return [];
+    const from = Number(fromIndex);
+    const to = Number(toIndex);
+    if (
+      !Number.isInteger(from) ||
+      !Number.isInteger(to) ||
+      from < 0 ||
+      to < 0 ||
+      from >= items.length ||
+      to >= items.length ||
+      from === to
+    ) {
+      return items.slice();
+    }
+    const next = items.slice();
+    const [moved] = next.splice(from, 1);
+    next.splice(to, 0, moved);
+    return next;
+  }
+
+  /**
+   * Analyzes RGBA pixel data of an icon and returns true only when the icon is
+   * both transparent (cutout silhouette) and predominantly dark (e.g. GitHub's
+   * dark Octocat on a transparent background), so it needs a small light plate
+   * to stay visible on dark shortcut tiles. Colorful, bright, or opaque icons
+   * return false and are left untouched.
+   */
+  function analyzeIconNeedsLightPlate(rgbaData) {
+    if (!rgbaData || rgbaData.length < 4) return false;
+    const totalPixels = Math.floor(rgbaData.length / 4);
+    if (totalPixels === 0) return false;
+
+    let transparentCount = 0;
+    let visibleCount = 0;
+    let brightOrVividCount = 0;
+    let lumSum = 0;
+
+    for (let i = 0; i < totalPixels; i++) {
+      const idx = i * 4;
+      const a = rgbaData[idx + 3];
+      if (a < 128) transparentCount += 1;
+      if (a < 40) continue;
+
+      const r = rgbaData[idx] / 255;
+      const g = rgbaData[idx + 1] / 255;
+      const b = rgbaData[idx + 2] / 255;
+      const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+      const maxC = Math.max(r, g, b);
+      const minC = Math.min(r, g, b);
+      const chroma = maxC - minC;
+
+      visibleCount += 1;
+      lumSum += lum;
+      if (lum >= 0.34 || (maxC >= 0.45 && chroma >= 0.22)) {
+        brightOrVividCount += 1;
+      }
+    }
+
+    if (visibleCount === 0) return false;
+    const transparentRatio = transparentCount / totalPixels;
+    if (transparentRatio < 0.08) return false;
+
+    const meanLum = lumSum / visibleCount;
+    const brightOrVividRatio = brightOrVividCount / visibleCount;
+    return meanLum < 0.22 && brightOrVividRatio < 0.18;
+  }
+
   const api = {
     internalKindFromUrl,
     isWebTab,
@@ -164,6 +328,12 @@
     mergeOmniboxItems,
     findUrlWordBoundaryLeft,
     findUrlWordBoundaryRight,
+    computeUrlWindowDragZone,
+    formatHomeClockLine,
+    normalizeShortcutUrl,
+    defaultShortcutTitle,
+    reorderList,
+    analyzeIconNeedsLightPlate,
   };
 
   if (typeof module === 'object' && module.exports) {

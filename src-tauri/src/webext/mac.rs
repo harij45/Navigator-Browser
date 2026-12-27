@@ -25,7 +25,7 @@ use objc2_web_kit::{
     WKScriptMessage, WKScriptMessageHandler, WKUserContentController, WKWebView,
     WKWebViewConfiguration, WKWebsiteDataStore,
 };
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::process::ExitStatusExt;
@@ -2304,6 +2304,59 @@ impl NavigatorExtControllerDelegate {
     }
 }
 
+struct ExtPopupViewIvars {
+    locked_size: Cell<NSSize>,
+}
+
+define_class!(
+    #[unsafe(super(NSView))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "NavigatorExtPopupView"]
+    #[ivars = ExtPopupViewIvars]
+    struct NavigatorExtPopupView;
+
+    unsafe impl NSObjectProtocol for NavigatorExtPopupView {}
+
+    impl NavigatorExtPopupView {
+        #[unsafe(method(intrinsicContentSize))]
+        fn intrinsic_content_size(&self) -> NSSize {
+            self.ivars().locked_size.get()
+        }
+    }
+);
+
+impl NavigatorExtPopupView {
+    fn new_with_size(mtm: MainThreadMarker, size: NSSize) -> Retained<Self> {
+        let this = mtm.alloc::<Self>().set_ivars(ExtPopupViewIvars {
+            locked_size: Cell::new(size),
+        });
+        let frame = NSRect::new(NSPoint::new(0.0, 0.0), size);
+        unsafe { msg_send![super(this), initWithFrame: frame] }
+    }
+
+    unsafe fn set_locked_size(&self, size: NSSize) {
+        self.ivars().locked_size.set(size);
+        let _: () = msg_send![self, invalidateIntrinsicContentSize];
+    }
+}
+
+struct ActivePopupState {
+    popover: Retained<AnyObject>,
+    action: Retained<AnyObject>,
+    webview: Retained<WKWebView>,
+    canvas: Retained<NavigatorExtPopupView>,
+    view_controller: Retained<AnyObject>,
+    ext_id: Option<String>,
+    gen: u64,
+    alive: Arc<AtomicBool>,
+}
+
+impl Drop for ActivePopupState {
+    fn drop(&mut self) {
+        self.alive.store(false, Ordering::SeqCst);
+    }
+}
+
 struct ExtPopoverDelegateIvars;
 
 define_class!(
@@ -2316,32 +2369,45 @@ define_class!(
     unsafe impl NSObjectProtocol for NavigatorExtPopoverDelegate {}
 
     impl NavigatorExtPopoverDelegate {
-        /// Clears our strong reference once a popover closes, whether it was closed
-        /// explicitly or dismissed by the user (Esc / click outside). Without this the
-        /// last popover (and its whole popup WKWebView + web process) was kept alive
-        /// forever, which is what made closed extension popups keep hundreds of MB.
+        /// Clears our strong reference and asks WebKit to close the action popup once
+        /// the popover closes (whether explicitly or via Esc / outside click), so closed
+        /// popups never leak their WKWebView or web process.
         #[unsafe(method(popoverDidClose:))]
         unsafe fn popover_did_close(&self, notification: &objc2_foundation::NSNotification) {
             let Some(closed) = notification.object() else {
                 return;
             };
             let closed_ptr: *const AnyObject = Retained::as_ptr(&closed) as *const AnyObject;
-            ACTIVE_POPOVER.with(|cell| {
-                if let Ok(mut slot) = cell.try_borrow_mut() {
-                    let is_active = slot
-                        .as_ref()
-                        .map(|cur| Retained::as_ptr(cur) as *const AnyObject == closed_ptr)
-                        .unwrap_or(false);
-                    if is_active {
-                        *slot = None;
-                    }
+            let closed_state = ACTIVE_POPUP.with(|cell| {
+                let Ok(mut slot) = cell.try_borrow_mut() else {
+                    return None;
+                };
+                let is_match = slot
+                    .as_ref()
+                    .map(|cur| Retained::as_ptr(&cur.popover) as *const AnyObject == closed_ptr)
+                    .unwrap_or(false);
+                if is_match {
+                    slot.take()
+                } else {
+                    None
                 }
             });
-            ACTIVE_POPOVER_EXT_ID.with(|cell| {
-                if let Ok(mut slot) = cell.try_borrow_mut() {
-                    *slot = None;
+            if let Some(state) = closed_state {
+                state.alive.store(false, Ordering::SeqCst);
+                let cur_size = state.canvas.ivars().locked_size.get();
+                cache_popover_size_if_valid(state.ext_id.as_deref(), cur_size);
+                if let Some(ref id) = state.ext_id {
+                    LAST_POPUP_DISMISSED.with(|m| {
+                        m.borrow_mut()
+                            .insert(id.clone(), std::time::Instant::now());
+                    });
                 }
-            });
+                let _: () = msg_send![&*state.webview, removeFromSuperview];
+                let can_close: bool = msg_send![&*state.action, respondsToSelector: sel!(closePopup)];
+                if can_close {
+                    let _: () = msg_send![&*state.action, closePopup];
+                }
+            }
         }
     }
 );
@@ -2364,8 +2430,8 @@ thread_local! {
     static LAST_ACTIVE_TAB_ID: RefCell<Option<String>> = const { RefCell::new(None) };
     static LOADED_CONTEXTS: RefCell<HashMap<String, Retained<AnyObject>>> = RefCell::new(HashMap::new());
     static NATIVE_PORTS: RefCell<HashMap<u64, NativePortState>> = RefCell::new(HashMap::new());
-    static ACTIVE_POPOVER: RefCell<Option<Retained<AnyObject>>> = const { RefCell::new(None) };
-    static ACTIVE_POPOVER_EXT_ID: RefCell<Option<String>> = const { RefCell::new(None) };
+    static ACTIVE_POPUP: RefCell<Option<ActivePopupState>> = const { RefCell::new(None) };
+    static LAST_POPUP_DISMISSED: RefCell<HashMap<String, std::time::Instant>> = RefCell::new(HashMap::new());
     // NSPopover.delegate is a weak reference, so we must own the delegate ourselves.
     static POPOVER_DELEGATE: RefCell<Option<Retained<NavigatorExtPopoverDelegate>>> = const { RefCell::new(None) };
     static LAST_POPUP_SIZES: RefCell<HashMap<String, NSSize>> = RefCell::new(HashMap::new());
@@ -2523,6 +2589,47 @@ unsafe fn attach_extension_compat_to_ucc(mtm: MainThreadMarker, ucc: &WKUserCont
         if !alloc.is_null() {
             let src = NSString::from_str(CHROME_EXT_COMPAT_JS);
             // WKUserScriptInjectionTimeAtDocumentStart == 0
+            let script_ptr: *mut AnyObject = msg_send![
+                alloc,
+                initWithSource: &*src,
+                injectionTime: 0isize,
+                forMainFrameOnly: Bool::NO
+            ];
+            if let Some(script) = Retained::from_raw(script_ptr) {
+                let _: () = msg_send![ucc, addUserScript: &*script];
+            }
+        }
+    }
+}
+
+/// Attaches a fast-exiting extension-only compat script to regular web tab
+/// `WKUserContentController`s so embedded `webkit-extension://` iframes inside
+/// webpages (e.g. Bitwarden's `overlay/button.html` and `overlay/menu.html`
+/// inline autofill overlays) receive the full Chrome MV3 compat shim, Chrome UA
+/// parity, and runtime diagnostics without affecting normal `http(s)://` pages.
+unsafe fn attach_extension_subframe_compat_to_ucc(
+    mtm: MainThreadMarker,
+    ucc: &WKUserContentController,
+) {
+    let msg_handler = MSG_HANDLER.with(|cell| {
+        let mut guard = cell.borrow_mut();
+        if let Some(existing) = guard.as_ref() {
+            return existing.clone();
+        }
+        let created = WbExtScriptMessageHandler::new(mtm);
+        *guard = Some(created.clone());
+        created
+    });
+    let handler_proto = ProtocolObject::from_ref(&*msg_handler);
+    ucc.addScriptMessageHandler_name(handler_proto, &NSString::from_str("__wbExtDiag"));
+
+    if let Some(us_cls) = AnyClass::get(c"WKUserScript") {
+        let alloc: *mut AnyObject = msg_send![us_cls, alloc];
+        if !alloc.is_null() {
+            let guarded_src = format!(
+                "(function(){{if(!globalThis.location||!String(globalThis.location.protocol||'').endsWith('-extension:'))return;\n{CHROME_EXT_COMPAT_JS}\n}})();"
+            );
+            let src = NSString::from_str(&guarded_src);
             let script_ptr: *mut AnyObject = msg_send![
                 alloc,
                 initWithSource: &*src,
@@ -2726,6 +2833,7 @@ unsafe fn build_tab_configuration_on_main(
             if config.respondsToSelector(sel!(setWebExtensionController:)) {
                 let _: () = msg_send![&*config, setWebExtensionController: &*ctrl];
             }
+            attach_extension_subframe_compat_to_ucc(mtm, &config.userContentController());
         }
     }
     config
@@ -2776,6 +2884,44 @@ pub fn create_tab_webview_configuration_native(
         .ok()
         .flatten()
         .and_then(|wrap| unsafe { Retained::from_raw(wrap.0) })
+}
+
+pub fn confirm_remove_web_extension_native(
+    app: &AppHandle,
+    ext_name: String,
+) -> tokio::sync::oneshot::Receiver<bool> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let tx_cell = Arc::new(Mutex::new(Some(tx)));
+    let tx_fb = tx_cell.clone();
+    let scheduled = app.run_on_main_thread(move || {
+        let confirmed = MainThreadMarker::new()
+            .map(|mtm| {
+                let alert = NSAlert::new(mtm);
+                alert.setAlertStyle(NSAlertStyle::Warning);
+                let title = if ext_name.trim().is_empty() {
+                    "Remove this extension from Navigator?".to_string()
+                } else {
+                    format!("Remove “{}” from Navigator?", ext_name.trim())
+                };
+                alert.setMessageText(&NSString::from_str(&title));
+                alert.setInformativeText(&NSString::from_str(
+                    "The extension and its local files will be removed from Navigator.",
+                ));
+                alert.addButtonWithTitle(&NSString::from_str("Remove"));
+                alert.addButtonWithTitle(&NSString::from_str("Cancel"));
+                alert.runModal() == NSAlertFirstButtonReturn
+            })
+            .unwrap_or(false);
+        if let Some(sender) = tx_cell.lock().unwrap().take() {
+            let _ = sender.send(confirmed);
+        }
+    });
+    if scheduled.is_err() {
+        if let Some(sender) = tx_fb.lock().unwrap().take() {
+            let _ = sender.send(false);
+        }
+    }
+    rx
 }
 
 pub fn pick_web_extension_source_native(
@@ -3080,202 +3226,240 @@ pub fn list_menu_extensions_native(
     rx
 }
 
+const POPUP_MEASURE_JS: &str = r#"(() => {
+  const px = v => {
+    const n = parseFloat(v);
+    return Number.isFinite(n) && n > 0 ? n : 0;
+  };
+  const root = document.documentElement;
+  if (!root) return '';
+  let declaredW = 0, declaredH = 0;
+  for (const sheet of Array.from(document.styleSheets || [])) {
+    let rules;
+    try { rules = sheet.cssRules; } catch (_) { continue; }
+    for (const rule of Array.from(rules || [])) {
+      if (!rule || !rule.style) continue;
+      declaredW = Math.max(declaredW, px(rule.style.getPropertyValue('--popup-width')));
+      declaredH = Math.max(declaredH, px(rule.style.getPropertyValue('--popup-height')));
+    }
+  }
+  const curW = px(getComputedStyle(root).getPropertyValue('--popup-width'));
+  const curH = px(getComputedStyle(root).getPropertyValue('--popup-height'));
+  if (declaredW >= 80 && curW + 1 < declaredW) root.style.setProperty('--popup-width', declaredW + 'px');
+  if (declaredH >= 80 && curH + 1 < declaredH) root.style.setProperty('--popup-height', declaredH + 'px');
+  const rootStyle = getComputedStyle(root);
+  const body = document.body;
+  const bodyStyle = body ? getComputedStyle(body) : null;
+  const width = Math.max(
+    declaredW,
+    px(rootStyle.width),
+    px(rootStyle.getPropertyValue('--popup-width')),
+    bodyStyle ? px(bodyStyle.width) : 0,
+    root.scrollWidth || 0,
+    body ? (body.scrollWidth || 0) : 0
+  );
+  const height = Math.max(
+    declaredH,
+    px(rootStyle.height),
+    px(rootStyle.getPropertyValue('--popup-height')),
+    bodyStyle ? px(bodyStyle.height) : 0,
+    root.scrollHeight || 0,
+    body ? (body.scrollHeight || 0) : 0
+  );
+  return JSON.stringify({ width, height });
+})()"#;
+
 unsafe fn cache_popover_size_if_valid(ext_id: Option<&str>, size: NSSize) {
     let Some(id) = ext_id else {
         return;
     };
-    if size.width >= 120.0 && size.height >= 120.0 && size.width <= 1200.0 && size.height <= 1200.0 {
+    if size.width >= 50.0 && size.height >= 50.0 && size.width <= 1200.0 && size.height <= 1200.0 {
         LAST_POPUP_SIZES.with(|m| {
             m.borrow_mut().insert(id.to_string(), size);
         });
     }
 }
 
-unsafe fn apply_popover_size_on_main(popover: &AnyObject, target: NSSize) {
-    let _: () = msg_send![popover, setContentSize: target];
-    let vc_opt: Option<Retained<AnyObject>> = msg_send![popover, contentViewController];
-    if let Some(vc) = vc_opt {
-        let responds: bool = msg_send![&*vc, respondsToSelector: sel!(setPreferredContentSize:)];
-        if responds {
-            let _: () = msg_send![&*vc, setPreferredContentSize: target];
-        }
+unsafe fn fitted_popup_size(ns_win: &NSWindow, size: NSSize) -> NSSize {
+    let screen_height = ns_win
+        .screen()
+        .map(|s| s.visibleFrame().size.height)
+        .unwrap_or(900.0);
+    let max_h = (screen_height - 80.0).min(640.0).max(200.0);
+    NSSize::new(
+        size.width.round().clamp(50.0, 800.0),
+        size.height.round().clamp(50.0, max_h),
+    )
+}
+
+unsafe fn parse_measured_popup_size(res: *mut AnyObject) -> Option<NSSize> {
+    if res.is_null() {
+        return None;
+    }
+    let desc: Retained<NSString> = msg_send![res, description];
+    let raw_str = desc.to_string();
+    let v = serde_json::from_str::<serde_json::Value>(&raw_str).ok()?;
+    let w = v.get("width").and_then(|x| x.as_f64()).unwrap_or(0.0);
+    let h = v.get("height").and_then(|x| x.as_f64()).unwrap_or(0.0);
+    if w >= 50.0 && h >= 50.0 {
+        Some(NSSize::new(w, h))
+    } else {
+        None
     }
 }
 
-unsafe fn restore_collapsed_popover_size_on_main(
-    popover: &AnyObject,
-    popup_wv_opt: Option<&WKWebView>,
-    ext_id: Option<&str>,
-) {
-    let is_shown: bool = msg_send![popover, isShown];
-    if !is_shown {
-        return;
-    }
-    let cur: NSSize = msg_send![popover, contentSize];
-    if cur.width >= 120.0 && cur.height >= 120.0 {
-        cache_popover_size_if_valid(ext_id, cur);
-        return;
-    }
-    if let Some(id) = ext_id {
-        if let Some(saved) = LAST_POPUP_SIZES.with(|m| m.borrow().get(id).copied()) {
-            apply_popover_size_on_main(popover, saved);
-            return;
-        }
-    }
-    // No cached size yet — measure the popup document's laid-out dimensions once.
-    if let Some(popup_wv) = popup_wv_opt {
-        let ext_owned = ext_id.map(|s| s.to_string());
-        let js = NSString::from_str(
-            "(() => { const b = document.body; const h = document.documentElement; if (!b || !h) return JSON.stringify({href:location.href,ready:document.readyState,bodyLen:-1,w:0,h:0}); const bw = parseFloat(getComputedStyle(b).width) || 0; const w = Math.max(bw, b.scrollWidth || 0, b.offsetWidth || 0, h.scrollWidth || 0); const ht = Math.max(b.scrollHeight || 0, b.offsetHeight || 0, h.scrollHeight || 0); return JSON.stringify({href:location.href,ready:document.readyState,bodyLen:b.innerHTML.length,w:Math.round(w),h:Math.round(ht)}); })()",
-        );
-        let cb = RcBlock::new(move |res: *mut AnyObject, err: *mut NSError| {
-            let pop_opt = ACTIVE_POPOVER.with(|c| c.borrow().clone());
-            let Some(pop) = pop_opt else {
-                return;
-            };
-            let active_ext = ACTIVE_POPOVER_EXT_ID.with(|c| c.borrow().clone());
-            if ext_owned.is_some() && active_ext != ext_owned {
-                return;
-            }
-            let shown_now: bool = msg_send![&*pop, isShown];
-            if !shown_now {
-                return;
-            }
-            let cur_now: NSSize = msg_send![&*pop, contentSize];
-            if cur_now.width >= 120.0 && cur_now.height >= 120.0 {
-                cache_popover_size_if_valid(ext_owned.as_deref(), cur_now);
-                return;
-            }
-            if res.is_null() {
-                let err_msg = if !err.is_null() {
-                    (&*err).localizedDescription().to_string()
-                } else {
-                    "null result".to_string()
-                };
-                eprintln!(
-                    "[webext:{}] popup collapsed {}x{} js_err={err_msg}",
-                    ext_owned.as_deref().unwrap_or("unknown"),
-                    cur_now.width,
-                    cur_now.height
-                );
-                return;
-            }
-            let desc: Retained<NSString> = msg_send![res, description];
-            let raw_str = desc.to_string();
-            let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw_str) else {
-                return;
-            };
-            let raw_w = v.get("w").and_then(|x| x.as_f64()).unwrap_or(0.0);
-            let raw_h = v.get("h").and_then(|x| x.as_f64()).unwrap_or(0.0);
-            if raw_w >= 120.0 || raw_h >= 120.0 {
-                let target = NSSize::new(raw_w.clamp(240.0, 720.0), raw_h.clamp(160.0, 720.0));
-                apply_popover_size_on_main(&pop, target);
-                cache_popover_size_if_valid(ext_owned.as_deref(), target);
-            } else {
-                eprintln!(
-                    "[webext:{}] popup collapsed {}x{} dom={raw_str}",
-                    ext_owned.as_deref().unwrap_or("unknown"),
-                    cur_now.width,
-                    cur_now.height
-                );
-            }
-        });
-        let _: () = msg_send![
-            popup_wv,
-            evaluateJavaScript: &*js,
-            completionHandler: &*cb
-        ];
-    }
-}
-
-unsafe fn present_action_popover_on_main(
-    action: &AnyObject,
-    anchor_x: Option<f64>,
-    ext_id: Option<&str>,
-) {
-    let presents_popup: bool = msg_send![action, presentsPopup];
-    if !presents_popup {
-        return;
-    }
-    let popover_opt: Option<Retained<AnyObject>> = msg_send![action, popupPopover];
-    let Some(popover) = popover_opt else {
+unsafe fn update_active_popup_size_on_main(req_gen: u64, measured: NSSize) {
+    let Some(ns_win) = get_main_ns_window() else {
         return;
     };
-    // Release our reference when the popover closes so a dismissed popup does not
-    // keep its WKWebView (and web process) alive for the rest of the session.
-    if let Some(mtm) = MainThreadMarker::new() {
-        let delegate = POPOVER_DELEGATE.with(|cell| {
-            let mut guard = cell.borrow_mut();
-            if guard.is_none() {
-                *guard = Some(NavigatorExtPopoverDelegate::new_delegate(mtm));
-            }
-            guard.as_ref().expect("popover delegate initialized").clone()
+    let fitted = fitted_popup_size(&ns_win, measured);
+    ACTIVE_POPUP.with(|cell| {
+        let guard = cell.borrow();
+        let Some(state) = guard.as_ref() else {
+            return;
+        };
+        if state.gen != req_gen {
+            return;
+        }
+        let is_shown: bool = msg_send![&*state.popover, isShown];
+        if !is_shown {
+            return;
+        }
+        let cur = state.canvas.ivars().locked_size.get();
+        if (cur.width - fitted.width).abs() < 4.0 && (cur.height - fitted.height).abs() < 4.0 {
+            return;
+        }
+        state.canvas.set_locked_size(fitted);
+        let _: () = msg_send![&*state.view_controller, setPreferredContentSize: fitted];
+        let _: () = msg_send![&*state.popover, setContentSize: fitted];
+        cache_popover_size_if_valid(state.ext_id.as_deref(), fitted);
+    });
+}
+
+unsafe fn close_active_popup_on_main(animate: bool) -> bool {
+    let prev_opt = ACTIVE_POPUP.with(|cell| cell.borrow_mut().take());
+    let Some(prev) = prev_opt else {
+        return false;
+    };
+    prev.alive.store(false, Ordering::SeqCst);
+    let cur_size = prev.canvas.ivars().locked_size.get();
+    cache_popover_size_if_valid(prev.ext_id.as_deref(), cur_size);
+    if let Some(ref id) = prev.ext_id {
+        LAST_POPUP_DISMISSED.with(|m| {
+            m.borrow_mut()
+                .insert(id.clone(), std::time::Instant::now());
         });
-        let _: () = msg_send![&*popover, setDelegate: &*delegate];
     }
+    let is_shown: bool = msg_send![&*prev.popover, isShown];
+    if is_shown {
+        let _: () = msg_send![&*prev.popover, setAnimates: Bool::new(animate)];
+        let _: () = msg_send![&*prev.popover, performClose: std::ptr::null::<AnyObject>()];
+    }
+    let _: () = msg_send![&*prev.webview, removeFromSuperview];
+    let can_close: bool = msg_send![&*prev.action, respondsToSelector: sel!(closePopup)];
+    if can_close {
+        let _: () = msg_send![&*prev.action, closePopup];
+    }
+    is_shown
+}
+
+unsafe fn show_custom_popup_on_main(
+    action: Retained<AnyObject>,
+    popup_wv: Retained<WKWebView>,
+    initial_size: NSSize,
+    anchor_x: Option<f64>,
+    ext_id: Option<String>,
+    req_gen: u64,
+) {
+    if POPUP_REQUEST_GEN.load(Ordering::SeqCst) != req_gen {
+        return;
+    }
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
     let Some(ns_win) = get_main_ns_window() else {
         return;
     };
     let Some(content_view) = ns_win.contentView() else {
         return;
     };
-
-    // Enable Web Inspector on extension popup webviews for easy debugging.
-    let popup_wv_opt: Option<Retained<WKWebView>> = msg_send![action, popupWebView];
-    if let Some(ref popup_wv) = popup_wv_opt {
-        if popup_wv.respondsToSelector(sel!(setInspectable:)) {
-            let _: () = msg_send![&**popup_wv, setInspectable: Bool::YES];
-        }
-        let prefs = popup_wv.configuration().preferences();
-        if let Some(yes_val) = AnyClass::get(c"NSNumber")
-            .and_then(|cls| -> Option<Retained<AnyObject>> { msg_send![cls, numberWithBool: Bool::YES] })
-        {
-            let key = NSString::from_str("developerExtrasEnabled");
-            let _: () = msg_send![&*prefs, setValue: &*yes_val, forKey: &*key];
-        }
-    }
-
-    // If this exact popover is already shown, don't re-trigger showRelativeToRect:.
-    let already_shown: bool = msg_send![&*popover, isShown];
-    if already_shown {
-        restore_collapsed_popover_size_on_main(&popover, popup_wv_opt.as_deref(), ext_id);
+    let Some(vc_cls) = AnyClass::get(c"NSViewController") else {
         return;
+    };
+    let Some(pop_cls) = AnyClass::get(c"NSPopover") else {
+        return;
+    };
+
+    let _ = close_active_popup_on_main(false);
+
+    let size = fitted_popup_size(&ns_win, initial_size);
+    let canvas = NavigatorExtPopupView::new_with_size(mtm, size);
+    // NSLayoutPriorityRequired == 1000.0; Orientation: 0 = Horizontal, 1 = Vertical
+    let _: () = msg_send![&*canvas, setContentHuggingPriority: 1000.0f32, forOrientation: 0isize];
+    let _: () = msg_send![&*canvas, setContentHuggingPriority: 1000.0f32, forOrientation: 1isize];
+    let _: () = msg_send![&*canvas, setContentCompressionResistancePriority: 1000.0f32, forOrientation: 0isize];
+    let _: () = msg_send![&*canvas, setContentCompressionResistancePriority: 1000.0f32, forOrientation: 1isize];
+
+    let _: () = msg_send![&*popup_wv, removeFromSuperview];
+    let _: () = msg_send![&*popup_wv, setTranslatesAutoresizingMaskIntoConstraints: Bool::NO];
+    let _: () = msg_send![&*popup_wv, setContentHuggingPriority: 1.0f32, forOrientation: 0isize];
+    let _: () = msg_send![&*popup_wv, setContentHuggingPriority: 1.0f32, forOrientation: 1isize];
+    let _: () = msg_send![&*popup_wv, setContentCompressionResistancePriority: 1.0f32, forOrientation: 0isize];
+    let _: () = msg_send![&*popup_wv, setContentCompressionResistancePriority: 1.0f32, forOrientation: 1isize];
+    let _: () = msg_send![&*canvas, addSubview: &*popup_wv];
+
+    // Pin popup_wv edges to canvas so NSPopover resizes smoothly without WebKit's 50x50 collapse.
+    let wv_lead: Retained<AnyObject> = msg_send![&*popup_wv, leadingAnchor];
+    let wv_trail: Retained<AnyObject> = msg_send![&*popup_wv, trailingAnchor];
+    let wv_top: Retained<AnyObject> = msg_send![&*popup_wv, topAnchor];
+    let wv_bot: Retained<AnyObject> = msg_send![&*popup_wv, bottomAnchor];
+    let cv_lead: Retained<AnyObject> = msg_send![&*canvas, leadingAnchor];
+    let cv_trail: Retained<AnyObject> = msg_send![&*canvas, trailingAnchor];
+    let cv_top: Retained<AnyObject> = msg_send![&*canvas, topAnchor];
+    let cv_bot: Retained<AnyObject> = msg_send![&*canvas, bottomAnchor];
+    let c1: Retained<AnyObject> = msg_send![&*wv_lead, constraintEqualToAnchor: &*cv_lead];
+    let c2: Retained<AnyObject> = msg_send![&*wv_trail, constraintEqualToAnchor: &*cv_trail];
+    let c3: Retained<AnyObject> = msg_send![&*wv_top, constraintEqualToAnchor: &*cv_top];
+    let c4: Retained<AnyObject> = msg_send![&*wv_bot, constraintEqualToAnchor: &*cv_bot];
+    for c in [&c1, &c2, &c3, &c4] {
+        let _: () = msg_send![&**c, setActive: Bool::YES];
     }
 
-    // Close any previously open extension popover before presenting a new one.
-    ACTIVE_POPOVER.with(|cell| {
-        if let Some(prev) = cell.borrow_mut().take() {
-            if !Retained::as_ptr(&prev).eq(&Retained::as_ptr(&popover)) {
-                let is_shown: bool = msg_send![&*prev, isShown];
-                if is_shown {
-                    let prev_size: NSSize = msg_send![&*prev, contentSize];
-                    let prev_id = ACTIVE_POPOVER_EXT_ID.with(|id_cell| id_cell.borrow().clone());
-                    cache_popover_size_if_valid(prev_id.as_deref(), prev_size);
-                    let _: () = msg_send![&*prev, setAnimates: Bool::NO];
-                    let _: () = msg_send![&*prev, performClose: std::ptr::null::<AnyObject>()];
-                }
-            }
+    let vc_alloc: *mut AnyObject = msg_send![vc_cls, alloc];
+    let vc_ptr: *mut AnyObject = msg_send![vc_alloc, init];
+    let Some(vc) = Retained::from_raw(vc_ptr) else {
+        return;
+    };
+    let _: () = msg_send![&*vc, setView: &*canvas];
+    let _: () = msg_send![&*vc, setPreferredContentSize: size];
+
+    let pop_alloc: *mut AnyObject = msg_send![pop_cls, alloc];
+    let pop_ptr: *mut AnyObject = msg_send![pop_alloc, init];
+    let Some(popover) = Retained::from_raw(pop_ptr) else {
+        return;
+    };
+
+    let delegate = POPOVER_DELEGATE.with(|cell| {
+        let mut guard = cell.borrow_mut();
+        if guard.is_none() {
+            *guard = Some(NavigatorExtPopoverDelegate::new_delegate(mtm));
         }
+        guard.as_ref().expect("popover delegate initialized").clone()
     });
-    ACTIVE_POPOVER_EXT_ID.with(|cell| *cell.borrow_mut() = None);
-
-    // Pre-seed the popover with the last known good size for this extension if WebKit reset it
-    // to 0x0 on close — works around a macOS 27.3 WKWebExtensionAction bug where reopening a
-    // cached popover collapses it to a blank 50x50 teardrop even after the DOM finishes loading.
-    let initial_size: NSSize = msg_send![&*popover, contentSize];
-    if initial_size.width >= 120.0 && initial_size.height >= 120.0 {
-        cache_popover_size_if_valid(ext_id, initial_size);
-    } else if let Some(id) = ext_id {
-        if let Some(saved) = LAST_POPUP_SIZES.with(|m| m.borrow().get(id).copied()) {
-            apply_popover_size_on_main(&popover, saved);
-        }
-    }
-
-    // Ensure host window is key so the popup immediately accepts keyboard input (master password, search).
-    let _: () = msg_send![&*ns_win, makeKeyAndOrderFront: std::ptr::null::<AnyObject>()];
-
     // NSPopoverBehaviorTransient == 1 so clicking outside or pressing Esc dismisses it.
     let _: () = msg_send![&*popover, setBehavior: 1isize];
+    let _: () = msg_send![&*popover, setAnimates: Bool::YES];
+    let _: () = msg_send![&*popover, setDelegate: &*delegate];
+    let _: () = msg_send![&*popover, setContentViewController: &*vc];
+    let _: () = msg_send![&*popover, setContentSize: size];
+    let eff_app: Option<Retained<AnyObject>> = msg_send![&*ns_win, effectiveAppearance];
+    if let Some(app_obj) = eff_app {
+        let _: () = msg_send![&*popover, setAppearance: &*app_obj];
+    }
+
+    // Ensure host window is key so the popup immediately accepts keyboard input.
+    let _: () = msg_send![&*ns_win, makeKeyAndOrderFront: std::ptr::null::<AnyObject>()];
+
     let bounds = content_view.bounds();
     let btn_w = 28.0_f64;
     let btn_h = 28.0_f64;
@@ -3298,65 +3482,147 @@ unsafe fn present_action_popover_on_main(
         ofView: view_ref,
         preferredEdge: preferred_edge
     ];
-    let after_show_size: NSSize = msg_send![&*popover, contentSize];
-    cache_popover_size_if_valid(ext_id, after_show_size);
+    cache_popover_size_if_valid(ext_id.as_deref(), size);
 
-    ACTIVE_POPOVER.with(|cell| *cell.borrow_mut() = Some(popover));
-    ACTIVE_POPOVER_EXT_ID.with(|cell| *cell.borrow_mut() = ext_id.map(|s| s.to_string()));
+    let alive = Arc::new(AtomicBool::new(true));
+    let alive_poll = alive.clone();
+    ACTIVE_POPUP.with(|cell| {
+        *cell.borrow_mut() = Some(ActivePopupState {
+            popover,
+            action,
+            webview: popup_wv,
+            canvas,
+            view_controller: vc,
+            ext_id,
+            gen: req_gen,
+            alive,
+        });
+    });
 
-    // Verify popover size after WebKit's initial layout pass (catches cached 50x50 collapses
-    // on reopen as well as late-sizing SPA popups on first open).
+    // Track dynamic popup resizing (SPA route switches, dropdowns, late-rendered content)
+    // while the popover remains visible, stopping immediately on close.
     if let Some(host) = HOST_HANDLE.get() {
-        let req_gen = POPUP_REQUEST_GEN.load(Ordering::SeqCst);
-        for delay_ms in [180u64, 650u64, 1500u64] {
-            let app_chk = host.app.clone();
-            let ext_chk = ext_id.map(|s| s.to_string());
-            std::thread::spawn(move || {
-                std::thread::sleep(std::time::Duration::from_millis(delay_ms));
-                if POPUP_REQUEST_GEN.load(Ordering::SeqCst) != req_gen {
-                    return;
+        let app_poll = host.app.clone();
+        std::thread::spawn(move || {
+            while alive_poll.load(Ordering::Relaxed)
+                && POPUP_REQUEST_GEN.load(Ordering::SeqCst) == req_gen
+            {
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                if !alive_poll.load(Ordering::Relaxed)
+                    || POPUP_REQUEST_GEN.load(Ordering::SeqCst) != req_gen
+                {
+                    break;
                 }
-                let _ = app_chk.run_on_main_thread(move || {
-                    if POPUP_REQUEST_GEN.load(Ordering::SeqCst) != req_gen {
+                let alive_inner = alive_poll.clone();
+                let scheduled = app_poll.run_on_main_thread(move || {
+                    if !alive_inner.load(Ordering::Relaxed)
+                        || POPUP_REQUEST_GEN.load(Ordering::SeqCst) != req_gen
+                    {
                         return;
                     }
-                    let pop_opt = ACTIVE_POPOVER.with(|c| c.borrow().clone());
-                    let Some(pop) = pop_opt else {
+                    let wv_opt = ACTIVE_POPUP.with(|cell| {
+                        let guard = cell.borrow();
+                        let state = guard.as_ref()?;
+                        if state.gen != req_gen {
+                            return None;
+                        }
+                        let shown: bool = msg_send![&*state.popover, isShown];
+                        if !shown {
+                            return None;
+                        }
+                        Some(state.webview.clone())
+                    });
+                    let Some(wv) = wv_opt else {
+                        alive_inner.store(false, Ordering::SeqCst);
                         return;
                     };
-                    let ctx_opt = ext_chk
-                        .as_deref()
-                        .and_then(|id| LOADED_CONTEXTS.with(|m| m.borrow().get(id).cloned()));
-                    let wv_opt = ctx_opt.and_then(|ctx| {
-                        let active_tab_now = HOST_HANDLE.get().and_then(|h| {
-                            let aid = h
-                                .state
-                                .inner
-                                .read()
-                                .unwrap()
-                                .focused_window()
-                                .and_then(|w| w.active_tab_id.clone())?;
-                            TAB_OBJECTS.with(|m| m.borrow().get(&aid).cloned())
-                        });
-                        let tptr: *const AnyObject = active_tab_now
-                            .as_ref()
-                            .map(|t| Retained::as_ptr(t) as *const AnyObject)
-                            .unwrap_or(std::ptr::null());
-                        let act: Option<Retained<AnyObject>> =
-                            msg_send![&*ctx, actionForTab: tptr];
-                        act.and_then(|a| -> Option<Retained<WKWebView>> {
-                            msg_send![&*a, popupWebView]
-                        })
+                    let js = NSString::from_str(POPUP_MEASURE_JS);
+                    let cb = RcBlock::new(move |res: *mut AnyObject, _err: *mut NSError| {
+                        if let Some(measured) = parse_measured_popup_size(res) {
+                            update_active_popup_size_on_main(req_gen, measured);
+                        }
                     });
-                    restore_collapsed_popover_size_on_main(
-                        &pop,
-                        wv_opt.as_deref(),
-                        ext_chk.as_deref(),
-                    );
+                    let _: () = msg_send![
+                        &*wv,
+                        evaluateJavaScript: &*js,
+                        completionHandler: &*cb
+                    ];
                 });
-            });
-        }
+                if scheduled.is_err() {
+                    break;
+                }
+            }
+        });
     }
+}
+
+unsafe fn present_action_popover_on_main(
+    action: &AnyObject,
+    anchor_x: Option<f64>,
+    ext_id: Option<&str>,
+) {
+    let presents_popup: bool = msg_send![action, presentsPopup];
+    if !presents_popup {
+        return;
+    }
+    let popup_wv_opt: Option<Retained<WKWebView>> = msg_send![action, popupWebView];
+    let Some(popup_wv) = popup_wv_opt else {
+        return;
+    };
+
+    // Enable Web Inspector on extension popup webviews for easy debugging.
+    if popup_wv.respondsToSelector(sel!(setInspectable:)) {
+        let _: () = msg_send![&*popup_wv, setInspectable: Bool::YES];
+    }
+    let prefs = popup_wv.configuration().preferences();
+    if let Some(yes_val) = AnyClass::get(c"NSNumber")
+        .and_then(|cls| -> Option<Retained<AnyObject>> { msg_send![cls, numberWithBool: Bool::YES] })
+    {
+        let key = NSString::from_str("developerExtrasEnabled");
+        let _: () = msg_send![&*prefs, setValue: &*yes_val, forKey: &*key];
+    }
+
+    // If a popup is already open for this same extension, close it (toggle).
+    let already_same = ACTIVE_POPUP.with(|cell| {
+        cell.borrow()
+            .as_ref()
+            .is_some_and(|cur| cur.ext_id.as_deref() == ext_id)
+    });
+    if already_same {
+        let _ = close_active_popup_on_main(true);
+        return;
+    }
+
+    let Some(action_retained) = Retained::retain(action as *const AnyObject as *mut AnyObject) else {
+        return;
+    };
+    let req_gen = POPUP_REQUEST_GEN.load(Ordering::SeqCst);
+    let ext_owned = ext_id.map(|s| s.to_string());
+    let fallback_size = ext_owned
+        .as_deref()
+        .and_then(|id| LAST_POPUP_SIZES.with(|m| m.borrow().get(id).copied()))
+        .unwrap_or_else(|| NSSize::new(380.0, 480.0));
+
+    // Measure declared CSS / DOM dimensions before presenting so the popover opens at
+    // the right size immediately instead of collapsing to WebKit's tiny default rect.
+    let js = NSString::from_str(POPUP_MEASURE_JS);
+    let wv_for_cb = popup_wv.clone();
+    let cb = RcBlock::new(move |res: *mut AnyObject, _err: *mut NSError| {
+        let measured = parse_measured_popup_size(res).unwrap_or(fallback_size);
+        show_custom_popup_on_main(
+            action_retained.clone(),
+            wv_for_cb.clone(),
+            measured,
+            anchor_x,
+            ext_owned.clone(),
+            req_gen,
+        );
+    });
+    let _: () = msg_send![
+        &*popup_wv,
+        evaluateJavaScript: &*js,
+        completionHandler: &*cb
+    ];
 }
 
 pub fn open_extension_popup_native(
@@ -3370,47 +3636,35 @@ pub fn open_extension_popup_native(
     let app_c = app.clone();
     app.run_on_main_thread(move || unsafe {
         // Toggle closed if the user clicked the same extension while its popover is already visible.
-        let toggled_closed = ACTIVE_POPOVER.with(|cell| {
-            let is_same = ACTIVE_POPOVER_EXT_ID.with(|id_cell| {
-                id_cell.borrow().as_deref() == Some(ext_id.as_str())
-            });
-            if !is_same {
-                return false;
-            }
-            if let Some(prev) = cell.borrow_mut().take() {
-                let is_shown: bool = msg_send![&*prev, isShown];
-                if is_shown {
-                    let prev_size: NSSize = msg_send![&*prev, contentSize];
-                    cache_popover_size_if_valid(Some(&ext_id), prev_size);
-                    let _: () = msg_send![&*prev, setAnimates: Bool::NO];
-                    let _: () = msg_send![&*prev, performClose: std::ptr::null::<AnyObject>()];
-                    ACTIVE_POPOVER_EXT_ID.with(|id_cell| *id_cell.borrow_mut() = None);
+        let is_same_open = ACTIVE_POPUP.with(|cell| {
+            cell.borrow()
+                .as_ref()
+                .is_some_and(|cur| cur.ext_id.as_deref() == Some(ext_id.as_str()))
+        });
+        if is_same_open {
+            let _ = close_active_popup_on_main(false);
+            return;
+        }
+
+        // If this popup was just dismissed by clicking its own toolbar button (transient popover
+        // closes on mousedown before the click IPC arrives), treat the click as a close.
+        let recently_dismissed = LAST_POPUP_DISMISSED.with(|m| {
+            let mut map = m.borrow_mut();
+            if let Some(ts) = map.get(&ext_id).copied() {
+                if ts.elapsed() < std::time::Duration::from_millis(380) {
+                    map.remove(&ext_id);
                     return true;
                 }
             }
             false
         });
-        if toggled_closed {
+        if recently_dismissed {
             return;
         }
 
         // Wait a tick if a different extension popover is still closing so WebKit doesn't
         // drop the next `performActionForTab:` request mid-transition.
-        let closed_other = ACTIVE_POPOVER.with(|cell| {
-            if let Some(prev) = cell.borrow_mut().take() {
-                let is_shown: bool = msg_send![&*prev, isShown];
-                if is_shown {
-                    let prev_size: NSSize = msg_send![&*prev, contentSize];
-                    let prev_id = ACTIVE_POPOVER_EXT_ID.with(|id_cell| id_cell.borrow().clone());
-                    cache_popover_size_if_valid(prev_id.as_deref(), prev_size);
-                    let _: () = msg_send![&*prev, setAnimates: Bool::NO];
-                    let _: () = msg_send![&*prev, performClose: std::ptr::null::<AnyObject>()];
-                    ACTIVE_POPOVER_EXT_ID.with(|id_cell| *id_cell.borrow_mut() = None);
-                    return true;
-                }
-            }
-            false
-        });
+        let closed_other = close_active_popup_on_main(false);
         if closed_other {
             let app_retry = app_c.clone();
             let ext_retry = ext_id.clone();

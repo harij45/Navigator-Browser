@@ -39,7 +39,7 @@
     <main class="internal-page-scroll">
       <div class="internal-page-content" id="settingsBody">
       <!-- APPEARANCE -->
-      <section class="settings-group" data-search="appearance theme light dark mode color pink white home page homepage background wallpaper picture image photo custom fill contrast">
+      <section class="settings-group" data-search="appearance theme light dark mode color pink white home page homepage background wallpaper picture image photo custom fill contrast widgets shortcuts time clock date bookmarks bar">
         <div class="settings-group-label">Appearance</div>
         <div class="settings-card">
           <div class="settings-row" data-search="theme light dark mode appearance color pink white">
@@ -54,6 +54,17 @@
             </div>
           </div>
 
+          <div class="settings-row settings-row-switch" data-search="bookmarks bar toolbar favorites show hide shortcut shift cmd b">
+            <div class="settings-row-copy">
+              <div class="settings-row-title" id="lblBookmarksBar">Show bookmarks bar</div>
+              <div class="settings-row-desc">Display a quick-access strip of your bookmarks beneath the address bar (⇧⌘B).</div>
+            </div>
+            <button type="button" class="settings-switch-btn" role="switch" aria-checked="false" aria-labelledby="lblBookmarksBar" data-setting-switch="showBookmarksBar"></button>
+          </div>
+        </div>
+
+        <div class="settings-sub-heading">Home Page</div>
+        <div class="settings-card">
           <div class="settings-row" data-search="home page homepage background wallpaper picture image photo choose remove">
             <div class="settings-bg-meta">
               <div class="settings-bg-preview" id="homeBgPreview" aria-hidden="true">
@@ -77,12 +88,28 @@
             </div>
           </div>
 
-          <div class="settings-row settings-row-switch" data-search="bookmarks bar toolbar favorites show hide shortcut shift cmd b">
+          <div class="settings-row settings-row-switch" data-search="home page homepage widgets show shortcuts sites icons quick links row">
             <div class="settings-row-copy">
-              <div class="settings-row-title" id="lblBookmarksBar">Show bookmarks bar</div>
-              <div class="settings-row-desc">Display a quick-access strip of your bookmarks beneath the address bar (⇧⌘B).</div>
+              <div class="settings-row-title" id="lblHomeShortcuts">Show shortcuts</div>
+              <div class="settings-row-desc">Show a centered row of up to 6 site shortcuts below the greeting.</div>
             </div>
-            <button type="button" class="settings-switch-btn" role="switch" aria-checked="false" aria-labelledby="lblBookmarksBar" data-setting-switch="showBookmarksBar"></button>
+            <button type="button" class="settings-switch-btn" role="switch" aria-checked="false" aria-labelledby="lblHomeShortcuts" data-setting-switch="homeWidgets.showShortcuts"></button>
+          </div>
+
+          <div class="settings-row settings-row-switch" data-search="home page homepage widgets show time clock 12 24 hour">
+            <div class="settings-row-copy">
+              <div class="settings-row-title" id="lblHomeTime">Show time</div>
+              <div class="settings-row-desc">Display the current time above the greeting using your system clock format.</div>
+            </div>
+            <button type="button" class="settings-switch-btn" role="switch" aria-checked="false" aria-labelledby="lblHomeTime" data-setting-switch="homeWidgets.showTime"></button>
+          </div>
+
+          <div class="settings-row settings-row-switch" data-search="home page homepage widgets show date day calendar">
+            <div class="settings-row-copy">
+              <div class="settings-row-title" id="lblHomeDate">Show date</div>
+              <div class="settings-row-desc">Display today’s date above the greeting.</div>
+            </div>
+            <button type="button" class="settings-switch-btn" role="switch" aria-checked="false" aria-labelledby="lblHomeDate" data-setting-switch="homeWidgets.showDate"></button>
           </div>
         </div>
       </section>
@@ -171,35 +198,35 @@
           <div class="settings-row settings-row-block" data-search="permissions camera mic microphone location geolocation notifications deny ask privacy">
             <div class="settings-row-copy">
               <div class="settings-row-title">Site permissions</div>
-              <div class="settings-row-desc">Default policy for device and browser permission prompts (defaults to Deny).</div>
+              <div class="settings-row-desc">Default policy for device and browser permission prompts (defaults to Ask).</div>
             </div>
             <div class="settings-perm-grid">
               <div class="settings-perm-item">
                 <span class="settings-perm-name">Camera</span>
                 <div class="settings-seg" role="radiogroup" aria-label="Camera permission" data-setting-radio="permissions.camera">
-                  <button type="button" class="settings-seg-btn" role="radio" aria-checked="true" data-val="deny">Deny</button>
-                  <button type="button" class="settings-seg-btn" role="radio" aria-checked="false" data-val="ask">Ask</button>
+                  <button type="button" class="settings-seg-btn" role="radio" aria-checked="true" data-val="ask">Ask</button>
+                  <button type="button" class="settings-seg-btn" role="radio" aria-checked="false" data-val="deny">Deny</button>
                 </div>
               </div>
               <div class="settings-perm-item">
                 <span class="settings-perm-name">Microphone</span>
                 <div class="settings-seg" role="radiogroup" aria-label="Microphone permission" data-setting-radio="permissions.microphone">
-                  <button type="button" class="settings-seg-btn" role="radio" aria-checked="true" data-val="deny">Deny</button>
-                  <button type="button" class="settings-seg-btn" role="radio" aria-checked="false" data-val="ask">Ask</button>
+                  <button type="button" class="settings-seg-btn" role="radio" aria-checked="true" data-val="ask">Ask</button>
+                  <button type="button" class="settings-seg-btn" role="radio" aria-checked="false" data-val="deny">Deny</button>
                 </div>
               </div>
               <div class="settings-perm-item">
                 <span class="settings-perm-name">Location</span>
                 <div class="settings-seg" role="radiogroup" aria-label="Location permission" data-setting-radio="permissions.location">
-                  <button type="button" class="settings-seg-btn" role="radio" aria-checked="true" data-val="deny">Deny</button>
-                  <button type="button" class="settings-seg-btn" role="radio" aria-checked="false" data-val="ask">Ask</button>
+                  <button type="button" class="settings-seg-btn" role="radio" aria-checked="true" data-val="ask">Ask</button>
+                  <button type="button" class="settings-seg-btn" role="radio" aria-checked="false" data-val="deny">Deny</button>
                 </div>
               </div>
               <div class="settings-perm-item">
                 <span class="settings-perm-name">Notifications</span>
                 <div class="settings-seg" role="radiogroup" aria-label="Notifications permission" data-setting-radio="permissions.notifications">
-                  <button type="button" class="settings-seg-btn" role="radio" aria-checked="true" data-val="deny">Deny</button>
-                  <button type="button" class="settings-seg-btn" role="radio" aria-checked="false" data-val="ask">Ask</button>
+                  <button type="button" class="settings-seg-btn" role="radio" aria-checked="true" data-val="ask">Ask</button>
+                  <button type="button" class="settings-seg-btn" role="radio" aria-checked="false" data-val="deny">Deny</button>
                 </div>
               </div>
             </div>
@@ -237,6 +264,14 @@
               <div class="settings-row-desc">Automatically upgrade HTTP websites to HTTPS and warn before loading unencrypted pages (local dev hosts excluded).</div>
             </div>
             <button type="button" class="settings-switch-btn" role="switch" aria-checked="false" aria-labelledby="lblHttpsOnly" data-setting-switch="httpsOnlyMode"></button>
+          </div>
+
+          <div class="settings-row settings-row-switch" data-search="safe browsing phishing malware deceptive protection warning security">
+            <div class="settings-row-copy">
+              <div class="settings-row-title" id="lblSafeBrowsing">Phishing &amp; Malware Protection</div>
+              <div class="settings-row-desc">Warn before loading known phishing, deceptive, or malware sites using local threat lists and heuristics.</div>
+            </div>
+            <button type="button" class="settings-switch-btn" role="switch" aria-checked="true" aria-labelledby="lblSafeBrowsing" data-setting-switch="safeBrowsingEnabled"></button>
           </div>
         </div>
 

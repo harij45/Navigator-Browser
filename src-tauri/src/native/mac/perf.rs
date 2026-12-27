@@ -1,7 +1,7 @@
 use block2::RcBlock;
 use objc2::runtime::AnyObject;
-use objc2::{msg_send, sel, MainThreadMarker};
-use objc2_foundation::{NSObjectProtocol, NSString};
+use objc2::{msg_send, MainThreadMarker};
+use objc2_foundation::NSString;
 use objc2_web_kit::{WKWebView, WKWebsiteDataStore};
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
@@ -13,6 +13,10 @@ use std::time::{Duration, Instant};
 use tauri::Manager;
 
 use super::shared_private_website_data_store_on_main;
+use super::webkit_private::{
+    probe_gpu_process_identifier, probe_network_process_identifier, probe_web_process_identifier,
+    probe_webview_network_process_identifier,
+};
 use crate::native::{
     ProcessNetworkSample, ProcessNetworkSnapshot, ProcessRusageSample, TabPageMetrics,
     WebviewPidSnapshot,
@@ -188,15 +192,44 @@ fn nettop_state() -> &'static Mutex<NettopState> {
     NETTOP_STATE.get_or_init(|| Mutex::new(NettopState::default()))
 }
 
-fn parse_nettop_csv_line(line: &str) -> Option<(i32, u64, u64)> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct NettopCsvCols {
+    proc_idx: usize,
+    rx_idx: usize,
+    tx_idx: usize,
+}
+
+fn parse_nettop_header(line: &str) -> Option<NettopCsvCols> {
     let trimmed = line.trim();
-    if trimmed.is_empty() || trimmed.starts_with(',') {
+    if !trimmed.contains("bytes_in") || !trimmed.contains("bytes_out") {
         return None;
     }
-    let mut parts = trimmed.split(',');
-    let proc_col = parts.next()?.trim();
-    let rx_col = parts.next()?.trim();
-    let tx_col = parts.next()?.trim();
+    let cols: Vec<&str> = trimmed.split(',').map(|s| s.trim()).collect();
+    let rx_idx = cols.iter().position(|&c| c.eq_ignore_ascii_case("bytes_in"))?;
+    let tx_idx = cols.iter().position(|&c| c.eq_ignore_ascii_case("bytes_out"))?;
+    let proc_idx = cols
+        .iter()
+        .position(|&c| c.is_empty() || c.eq_ignore_ascii_case("process"))
+        .unwrap_or(0);
+    Some(NettopCsvCols {
+        proc_idx,
+        rx_idx,
+        tx_idx,
+    })
+}
+
+fn parse_nettop_csv_line_with_cols(line: &str, cols: NettopCsvCols) -> Option<(i32, u64, u64)> {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let parts: Vec<&str> = trimmed.split(',').collect();
+    let proc_col = parts.get(cols.proc_idx)?.trim();
+    let rx_col = parts.get(cols.rx_idx)?.trim();
+    let tx_col = parts.get(cols.tx_idx)?.trim();
+    if proc_col.is_empty() {
+        return None;
+    }
     let (_, pid_str) = proc_col.rsplit_once('.')?;
     let pid = pid_str.parse::<i32>().ok()?;
     if pid <= 0 {
@@ -241,10 +274,6 @@ fn ensure_nettop_monitor_running() {
                     "-s",
                     "1",
                     "-d",
-                    "-t",
-                    "external",
-                    "-t",
-                    "undefined",
                     "-J",
                     "bytes_in,bytes_out",
                     "-x",
@@ -275,6 +304,11 @@ fn ensure_nettop_monitor_running() {
             let mut reader = BufReader::new(stdout);
             let mut line = String::with_capacity(128);
             let mut seen_header = false;
+            let mut csv_cols = NettopCsvCols {
+                proc_idx: 0,
+                rx_idx: 1,
+                tx_idx: 2,
+            };
             let mut frame_idx: u64 = 0;
             let mut prev_header_at: Option<Instant> = None;
             let mut cur_frame_dt: f64 = 1.0;
@@ -292,7 +326,8 @@ fn ensure_nettop_monitor_running() {
                     continue;
                 }
 
-                if trimmed.starts_with(',') {
+                if let Some(parsed_cols) = parse_nettop_header(trimmed) {
+                    csv_cols = parsed_cols;
                     let now = Instant::now();
                     if seen_header {
                         frame_idx = frame_idx.saturating_add(1);
@@ -336,7 +371,7 @@ fn ensure_nettop_monitor_running() {
                     continue;
                 }
 
-                if let Some((pid, rx, tx)) = parse_nettop_csv_line(trimmed) {
+                if let Some((pid, rx, tx)) = parse_nettop_csv_line_with_cols(trimmed, csv_cols) {
                     let rx_bps = (rx as f64) / cur_frame_dt;
                     let tx_bps = (tx as f64) / cur_frame_dt;
                     let mut st = nettop_state().lock().unwrap();
@@ -446,6 +481,25 @@ pub fn list_direct_child_pids_native(ppid: i32) -> Vec<i32> {
         .collect()
 }
 
+pub fn terminate_process_pid_native(pid: i32) -> Result<(), String> {
+    if pid <= 0 {
+        return Err("Invalid process ID.".to_string());
+    }
+    let self_pid = std::process::id() as i32;
+    if pid == self_pid {
+        return Err("Cannot end the main browser process.".to_string());
+    }
+    extern "C" {
+        fn kill(pid: i32, sig: i32) -> i32;
+    }
+    let rc = unsafe { kill(pid, 15) }; // SIGTERM
+    if rc == 0 {
+        Ok(())
+    } else {
+        Err(format!("Failed to end process {pid}."))
+    }
+}
+
 pub fn collect_webview_pids_native(
     app: &tauri::AppHandle,
     labels: Vec<String>,
@@ -461,32 +515,32 @@ pub fn collect_webview_pids_native(
         let mut snap = WebviewPidSnapshot::default();
         let gpu_set: HashSet<i32> = HashSet::new();
         let mut net_set: HashSet<i32> = HashSet::new();
+        let mut net_api_seen = false;
+        let mut net_api_ok = false;
 
         if let Some(mtm) = MainThreadMarker::new() {
             unsafe {
                 let default_store = WKWebsiteDataStore::defaultDataStore(mtm);
-                if default_store.respondsToSelector(sel!(_networkProcessIdentifier)) {
-                    let pid: i32 = msg_send![&*default_store, _networkProcessIdentifier];
-                    if pid > 0 {
-                        net_set.insert(pid);
-                    }
+                let p = probe_network_process_identifier(&default_store);
+                net_api_seen = true;
+                net_api_ok |= p.selector_available;
+                if let Some(pid) = p.pid {
+                    net_set.insert(pid);
                 }
                 if include_private_store {
                     let priv_store = shared_private_website_data_store_on_main(mtm);
-                    if priv_store.respondsToSelector(sel!(_networkProcessIdentifier)) {
-                        let pid: i32 = msg_send![&*priv_store, _networkProcessIdentifier];
-                        if pid > 0 {
-                            net_set.insert(pid);
-                        }
+                    let p = probe_network_process_identifier(&priv_store);
+                    net_api_ok |= p.selector_available;
+                    if let Some(pid) = p.pid {
+                        net_set.insert(pid);
                     }
                 }
                 if include_ephemeral_store {
                     let eph_store = crate::native::shared_ephemeral_website_data_store_on_main(mtm);
-                    if eph_store.respondsToSelector(sel!(_networkProcessIdentifier)) {
-                        let pid: i32 = msg_send![&*eph_store, _networkProcessIdentifier];
-                        if pid > 0 {
-                            net_set.insert(pid);
-                        }
+                    let p = probe_network_process_identifier(&eph_store);
+                    net_api_ok |= p.selector_available;
+                    if let Some(pid) = p.pid {
+                        net_set.insert(pid);
                     }
                 }
             }
@@ -496,6 +550,12 @@ pub fn collect_webview_pids_native(
             HashMap::<String, i32>::new(),
             gpu_set,
             net_set,
+            false, // web_api_seen
+            false, // web_api_ok
+            false, // gpu_api_seen
+            false, // gpu_api_ok
+            net_api_seen,
+            net_api_ok,
         )));
 
         for lbl in labels {
@@ -509,35 +569,49 @@ pub fn collect_webview_pids_native(
                     }
                     let wk_ref = &*wk;
                     let mut guard = cell_c.lock().unwrap();
-                    if wk_ref.respondsToSelector(sel!(_webProcessIdentifier)) {
-                        let pid: i32 = msg_send![wk_ref, _webProcessIdentifier];
-                        if pid > 0 {
-                            guard.0.insert(lbl_c, pid);
-                        }
+
+                    let wp = probe_web_process_identifier(wk_ref);
+                    guard.3 = true;
+                    guard.4 |= wp.selector_available;
+                    if let Some(pid) = wp.pid {
+                        guard.0.insert(lbl_c, pid);
                     }
-                    if wk_ref.respondsToSelector(sel!(_gpuProcessIdentifier)) {
-                        let gpid: i32 = msg_send![wk_ref, _gpuProcessIdentifier];
-                        if gpid > 0 {
-                            guard.1.insert(gpid);
-                        }
+
+                    let gp = probe_gpu_process_identifier(wk_ref);
+                    guard.5 = true;
+                    guard.6 |= gp.selector_available;
+                    if let Some(gpid) = gp.pid {
+                        guard.1.insert(gpid);
                     }
+
                     let store = wk_ref.configuration().websiteDataStore();
-                    if store.respondsToSelector(sel!(_networkProcessIdentifier)) {
-                        let npid: i32 = msg_send![&*store, _networkProcessIdentifier];
-                        if npid > 0 {
-                            guard.2.insert(npid);
-                        }
+                    let np = probe_network_process_identifier(&store);
+                    guard.7 = true;
+                    guard.8 |= np.selector_available;
+                    if let Some(npid) = np.pid {
+                        guard.2.insert(npid);
+                    }
+                    let wnp = probe_webview_network_process_identifier(wk_ref);
+                    guard.8 |= wnp.selector_available;
+                    if let Some(npid) = wnp.pid {
+                        guard.2.insert(npid);
                     }
                 });
             }
         }
 
-        let (wv_pids, gpus, nets) = {
+        let (wv_pids, gpus, nets, web_seen, web_ok, gpu_seen, gpu_ok, net_seen, net_ok) = {
             let mut guard = map_cell.lock().unwrap();
             (
                 std::mem::take(&mut guard.0),
                 std::mem::take(&mut guard.1),
                 std::mem::take(&mut guard.2),
+                guard.3,
+                guard.4,
+                guard.5,
+                guard.6,
+                guard.7,
+                guard.8,
             )
         };
         snap.webview_pids = wv_pids;
@@ -545,6 +619,9 @@ pub fn collect_webview_pids_native(
         snap.network_pids = nets.into_iter().collect();
         snap.gpu_pids.sort_unstable();
         snap.network_pids.sort_unstable();
+        snap.web_pid_api_available = !web_seen || web_ok;
+        snap.gpu_pid_api_available = !gpu_seen || gpu_ok;
+        snap.network_pid_api_available = !net_seen || net_ok;
 
         if let Some(sender) = tx_cell.lock().unwrap().take() {
             let _ = sender.send(snap);
@@ -626,14 +703,28 @@ const TAB_PERF_PROBE_JS: &str = r#"(() => {
     bytes += nativeBytes;
 
     const domNodes = document && document.getElementsByTagName ? document.getElementsByTagName('*').length : 0;
+    const act = globalThis[Symbol.for('__wb_tab_activity_v1')];
+    let onCall = false;
+    let uploading = false;
+    let unsavedForm = false;
+    if (act) {
+      try {
+        onCall = typeof act.isOnCall === 'function' ? Boolean(act.isOnCall()) : Boolean(act.liveTracks > 0);
+        uploading = Number(act.activeUploads || 0) > 0;
+        unsavedForm = Boolean(act.unsavedForm);
+      } catch {}
+    }
     return JSON.stringify({
       bytes: Math.max(0, Math.round(bytes)),
       reqs: Math.max(0, Math.round(reqs)),
       domNodes,
       docId,
+      onCall,
+      uploading,
+      unsavedForm,
     });
   } catch {
-    return '{"bytes":0,"reqs":0,"domNodes":0,"docId":""}';
+    return '{"bytes":0,"reqs":0,"domNodes":0,"docId":"","onCall":false,"uploading":false,"unsavedForm":false}';
   }
 })()"#;
 
@@ -678,6 +769,18 @@ pub fn sample_tab_page_metrics_native(
                             .and_then(|v| v.as_str())
                             .unwrap_or("")
                             .to_string();
+                        metrics.on_call = parsed
+                            .get("onCall")
+                            .and_then(|v| v.as_bool())
+                            .unwrap_or(false);
+                        metrics.uploading = parsed
+                            .get("uploading")
+                            .and_then(|v| v.as_bool())
+                            .unwrap_or(false);
+                        metrics.unsaved_form = parsed
+                            .get("unsavedForm")
+                            .and_then(|v| v.as_bool())
+                            .unwrap_or(false);
                     }
                 }
             }
@@ -713,20 +816,46 @@ mod tests {
 
     #[test]
     fn nettop_csv_parser_handles_dots_spaces_and_headers() {
-        assert_eq!(parse_nettop_csv_line(",bytes_in,bytes_out,"), None);
-        assert_eq!(parse_nettop_csv_line(""), None);
+        let std_cols = parse_nettop_header(",bytes_in,bytes_out,").expect("standard header");
         assert_eq!(
-            parse_nettop_csv_line("com.apple.WebKi.4812,15402000,98200,"),
+            std_cols,
+            NettopCsvCols {
+                proc_idx: 0,
+                rx_idx: 1,
+                tx_idx: 2
+            }
+        );
+        assert_eq!(
+            parse_nettop_csv_line_with_cols(",bytes_in,bytes_out,", std_cols),
+            None
+        );
+        assert_eq!(parse_nettop_csv_line_with_cols("", std_cols), None);
+        assert_eq!(
+            parse_nettop_csv_line_with_cols("com.apple.WebKi.4812,15402000,98200,", std_cols),
             Some((4812, 15_402_000, 98_200))
         );
         assert_eq!(
-            parse_nettop_csv_line("AirPlay Receive.789,0,42,"),
+            parse_nettop_csv_line_with_cols("AirPlay Receive.789,0,42,", std_cols),
             Some((789, 0, 42))
         );
         assert_eq!(
-            parse_nettop_csv_line("navigator.99102,1024,2048"),
+            parse_nettop_csv_line_with_cols("navigator.99102,1024,2048", std_cols),
             Some((99102, 1024, 2048))
         );
-        assert_eq!(parse_nettop_csv_line("badline,10,20,"), None);
+        assert_eq!(
+            parse_nettop_csv_line_with_cols("badline,10,20,", std_cols),
+            None
+        );
+
+        // macOS nettop with leading time column and swapped order
+        let time_cols =
+            parse_nettop_header("time,,bytes_out,bytes_in,").expect("time+swapped header");
+        assert_eq!(
+            parse_nettop_csv_line_with_cols(
+                "21:01:59.123456,com.apple.WebKit.Networking.5123,4096,122880,",
+                time_cols
+            ),
+            Some((5123, 122_880, 4096))
+        );
     }
 }

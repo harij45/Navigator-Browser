@@ -3,13 +3,30 @@ mod context_menu;
 mod drag_drop;
 mod keychain;
 mod media_pip;
+mod pdf_tools;
+mod pdf_view;
 mod perf;
+mod permissions;
 mod screenshots;
 mod security;
+mod webkit_private;
 mod window_chrome;
 
 pub use content_blocker::{
     attach_cached_content_blocker_on_main, sync_content_blocker_native,
+};
+pub use pdf_tools::{
+    add_pdf_note_native, find_in_pdf_webview_native, highlight_pdf_text_native,
+    inspect_pdf_file_native, read_pdf_webview_current_page_native, remove_pdf_highlights_native,
+    render_pdf_thumbnails_native, rotate_pdf_pages_native, scroll_pdf_webview_to_page_native,
+    search_pdf_text_native, PdfDocumentSummary, PdfOutlineNode, PdfSearchMatch,
+};
+pub use pdf_view::{
+    cleanup_native_pdf_view, hide_native_pdf_view, native_pdf_find, native_pdf_find_step,
+    native_pdf_get_state, native_pdf_go_to_page, native_pdf_highlight_selection, native_pdf_print,
+    native_pdf_set_draw_mode, native_pdf_set_editing_mode, native_pdf_set_zoom,
+    native_pdf_step_zoom, register_pdf_view_callback, show_pdf_zoom_menu_native,
+    sync_native_pdf_view, zoom_mode_from_str, zoom_mode_to_str,
 };
 pub use drag_drop::{
     install_drag_drop_hook_on_wk, install_webview_drag_drop_hook, load_file_url_native,
@@ -22,7 +39,8 @@ pub use keychain::{
 };
 pub use screenshots::{
     capture_webview_screenshot_native, capture_webview_viewport_slice_native,
-    decode_png_rgba_native, stitch_vertical_png_tiles_native,
+    decode_png_rgba_native, render_file_thumbnail_data_url_native,
+    stitch_vertical_png_tiles_native,
 };
 pub use security::{
     count_cookies_for_host_native, inspect_webview_certificate_native,
@@ -32,41 +50,48 @@ pub use security::{
 pub use perf::{
     collect_webview_pids_native, list_direct_child_pids_native, nettop_monitor_pid_native,
     sample_process_network_native, sample_process_rusage_native, sample_tab_page_metrics_native,
-    stop_process_network_monitor_native, system_hardware_info_native,
+    stop_process_network_monitor_native, system_hardware_info_native, terminate_process_pid_native,
+};
+pub use permissions::{
+    clear_all_session_permissions, clear_session_permission, clear_session_permissions_for_origin,
+    ensure_os_permission_native, is_session_permission_allowed, mark_session_permission_allowed,
+    show_site_notification_native,
 };
 
 pub use context_menu::{
     copy_text_to_clipboard_native, install_context_menu_hook_on_wk,
     register_context_menu_action_handler, register_context_menu_download_handler,
     register_context_menu_info_provider, show_back_forward_menu_native,
+    show_bookmark_folder_menu_native, show_bookmark_folder_picker_native,
     show_closed_tabs_menu_native, show_tab_context_menu_native,
 };
 pub use media_pip::{
-    enter_pip_for_tab_native, exit_pip_for_tab_native, is_ns_window_on_active_space,
-    is_webview_fullscreen_native_sync, is_webview_in_pip_native_sync, keep_webview_awake_for_media_native,
+    exit_pip_for_tab_native, is_webview_in_pip_native_sync, keep_webview_awake_for_media_native,
     pause_webview_media_if_not_pip_native, pause_webview_media_native,
-    register_active_space_change_observer, register_shift_escape_monitor,
-    toggle_picture_in_picture_native,
+    register_shift_escape_monitor, toggle_picture_in_picture_native,
 };
 pub use window_chrome::{
-    animate_webview_card_appearance, animate_webview_layer, bring_webview_to_front,
-    cleanup_ns_window_fullscreen_state, configure_macos_traffic_lights,
-    configure_macos_window_chrome_and_fullscreen, detect_system_dark_mode_native,
+    animate_webview_border_alpha_native, animate_webview_card_appearance,
+    animate_webview_frame_native, animate_webview_layer, bring_webview_to_front,
+    cleanup_ns_window_fullscreen_state, cleanup_split_dividers_native, configure_macos_traffic_lights,
+    configure_macos_window_chrome_and_fullscreen, confirm_close_tabs_native,
+    detect_system_dark_mode_native,
     is_cursor_inside_webview_native,
     is_ns_window_fullscreen, is_ns_window_fullscreen_transitioning, pick_download_folder_native,
     pick_export_bookmarks_html_native, pick_home_background_image_native,
-    pick_import_bookmarks_html_native, pick_save_path_native, register_system_theme_observer,
+    pick_import_bookmarks_html_native, pick_save_path_native, register_split_divider_callback,
+    register_system_theme_observer,
     reposition_macos_traffic_lights,
     send_webview_to_back, set_macos_traffic_lights_hidden, set_webview_border_alpha,
-    set_window_appearance_native,
-    style_webview_card,
+    set_window_appearance_native, show_share_sheet_native,
+    style_webview_card, sync_split_dividers_native, window_mouse_logical_pos_native,
 };
 
 use window_chrome::{
     build_https_only_warning_html, build_navigation_error_html, style_ns_view_card_on_main,
 };
 
-use super::{ChildWebviewResizeMode, DefaultBrowserStatus};
+use super::{ChildWebviewResizeMode, DefaultBrowserStatus, SitePermissionPromptRequest};
 use block2::{DynBlock, RcBlock};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, Bool, Imp, NSObject, ProtocolObject, Sel};
@@ -96,11 +121,18 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use url::Url;
 
-static ALLOW_CAMERA_PROMPT: AtomicBool = AtomicBool::new(false);
-static ALLOW_MIC_PROMPT: AtomicBool = AtomicBool::new(false);
+static ALLOW_CAMERA_PROMPT: AtomicBool = AtomicBool::new(true);
+static ALLOW_MIC_PROMPT: AtomicBool = AtomicBool::new(true);
+static ALLOW_LOCATION_PROMPT: AtomicBool = AtomicBool::new(true);
+static ALLOW_NOTIFICATIONS_PROMPT: AtomicBool = AtomicBool::new(true);
 
 type PermLookupCb = Arc<dyn Fn(&str, &str) -> Option<String> + Send + Sync>;
 type PermSaveCb = Arc<dyn Fn(&str, &str, &str) + Send + Sync>;
+type PermPromptCb = Arc<
+    dyn Fn(SitePermissionPromptRequest, Box<dyn FnOnce(bool, bool) + Send + 'static>)
+        + Send
+        + Sync,
+>;
 type NavIdleCb = Arc<dyn Fn(&str) + Send + Sync>;
 type NavHistoryStateCb = Arc<dyn Fn(&str, bool, bool) + Send + Sync>;
 type HttpDownloadCb =
@@ -108,6 +140,7 @@ type HttpDownloadCb =
 
 static SITE_PERM_LOOKUP_CB: Mutex<Option<PermLookupCb>> = Mutex::new(None);
 static SITE_PERM_SAVE_CB: Mutex<Option<PermSaveCb>> = Mutex::new(None);
+static SITE_PERM_PROMPT_CB: Mutex<Option<PermPromptCb>> = Mutex::new(None);
 static NAV_IDLE_CB: Mutex<Option<NavIdleCb>> = Mutex::new(None);
 static NAV_HISTORY_STATE_CB: Mutex<Option<NavHistoryStateCb>> = Mutex::new(None);
 static HTTP_DOWNLOAD_CB: Mutex<Option<HttpDownloadCb>> = Mutex::new(None);
@@ -138,6 +171,25 @@ where
     F: Fn(&str) + Send + Sync + 'static,
 {
     *NAV_IDLE_CB.lock().unwrap() = Some(Arc::new(cb));
+}
+
+fn intentionally_terminated_tabs(
+) -> &'static Mutex<std::collections::HashMap<String, std::time::Instant>> {
+    static MAP: OnceLock<Mutex<std::collections::HashMap<String, std::time::Instant>>> =
+        OnceLock::new();
+    MAP.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+}
+
+pub fn mark_tab_intentionally_terminated_native(tab_id: &str) {
+    let mut map = intentionally_terminated_tabs().lock().unwrap();
+    map.retain(|_, ts| ts.elapsed() < std::time::Duration::from_secs(10));
+    map.insert(tab_id.to_string(), std::time::Instant::now());
+}
+
+fn consume_intentionally_terminated_tab(tab_id: &str) -> bool {
+    let mut map = intentionally_terminated_tabs().lock().unwrap();
+    map.retain(|_, ts| ts.elapsed() < std::time::Duration::from_secs(10));
+    map.remove(tab_id).is_some()
 }
 
 fn notify_navigation_idle(label: &str) {
@@ -176,6 +228,18 @@ pub fn set_media_capture_permissions(camera_ask: bool, mic_ask: bool) {
     ALLOW_MIC_PROMPT.store(mic_ask, Ordering::SeqCst);
 }
 
+pub fn set_site_permission_defaults(
+    camera_ask: bool,
+    mic_ask: bool,
+    location_ask: bool,
+    notifications_ask: bool,
+) {
+    ALLOW_CAMERA_PROMPT.store(camera_ask, Ordering::SeqCst);
+    ALLOW_MIC_PROMPT.store(mic_ask, Ordering::SeqCst);
+    ALLOW_LOCATION_PROMPT.store(location_ask, Ordering::SeqCst);
+    ALLOW_NOTIFICATIONS_PROMPT.store(notifications_ask, Ordering::SeqCst);
+}
+
 static HTTPS_ONLY_ENABLED: AtomicBool = AtomicBool::new(false);
 static HTTPS_HTTP_EXCEPTIONS: std::sync::OnceLock<Mutex<std::collections::HashSet<String>>> =
     std::sync::OnceLock::new();
@@ -183,6 +247,62 @@ static HTTPS_UPGRADE_ATTEMPTS: std::sync::OnceLock<Mutex<HashMap<String, String>
     std::sync::OnceLock::new();
 static ACCEPTED_CERT_HOSTS: std::sync::OnceLock<Mutex<std::collections::HashSet<String>>> =
     std::sync::OnceLock::new();
+static PDF_MIME_TABS: std::sync::OnceLock<Mutex<std::collections::HashSet<String>>> =
+    std::sync::OnceLock::new();
+static PDF_MIME_CHANGED_CALLBACK: std::sync::OnceLock<
+    Mutex<Option<Box<dyn Fn(&str, bool) + Send + Sync>>>,
+> = std::sync::OnceLock::new();
+
+pub fn register_pdf_mime_changed_callback<F>(cb: F)
+where
+    F: Fn(&str, bool) + Send + Sync + 'static,
+{
+    let mut slot = PDF_MIME_CHANGED_CALLBACK
+        .get_or_init(|| Mutex::new(None))
+        .lock()
+        .unwrap();
+    *slot = Some(Box::new(cb));
+}
+
+fn set_tab_pdf_mime(label: &str, is_pdf: bool) {
+    let changed = {
+        let mut set = PDF_MIME_TABS
+            .get_or_init(|| Mutex::new(std::collections::HashSet::new()))
+            .lock()
+            .unwrap();
+        if is_pdf {
+            set.insert(label.to_string())
+        } else {
+            set.remove(label)
+        }
+    };
+    if changed {
+        if let Some(cb) = PDF_MIME_CHANGED_CALLBACK
+            .get_or_init(|| Mutex::new(None))
+            .lock()
+            .unwrap()
+            .as_ref()
+        {
+            cb(label, is_pdf);
+        }
+    }
+}
+
+pub fn is_tab_pdf_mime_native(label: &str) -> bool {
+    PDF_MIME_TABS
+        .get_or_init(|| Mutex::new(std::collections::HashSet::new()))
+        .lock()
+        .unwrap()
+        .contains(label)
+}
+
+pub fn clear_tab_pdf_mime_native(label: &str) {
+    PDF_MIME_TABS
+        .get_or_init(|| Mutex::new(std::collections::HashSet::new()))
+        .lock()
+        .unwrap()
+        .remove(label);
+}
 
 fn https_http_exceptions() -> &'static Mutex<std::collections::HashSet<String>> {
     HTTPS_HTTP_EXCEPTIONS.get_or_init(|| Mutex::new(std::collections::HashSet::new()))
@@ -323,6 +443,118 @@ fn save_site_permission(origin: &str, perm: &str, decision: &str) {
     }
 }
 
+pub fn register_site_permission_prompt_callback<F>(cb: F)
+where
+    F: Fn(SitePermissionPromptRequest, Box<dyn FnOnce(bool, bool) + Send + 'static>)
+        + Send
+        + Sync
+        + 'static,
+{
+    *SITE_PERM_PROMPT_CB.lock().unwrap() = Some(Arc::new(cb));
+}
+
+thread_local! {
+    /// Holds main-thread-only completions (wrapping WebKit decisionHandler RcBlocks)
+    /// while the non-blocking in-app permission popover awaits the user's choice.
+    static PENDING_PERM_COMPLETIONS: RefCell<HashMap<String, Box<dyn FnOnce(bool, bool) + 'static>>> =
+        RefCell::new(HashMap::new());
+}
+
+/// Ensures a WebKit `WKPermissionDecision` block is always invoked (defaulting
+/// to `Deny` if dropped early), preventing WebKit unhandled-completion assertions.
+struct WkDecisionGuard {
+    block: Option<RcBlock<dyn Fn(WKPermissionDecision)>>,
+}
+
+impl WkDecisionGuard {
+    fn new(block: RcBlock<dyn Fn(WKPermissionDecision)>) -> Self {
+        Self { block: Some(block) }
+    }
+
+    fn finish(mut self, decision: WKPermissionDecision) {
+        if let Some(b) = self.block.take() {
+            b.call((decision,));
+        }
+    }
+}
+
+impl Drop for WkDecisionGuard {
+    fn drop(&mut self) {
+        if let Some(b) = self.block.take() {
+            b.call((WKPermissionDecision::Deny,));
+        }
+    }
+}
+
+/// Ensures a WebKit `BOOL` decision block is always invoked (defaulting to `NO`).
+struct BoolDecisionGuard {
+    block: Option<RcBlock<dyn Fn(Bool)>>,
+}
+
+impl BoolDecisionGuard {
+    fn new(block: RcBlock<dyn Fn(Bool)>) -> Self {
+        Self { block: Some(block) }
+    }
+
+    fn finish(mut self, granted: bool) {
+        if let Some(b) = self.block.take() {
+            b.call((Bool::new(granted),));
+        }
+    }
+}
+
+impl Drop for BoolDecisionGuard {
+    fn drop(&mut self) {
+        if let Some(b) = self.block.take() {
+            b.call((Bool::NO,));
+        }
+    }
+}
+
+/// Dispatches an async in-app permission popover request anchored to `tab_id`,
+/// invoking `on_result(allowed, remember)` on the main thread when the user responds.
+unsafe fn request_site_permission_popover_on_main(
+    tab_id: Option<String>,
+    origin_key: String,
+    display_host: String,
+    permission_key: String,
+    permission_label: String,
+    on_result: Box<dyn FnOnce(bool, bool) + 'static>,
+) {
+    let Some(prompt_cb) = SITE_PERM_PROMPT_CB.lock().unwrap().clone() else {
+        on_result(false, false);
+        return;
+    };
+    let req_id = format!("perm-{}", uuid::Uuid::new_v4());
+    PENDING_PERM_COMPLETIONS.with(|slot| {
+        slot.borrow_mut().insert(req_id.clone(), on_result);
+    });
+    let req_id_for_cb = req_id.clone();
+    let responder: Box<dyn FnOnce(bool, bool) + Send + 'static> =
+        Box::new(move |allowed: bool, remember: bool| {
+            let rid = req_id_for_cb;
+            let main_block = RcBlock::new(move || {
+                let completion = PENDING_PERM_COMPLETIONS.with(|slot| slot.borrow_mut().remove(&rid));
+                if let Some(cb) = completion {
+                    cb(allowed, remember);
+                }
+            });
+            let queue = NSOperationQueue::mainQueue();
+            let _: () = msg_send![&queue, addOperationWithBlock: &*main_block];
+        });
+    prompt_cb(
+        SitePermissionPromptRequest {
+            request_id: req_id,
+            tab_id,
+            origin: origin_key,
+            host: display_host,
+            permission_key,
+            permission_label,
+        },
+        responder,
+    );
+}
+
 fn format_wk_origin(origin: &WKSecurityOrigin) -> (String, String) {
     unsafe {
         let proto = origin.protocol().to_string().to_ascii_lowercase();
@@ -352,28 +584,6 @@ fn format_wk_origin(origin: &WKSecurityOrigin) -> (String, String) {
     }
 }
 
-fn show_permission_nsalert(mtm: MainThreadMarker, display_host: &str, perm_label: &str) -> (bool, bool) {
-    let alert = NSAlert::new(mtm);
-    alert.setAlertStyle(NSAlertStyle::Informational);
-    alert.setMessageText(&NSString::from_str(&format!(
-        "Allow {display_host} to use your {perm_label}?"
-    )));
-    alert.setInformativeText(&NSString::from_str(
-        "You can manage or revoke saved site permissions anytime in Settings.",
-    ));
-    alert.addButtonWithTitle(&NSString::from_str("Allow Once"));
-    alert.addButtonWithTitle(&NSString::from_str("Always Allow"));
-    alert.addButtonWithTitle(&NSString::from_str("Deny"));
-    let resp = alert.runModal();
-    if resp == NSAlertFirstButtonReturn {
-        (true, false)
-    } else if resp == NSAlertSecondButtonReturn {
-        (true, true)
-    } else {
-        (false, false)
-    }
-}
-
 fn registrable_site(host: &str) -> String {
     let clean = host.trim().trim_end_matches('.').to_ascii_lowercase();
     let parts: Vec<&str> = clean.split('.').collect();
@@ -397,7 +607,69 @@ fn is_same_site_url(a: &Url, b: &Url) -> bool {
     }
 }
 
+fn evaluate_site_permission_decision(
+    origin_key: &str,
+    perm_name: &str,
+    global_ask: bool,
+) -> WKPermissionDecision {
+    if let Some(saved) = lookup_saved_site_permission(origin_key, perm_name) {
+        if saved == "allow" {
+            return WKPermissionDecision::Grant;
+        }
+        if saved == "deny" {
+            return WKPermissionDecision::Deny;
+        }
+    }
+    if permissions::is_session_permission_allowed(origin_key, perm_name) {
+        return WKPermissionDecision::Grant;
+    }
+    if global_ask {
+        WKPermissionDecision::Prompt
+    } else {
+        WKPermissionDecision::Deny
+    }
+}
+
+/// Evaluates saved / session / global policy for a set of permissions without showing UI.
+/// Returns `Some(true)` if already granted, `Some(false)` if denied, or `None` if a user prompt is required.
+fn check_site_permissions_without_prompt(
+    origin_key: &str,
+    perms: &[(&str, bool)],
+) -> Option<bool> {
+    let mut all_granted = true;
+    for (perm_name, global_ask) in perms {
+        match evaluate_site_permission_decision(origin_key, perm_name, *global_ask) {
+            WKPermissionDecision::Deny => return Some(false),
+            WKPermissionDecision::Prompt => {
+                all_granted = false;
+            }
+            WKPermissionDecision::Grant => {}
+            _ => {
+                all_granted = false;
+            }
+        }
+    }
+    if all_granted {
+        Some(true)
+    } else {
+        None
+    }
+}
+
+fn record_site_permission_grant(origin_key: &str, perms: &[&str], remember: bool) {
+    if origin_key.is_empty() {
+        return;
+    }
+    for perm_name in perms {
+        permissions::mark_session_permission_allowed(origin_key, perm_name);
+        if remember {
+            save_site_permission(origin_key, perm_name, "allow");
+        }
+    }
+}
+
 struct WbWebViewUIDelegateIvars {
+    tab_id: String,
     original: Option<Retained<ProtocolObject<dyn WKUIDelegate>>>,
 }
 
@@ -607,58 +879,91 @@ define_class!(
             let mic_ask = ALLOW_MIC_PROMPT.load(Ordering::SeqCst);
             let (origin_key, display_host) = format_wk_origin(origin);
 
-            let (perms, label): (Vec<(&str, bool)>, &str) =
-                if capture_type == WKMediaCaptureType::Camera {
-                    (vec![("camera", cam_ask)], "camera")
-                } else if capture_type == WKMediaCaptureType::Microphone {
-                    (vec![("microphone", mic_ask)], "microphone")
-                } else {
-                    (
-                        vec![("camera", cam_ask), ("microphone", mic_ask)],
-                        "camera and microphone",
-                    )
-                };
-
-            let mut all_saved_allow = true;
-            for (perm_name, global_ask) in &perms {
-                if let Some(saved) = lookup_saved_site_permission(&origin_key, perm_name) {
-                    if saved == "deny" {
-                        decision_handler.call((WKPermissionDecision::Deny,));
-                        return;
-                    }
-                    if saved != "allow" {
-                        all_saved_allow = false;
-                    }
-                } else {
-                    all_saved_allow = false;
-                    if !*global_ask {
-                        decision_handler.call((WKPermissionDecision::Deny,));
-                        return;
-                    }
-                }
-            }
-
-            if all_saved_allow {
-                decision_handler.call((WKPermissionDecision::Grant,));
-                return;
-            }
-
-            let decision = if let Some(mtm) = MainThreadMarker::new() {
-                let (allowed, remember) = show_permission_nsalert(mtm, &display_host, label);
-                if allowed && remember && !origin_key.is_empty() {
-                    for (perm_name, _) in &perms {
-                        save_site_permission(&origin_key, perm_name, "allow");
-                    }
-                }
-                if allowed {
-                    WKPermissionDecision::Grant
-                } else {
-                    WKPermissionDecision::Deny
-                }
+            let (perms, perm_key, label, wants_cam, wants_mic): (
+                Vec<(&str, bool)>,
+                &str,
+                &str,
+                bool,
+                bool,
+            ) = if capture_type == WKMediaCaptureType::Camera {
+                (vec![("camera", cam_ask)], "camera", "camera", true, false)
+            } else if capture_type == WKMediaCaptureType::Microphone {
+                (
+                    vec![("microphone", mic_ask)],
+                    "microphone",
+                    "microphone",
+                    false,
+                    true,
+                )
             } else {
-                WKPermissionDecision::Deny
+                (
+                    vec![("camera", cam_ask), ("microphone", mic_ask)],
+                    "camera+microphone",
+                    "camera and microphone",
+                    true,
+                    true,
+                )
             };
-            decision_handler.call((decision,));
+
+            let Some(mtm) = MainThreadMarker::new() else {
+                decision_handler.call((WKPermissionDecision::Deny,));
+                return;
+            };
+            let guard = WkDecisionGuard::new(decision_handler.copy());
+            match check_site_permissions_without_prompt(&origin_key, &perms) {
+                Some(false) => {
+                    guard.finish(WKPermissionDecision::Deny);
+                }
+                Some(true) => {
+                    permissions::ensure_os_media_access_on_main(
+                        mtm,
+                        wants_cam,
+                        wants_mic,
+                        Box::new(move |os_ok| {
+                            guard.finish(if os_ok {
+                                WKPermissionDecision::Grant
+                            } else {
+                                WKPermissionDecision::Deny
+                            });
+                        }),
+                    );
+                }
+                None => {
+                    let tab_id = Some(self.ivars().tab_id.clone());
+                    let perm_names: Vec<&'static str> = perms.iter().map(|(p, _)| *p).collect();
+                    let origin_for_cb = origin_key.clone();
+                    request_site_permission_popover_on_main(
+                        tab_id,
+                        origin_key,
+                        display_host,
+                        perm_key.to_string(),
+                        label.to_string(),
+                        Box::new(move |allowed, remember| {
+                            if !allowed {
+                                guard.finish(WKPermissionDecision::Deny);
+                                return;
+                            }
+                            record_site_permission_grant(&origin_for_cb, &perm_names, remember);
+                            if let Some(mtm_now) = MainThreadMarker::new() {
+                                permissions::ensure_os_media_access_on_main(
+                                    mtm_now,
+                                    wants_cam,
+                                    wants_mic,
+                                    Box::new(move |os_ok| {
+                                        guard.finish(if os_ok {
+                                            WKPermissionDecision::Grant
+                                        } else {
+                                            WKPermissionDecision::Deny
+                                        });
+                                    }),
+                                );
+                            } else {
+                                guard.finish(WKPermissionDecision::Deny);
+                            }
+                        }),
+                    );
+                }
+            }
         }
 
         #[unsafe(method(webView:requestDeviceOrientationAndMotionPermissionForOrigin:initiatedByFrame:decisionHandler:))]
@@ -672,16 +977,268 @@ define_class!(
             decision_handler.call((WKPermissionDecision::Deny,));
         }
     }
+
+    impl WbWebViewUIDelegate {
+        #[allow(non_snake_case)]
+        #[unsafe(method(webView:requestGeolocationPermissionForOrigin:initiatedByFrame:decisionHandler:))]
+        unsafe fn webView_requestGeolocationPermissionForOrigin_initiatedByFrame_decisionHandler(
+            &self,
+            _web_view: &WKWebView,
+            origin: &WKSecurityOrigin,
+            _frame: &WKFrameInfo,
+            decision_handler: &DynBlock<dyn Fn(WKPermissionDecision)>,
+        ) {
+            let loc_ask = ALLOW_LOCATION_PROMPT.load(Ordering::SeqCst);
+            let (origin_key, display_host) = format_wk_origin(origin);
+            let Some(mtm) = MainThreadMarker::new() else {
+                decision_handler.call((WKPermissionDecision::Deny,));
+                return;
+            };
+            let guard = WkDecisionGuard::new(decision_handler.copy());
+            match check_site_permissions_without_prompt(&origin_key, &[("location", loc_ask)]) {
+                Some(false) => guard.finish(WKPermissionDecision::Deny),
+                Some(true) => {
+                    let ok = permissions::ensure_os_location_access_on_main(mtm);
+                    guard.finish(if ok {
+                        WKPermissionDecision::Grant
+                    } else {
+                        WKPermissionDecision::Deny
+                    });
+                }
+                None => {
+                    let tab_id = Some(self.ivars().tab_id.clone());
+                    let origin_for_cb = origin_key.clone();
+                    request_site_permission_popover_on_main(
+                        tab_id,
+                        origin_key,
+                        display_host,
+                        "location".to_string(),
+                        "location".to_string(),
+                        Box::new(move |allowed, remember| {
+                            if !allowed {
+                                guard.finish(WKPermissionDecision::Deny);
+                                return;
+                            }
+                            record_site_permission_grant(&origin_for_cb, &["location"], remember);
+                            let ok = MainThreadMarker::new()
+                                .map(|m| permissions::ensure_os_location_access_on_main(m))
+                                .unwrap_or(false);
+                            guard.finish(if ok {
+                                WKPermissionDecision::Grant
+                            } else {
+                                WKPermissionDecision::Deny
+                            });
+                        }),
+                    );
+                }
+            }
+        }
+
+        #[allow(non_snake_case)]
+        #[unsafe(method(_webView:requestGeolocationPermissionForOrigin:initiatedByFrame:decisionHandler:))]
+        unsafe fn _webView_requestGeolocationPermissionForOrigin_initiatedByFrame_decisionHandler(
+            &self,
+            _web_view: &WKWebView,
+            origin: &WKSecurityOrigin,
+            _frame: &WKFrameInfo,
+            decision_handler: &DynBlock<dyn Fn(WKPermissionDecision)>,
+        ) {
+            let loc_ask = ALLOW_LOCATION_PROMPT.load(Ordering::SeqCst);
+            let (origin_key, display_host) = format_wk_origin(origin);
+            let Some(mtm) = MainThreadMarker::new() else {
+                decision_handler.call((WKPermissionDecision::Deny,));
+                return;
+            };
+            let guard = WkDecisionGuard::new(decision_handler.copy());
+            match check_site_permissions_without_prompt(&origin_key, &[("location", loc_ask)]) {
+                Some(false) => guard.finish(WKPermissionDecision::Deny),
+                Some(true) => {
+                    let ok = permissions::ensure_os_location_access_on_main(mtm);
+                    guard.finish(if ok {
+                        WKPermissionDecision::Grant
+                    } else {
+                        WKPermissionDecision::Deny
+                    });
+                }
+                None => {
+                    let tab_id = Some(self.ivars().tab_id.clone());
+                    let origin_for_cb = origin_key.clone();
+                    request_site_permission_popover_on_main(
+                        tab_id,
+                        origin_key,
+                        display_host,
+                        "location".to_string(),
+                        "location".to_string(),
+                        Box::new(move |allowed, remember| {
+                            if !allowed {
+                                guard.finish(WKPermissionDecision::Deny);
+                                return;
+                            }
+                            record_site_permission_grant(&origin_for_cb, &["location"], remember);
+                            let ok = MainThreadMarker::new()
+                                .map(|m| permissions::ensure_os_location_access_on_main(m))
+                                .unwrap_or(false);
+                            guard.finish(if ok {
+                                WKPermissionDecision::Grant
+                            } else {
+                                WKPermissionDecision::Deny
+                            });
+                        }),
+                    );
+                }
+            }
+        }
+
+        #[allow(non_snake_case)]
+        #[unsafe(method(_webView:requestGeolocationPermissionForFrame:decisionHandler:))]
+        unsafe fn _webView_requestGeolocationPermissionForFrame_decisionHandler(
+            &self,
+            _web_view: &WKWebView,
+            frame: &WKFrameInfo,
+            decision_handler: &DynBlock<dyn Fn(Bool)>,
+        ) {
+            let loc_ask = ALLOW_LOCATION_PROMPT.load(Ordering::SeqCst);
+            let origin = frame.securityOrigin();
+            let (origin_key, display_host) = format_wk_origin(&origin);
+            let Some(mtm) = MainThreadMarker::new() else {
+                decision_handler.call((Bool::NO,));
+                return;
+            };
+            let guard = BoolDecisionGuard::new(decision_handler.copy());
+            match check_site_permissions_without_prompt(&origin_key, &[("location", loc_ask)]) {
+                Some(false) => guard.finish(false),
+                Some(true) => {
+                    guard.finish(permissions::ensure_os_location_access_on_main(mtm));
+                }
+                None => {
+                    let tab_id = Some(self.ivars().tab_id.clone());
+                    let origin_for_cb = origin_key.clone();
+                    request_site_permission_popover_on_main(
+                        tab_id,
+                        origin_key,
+                        display_host,
+                        "location".to_string(),
+                        "location".to_string(),
+                        Box::new(move |allowed, remember| {
+                            if !allowed {
+                                guard.finish(false);
+                                return;
+                            }
+                            record_site_permission_grant(&origin_for_cb, &["location"], remember);
+                            let ok = MainThreadMarker::new()
+                                .map(|m| permissions::ensure_os_location_access_on_main(m))
+                                .unwrap_or(false);
+                            guard.finish(ok);
+                        }),
+                    );
+                }
+            }
+        }
+
+        #[allow(non_snake_case)]
+        #[unsafe(method(_webView:requestNotificationPermissionForSecurityOrigin:decisionHandler:))]
+        unsafe fn _webView_requestNotificationPermissionForSecurityOrigin_decisionHandler(
+            &self,
+            _web_view: &WKWebView,
+            origin: &WKSecurityOrigin,
+            decision_handler: &DynBlock<dyn Fn(Bool)>,
+        ) {
+            let notif_ask = ALLOW_NOTIFICATIONS_PROMPT.load(Ordering::SeqCst);
+            let (origin_key, display_host) = format_wk_origin(origin);
+            let Some(mtm) = MainThreadMarker::new() else {
+                decision_handler.call((Bool::NO,));
+                return;
+            };
+            let guard = BoolDecisionGuard::new(decision_handler.copy());
+            match check_site_permissions_without_prompt(&origin_key, &[("notifications", notif_ask)]) {
+                Some(false) => guard.finish(false),
+                Some(true) => {
+                    permissions::ensure_os_notification_access_on_main(
+                        mtm,
+                        Box::new(move |os_ok| {
+                            guard.finish(os_ok);
+                        }),
+                    );
+                }
+                None => {
+                    let tab_id = Some(self.ivars().tab_id.clone());
+                    let origin_for_cb = origin_key.clone();
+                    request_site_permission_popover_on_main(
+                        tab_id,
+                        origin_key,
+                        display_host,
+                        "notifications".to_string(),
+                        "notifications".to_string(),
+                        Box::new(move |allowed, remember| {
+                            if !allowed {
+                                guard.finish(false);
+                                return;
+                            }
+                            record_site_permission_grant(&origin_for_cb, &["notifications"], remember);
+                            if let Some(mtm_now) = MainThreadMarker::new() {
+                                permissions::ensure_os_notification_access_on_main(
+                                    mtm_now,
+                                    Box::new(move |os_ok| {
+                                        guard.finish(os_ok);
+                                    }),
+                                );
+                            } else {
+                                guard.finish(false);
+                            }
+                        }),
+                    );
+                }
+            }
+        }
+
+        #[allow(non_snake_case)]
+        #[unsafe(method(_webView:queryPermission:forOrigin:completionHandler:))]
+        unsafe fn _webView_queryPermission_forOrigin_completionHandler(
+            &self,
+            _web_view: &WKWebView,
+            name: &NSString,
+            origin: &WKSecurityOrigin,
+            completion_handler: &DynBlock<dyn Fn(WKPermissionDecision)>,
+        ) {
+            let (origin_key, _) = format_wk_origin(origin);
+            let norm = permissions::normalize_perm_key(&name.to_string());
+            let decision = match norm {
+                "camera" => evaluate_site_permission_decision(
+                    &origin_key,
+                    "camera",
+                    ALLOW_CAMERA_PROMPT.load(Ordering::SeqCst),
+                ),
+                "microphone" => evaluate_site_permission_decision(
+                    &origin_key,
+                    "microphone",
+                    ALLOW_MIC_PROMPT.load(Ordering::SeqCst),
+                ),
+                "location" => evaluate_site_permission_decision(
+                    &origin_key,
+                    "location",
+                    ALLOW_LOCATION_PROMPT.load(Ordering::SeqCst),
+                ),
+                "notifications" => evaluate_site_permission_decision(
+                    &origin_key,
+                    "notifications",
+                    ALLOW_NOTIFICATIONS_PROMPT.load(Ordering::SeqCst),
+                ),
+                _ => WKPermissionDecision::Prompt,
+            };
+            completion_handler.call((decision,));
+        }
+    }
 );
 
 impl WbWebViewUIDelegate {
     fn new(
         mtm: MainThreadMarker,
+        tab_id: String,
         original: Option<Retained<ProtocolObject<dyn WKUIDelegate>>>,
     ) -> Retained<Self> {
         let alloc = mtm
             .alloc::<WbWebViewUIDelegate>()
-            .set_ivars(WbWebViewUIDelegateIvars { original });
+            .set_ivars(WbWebViewUIDelegateIvars { tab_id, original });
         unsafe { msg_send![super(alloc), init] }
     }
 }
@@ -761,6 +1318,40 @@ define_class!(
                 *self.ivars().last_main_url.borrow_mut() = Some(action_url.clone());
             }
 
+            // Handle Safe Browsing warning "Go Back to Safety" button.
+            if action_url.starts_with("navigator-sb-back://") {
+                if web_view.canGoBack() {
+                    let _ = web_view.goBack();
+                } else if let Some(ns_blank) = NSURL::URLWithString(&NSString::from_str("about:blank")) {
+                    let req = NSURLRequest::requestWithURL(&ns_blank);
+                    let _ = web_view.loadRequest(&req);
+                }
+                decision_handler.call((WKNavigationActionPolicy::Cancel,));
+                return;
+            }
+
+            // Handle Safe Browsing warning "Visit anyway (unsafe)" override link.
+            if let Some(encoded_target) = action_url.strip_prefix("navigator-sb-allow://") {
+                let decoded = percent_encoding::percent_decode_str(encoded_target)
+                    .decode_utf8_lossy()
+                    .to_string();
+                if let Ok(parsed) = Url::parse(&decoded) {
+                    if matches!(parsed.scheme(), "http" | "https") {
+                        if let Some(host) = parsed.host_str() {
+                            crate::safebrowsing::allow_host_for_session(host);
+                        }
+                        if let Some(ns_url) =
+                            NSURL::URLWithString(&NSString::from_str(parsed.as_str()))
+                        {
+                            let req = NSURLRequest::requestWithURL(&ns_url);
+                            let _ = web_view.loadRequest(&req);
+                        }
+                    }
+                }
+                decision_handler.call((WKNavigationActionPolicy::Cancel,));
+                return;
+            }
+
             // Handle HTTPS-Only Mode "Continue to HTTP Site" opt-in link.
             if let Some(encoded_http) = action_url.strip_prefix("navigator-https-allow://") {
                 let decoded = percent_encoding::percent_decode_str(encoded_http)
@@ -797,6 +1388,21 @@ define_class!(
             {
                 decision_handler.call((WKNavigationActionPolicy::Allow,));
                 return;
+            }
+
+            // Phishing / Malware Safe Browsing: check top-level navigations locally before loading.
+            if is_main_frame
+                && (action_url.starts_with("http://") || action_url.starts_with("https://"))
+            {
+                if let Some(verdict) = crate::safebrowsing::check_navigation_url(&action_url) {
+                    let html =
+                        crate::safebrowsing::build_safe_browsing_warning_html(&action_url, &verdict);
+                    let ns_html = NSString::from_str(&html);
+                    let base = NSURL::URLWithString(&NSString::from_str(&action_url));
+                    let _ = web_view.loadHTMLString_baseURL(&ns_html, base.as_deref());
+                    decision_handler.call((WKNavigationActionPolicy::Cancel,));
+                    return;
+                }
             }
 
             // HTTPS-Only Mode: automatically upgrade top-level HTTP navigations for non-local hosts.
@@ -1070,6 +1676,9 @@ define_class!(
 
             // 3. Always display HTML documents unless explicitly marked as attachment.
             if matches!(mime_base.as_str(), "text/html" | "application/xhtml+xml") {
+                if is_main {
+                    set_tab_pdf_mime(&self.ivars().label, false);
+                }
                 decision_handler.call((WKNavigationResponsePolicy::Allow,));
                 return;
             }
@@ -1079,6 +1688,9 @@ define_class!(
                 mime_base.as_str(),
                 "application/pdf" | "application/x-pdf" | "text/pdf"
             ) {
+                if is_main {
+                    set_tab_pdf_mime(&self.ivars().label, true);
+                }
                 decision_handler.call((WKNavigationResponsePolicy::Allow,));
                 return;
             }
@@ -1131,6 +1743,23 @@ define_class!(
             }
 
             decision_handler.call((WKNavigationResponsePolicy::Allow,));
+        }
+
+        #[unsafe(method(webView:didStartProvisionalNavigation:))]
+        unsafe fn webView_didStartProvisionalNavigation(
+            &self,
+            web_view: &WKWebView,
+            navigation: Option<&WKNavigation>,
+        ) {
+            if let Some(orig) = self.ivars().original.as_ref() {
+                if orig.respondsToSelector(sel!(webView:didStartProvisionalNavigation:)) {
+                    WKNavigationDelegate::webView_didStartProvisionalNavigation(
+                        &**orig,
+                        web_view,
+                        navigation,
+                    );
+                }
+            }
         }
 
         #[unsafe(method(webView:didCommitNavigation:))]
@@ -1429,6 +2058,11 @@ define_class!(
                     );
                 }
             }
+            // Do not auto-reload if the user explicitly ended this tab's process from Performance Monitor.
+            if consume_intentionally_terminated_tab(&self.ivars().label) {
+                notify_navigation_idle(&self.ivars().label);
+                return;
+            }
             // Recover from blank white screen if WebKit's WebContent process crashed
             let should_reload = {
                 let mut st = self.ivars().crash_recoveries.borrow_mut();
@@ -1445,7 +2079,8 @@ define_class!(
                 }
             };
             if should_reload {
-                let _ = web_view.reload();
+                let fallback = self.ivars().last_main_url.borrow().clone();
+                reload_wk_webview_on_main(web_view, fallback.as_deref());
             } else {
                 notify_navigation_idle(&self.ivars().label);
             }
@@ -1542,7 +2177,7 @@ pub unsafe fn install_ui_delegate_on_wk(wk: &WKWebView, label: &str) {
         return;
     };
     let original = wk.UIDelegate();
-    let delegate = WbWebViewUIDelegate::new(mtm, original);
+    let delegate = WbWebViewUIDelegate::new(mtm, label.to_string(), original);
     wk.setUIDelegate(Some(ProtocolObject::from_ref(&*delegate)));
     UI_DELEGATES.with(|map| {
         map.borrow_mut().insert(label.to_string(), delegate);
@@ -1585,11 +2220,55 @@ pub fn cleanup_webview_native(webview: &tauri::Webview) {
     });
 }
 
+unsafe fn apply_smooth_rendering_prefs_on_main(prefs: &objc2_web_kit::WKPreferences) {
+    // Unlock native display refresh rate (120Hz ProMotion) and smooth wheel/keyboard
+    // scroll animation in WKWebView, matching Safari's smooth browsing pipeline.
+    let Some(wk_prefs_cls) = AnyClass::get(c"WKPreferences") else {
+        return;
+    };
+    let has_features: bool = msg_send![wk_prefs_cls, respondsToSelector: sel!(_features)];
+    let has_set_enabled: bool =
+        msg_send![prefs, respondsToSelector: sel!(_setEnabled:forFeature:)];
+    if !has_features || !has_set_enabled {
+        return;
+    }
+    let features: Option<Retained<NSArray<AnyObject>>> = msg_send![wk_prefs_cls, _features];
+    let Some(features) = features else {
+        return;
+    };
+    let key_60fps = NSString::from_str("PreferPageRenderingUpdatesNear60FPSEnabled");
+    let key_scroll_anim = NSString::from_str("ScrollAnimatorEnabled");
+    let key_kbd_scroll = NSString::from_str("EventHandlerDrivenSmoothKeyboardScrollingEnabled");
+    let mut matched = 0u8;
+    let count = features.count();
+    for i in 0..count {
+        let feat = features.objectAtIndex(i);
+        let key_opt: Option<Retained<NSString>> = msg_send![&*feat, key];
+        let Some(key_ns) = key_opt else {
+            continue;
+        };
+        if key_ns.isEqualToString(&key_60fps) {
+            let _: () = msg_send![prefs, _setEnabled: Bool::NO, forFeature: &*feat];
+            matched += 1;
+        } else if key_ns.isEqualToString(&key_scroll_anim)
+            || key_ns.isEqualToString(&key_kbd_scroll)
+        {
+            let _: () = msg_send![prefs, _setEnabled: Bool::YES, forFeature: &*feat];
+            matched += 1;
+        }
+        if matched == 3 {
+            break;
+        }
+    }
+}
+
 pub unsafe fn apply_pip_and_fullscreen_to_config_on_main(
     config: &WKWebViewConfiguration,
     allow_pip_and_fullscreen: bool,
 ) {
     let prefs = config.preferences();
+    apply_smooth_rendering_prefs_on_main(&prefs);
+    webkit_private::enable_web_permission_preferences(&prefs);
     prefs.setElementFullscreenEnabled(allow_pip_and_fullscreen);
     if prefs.respondsToSelector(sel!(_setFullScreenEnabled:)) {
         let _: () = msg_send![&*prefs, _setFullScreenEnabled: Bool::new(allow_pip_and_fullscreen)];
@@ -2188,6 +2867,7 @@ pub fn configure_child_webview_autoresizing(
                 NSAutoresizingMaskOptions::ViewWidthSizable
                     | NSAutoresizingMaskOptions::ViewHeightSizable
             }
+            ChildWebviewResizeMode::Manual => NSAutoresizingMaskOptions::empty(),
         };
         view_ref.setAutoresizingMask(mask);
     });
@@ -2458,7 +3138,7 @@ pub fn hard_reload_webview_native(webview: &tauri::Webview, fallback_url: Option
         };
         if target.starts_with("http://") || target.starts_with("https://") {
             if let (Some(ns_url), Some(cls)) = (
-                NSURL::URLWithString(&NSString::from_str(target)),
+                ns_url_from_str(target),
                 AnyClass::get(c"NSMutableURLRequest"),
             ) {
                 let req: Option<Retained<NSURLRequest>> = msg_send![
@@ -2477,58 +3157,128 @@ pub fn hard_reload_webview_native(webview: &tauri::Webview, fallback_url: Option
     });
 }
 
+unsafe fn ns_url_from_str(url_str: &str) -> Option<Retained<NSURL>> {
+    if let Some(u) = NSURL::URLWithString(&NSString::from_str(url_str)) {
+        return Some(u);
+    }
+    Url::parse(url_str)
+        .ok()
+        .and_then(|parsed| NSURL::URLWithString(&NSString::from_str(parsed.as_str())))
+}
+
+unsafe fn load_fresh_url_on_wk(wk_ref: &WKWebView, url_str: &str) -> bool {
+    let trimmed = url_str.trim();
+    if trimmed.is_empty() || trimmed == "about:blank" || trimmed.starts_with("data:") {
+        return false;
+    }
+    if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        if let (Some(ns_url), Some(cls)) =
+            (ns_url_from_str(trimmed), AnyClass::get(c"NSMutableURLRequest"))
+        {
+            // NSURLRequestReloadIgnoringLocalCacheData = 1
+            let req: Option<Retained<NSURLRequest>> = msg_send![
+                cls,
+                requestWithURL: &*ns_url,
+                cachePolicy: 1usize,
+                timeoutInterval: 60.0f64
+            ];
+            if let Some(req) = req {
+                let _ = wk_ref.loadRequest(&req);
+                return true;
+            }
+        }
+    }
+    if trimmed.starts_with("http://")
+        || trimmed.starts_with("https://")
+        || trimmed.starts_with("webkit-extension://")
+        || trimmed.starts_with("safari-web-extension://")
+        || trimmed.starts_with("file://")
+    {
+        if let Some(ns_url) = ns_url_from_str(trimmed) {
+            let req = NSURLRequest::requestWithURL(&ns_url);
+            let _ = wk_ref.loadRequest(&req);
+            return true;
+        }
+    }
+    false
+}
+
+unsafe fn reload_wk_webview_on_main(wk_ref: &WKWebView, fallback_url: Option<&str>) {
+    let was_loading = wk_ref.isLoading();
+
+    // Check whether WebKit actually has a committed page in its back/forward list.
+    // Calling `reloadFromOrigin()` on a WKWebView whose initial provisional navigation
+    // never committed (e.g. cancelled on startup or failed before commit) can silently
+    // no-op and leave the tab stuck on a blank white canvas.
+    let committed_url: String = {
+        let bfl: *mut AnyObject = msg_send![wk_ref, backForwardList];
+        if bfl.is_null() {
+            String::new()
+        } else {
+            let cur: *mut AnyObject = msg_send![bfl, currentItem];
+            if cur.is_null() {
+                String::new()
+            } else {
+                let item_url: Option<Retained<NSURL>> = msg_send![cur, URL];
+                item_url
+                    .and_then(|u| u.absoluteString())
+                    .map(|s| s.to_string())
+                    .unwrap_or_default()
+            }
+        }
+    };
+    let has_committed_item = !committed_url.is_empty()
+        && committed_url != "about:blank"
+        && !committed_url.starts_with("data:");
+
+    let current_url = wk_ref
+        .URL()
+        .and_then(|u| u.absoluteString())
+        .map(|s| s.to_string())
+        .unwrap_or_default();
+
+    let is_usable = |s: &str| !s.is_empty() && s != "about:blank" && !s.starts_with("data:");
+    let target_url: Option<&str> = if is_usable(&current_url) {
+        Some(current_url.as_str())
+    } else if is_usable(&committed_url) {
+        Some(committed_url.as_str())
+    } else {
+        fallback_url.filter(|s| is_usable(s))
+    };
+
+    if was_loading {
+        wk_ref.stopLoading();
+    }
+
+    // If no document has committed yet (blank/uncommitted webview) or we just aborted an
+    // in-flight load, always issue a fresh `loadRequest:` instead of `reloadFromOrigin()`.
+    if !has_committed_item || was_loading {
+        if let Some(target) = target_url {
+            if load_fresh_url_on_wk(wk_ref, target) {
+                return;
+            }
+        }
+        let _ = wk_ref.reloadFromOrigin();
+        return;
+    }
+
+    // Committed document: try native `reloadFromOrigin()`, and immediately verify it
+    // actually started a navigation (WebKit sets `isLoading` synchronously on start).
+    let nav = wk_ref.reloadFromOrigin();
+    if nav.is_none() || !wk_ref.isLoading() {
+        if let Some(target) = target_url {
+            let _ = load_fresh_url_on_wk(wk_ref, target);
+        }
+    }
+}
+
 pub fn reload_webview_native(webview: &tauri::Webview, fallback_url: Option<String>) {
     let _ = webview.with_webview(move |pv| unsafe {
         let wk = pv.inner() as *const WKWebView;
         if wk.is_null() {
             return;
         }
-        let wk_ref = &*wk;
-        if wk_ref.isLoading() {
-            wk_ref.stopLoading();
-        }
-        let current_url = wk_ref
-            .URL()
-            .and_then(|u| u.absoluteString())
-            .map(|s| s.to_string())
-            .unwrap_or_default();
-
-        let load_fallback = |url_str: &str| -> bool {
-            if url_str.starts_with("http://")
-                || url_str.starts_with("https://")
-                || url_str.starts_with("webkit-extension://")
-                || url_str.starts_with("safari-web-extension://")
-                || url_str.starts_with("file://")
-            {
-                if let Some(ns_url) = NSURL::URLWithString(&NSString::from_str(url_str)) {
-                    let req = NSURLRequest::requestWithURL(&ns_url);
-                    let _ = wk_ref.loadRequest(&req);
-                    return true;
-                }
-            }
-            false
-        };
-
-        if current_url.is_empty()
-            || current_url == "about:blank"
-            || current_url.starts_with("data:")
-        {
-            if let Some(url_str) = fallback_url.as_deref() {
-                if load_fallback(url_str) {
-                    return;
-                }
-            }
-            let _ = wk_ref.reloadFromOrigin();
-            return;
-        }
-
-        if wk_ref.reloadFromOrigin().is_none() {
-            let target = fallback_url
-                .as_deref()
-                .filter(|s| !s.is_empty())
-                .unwrap_or(&current_url);
-            let _ = load_fallback(target);
-        }
+        reload_wk_webview_on_main(&*wk, fallback_url.as_deref());
     });
 }
 
@@ -2588,38 +3338,58 @@ pub fn is_webview_non_persistent_native(
 
 pub fn prompt_site_permission_native(
     app: &tauri::AppHandle,
+    tab_id: Option<String>,
     origin: String,
     permission: String,
 ) -> tokio::sync::oneshot::Receiver<bool> {
     let (tx, rx) = tokio::sync::oneshot::channel();
     let tx_cell = Arc::new(Mutex::new(Some(tx)));
     let tx_fallback = tx_cell.clone();
-    let scheduled = app.run_on_main_thread(move || {
-        let allowed = if let Some(saved) = lookup_saved_site_permission(&origin, &permission) {
-            saved == "allow"
-        } else if let Some(mtm) = MainThreadMarker::new() {
-            let host = Url::parse(&origin)
-                .ok()
-                .and_then(|u| u.host_str().map(|h| h.to_string()))
-                .unwrap_or_else(|| origin.clone());
-            let label = match permission.as_str() {
-                "location" => "location",
-                "notifications" => "notifications",
-                "camera" => "camera",
-                "microphone" => "microphone",
-                _ => permission.as_str(),
-            };
-            let (ok, remember) = show_permission_nsalert(mtm, &host, label);
-            if ok && remember && !origin.is_empty() {
-                save_site_permission(&origin, &permission, "allow");
+    let scheduled = app.run_on_main_thread(move || unsafe {
+        if let Some(saved) = lookup_saved_site_permission(&origin, &permission) {
+            if let Some(sender) = tx_cell.lock().unwrap().take() {
+                let _ = sender.send(saved == "allow");
             }
-            ok
-        } else {
-            false
-        };
-        if let Some(sender) = tx_cell.lock().unwrap().take() {
-            let _ = sender.send(allowed);
+            return;
         }
+        if permissions::is_session_permission_allowed(&origin, &permission) {
+            if let Some(sender) = tx_cell.lock().unwrap().take() {
+                let _ = sender.send(true);
+            }
+            return;
+        }
+        let host = Url::parse(&origin)
+            .ok()
+            .and_then(|u| u.host_str().map(|h| h.to_string()))
+            .unwrap_or_else(|| origin.clone());
+        let label = match permission.as_str() {
+            "location" => "location",
+            "notifications" => "notifications",
+            "camera" => "camera",
+            "microphone" => "microphone",
+            _ => permission.as_str(),
+        };
+        let origin_for_cb = origin.clone();
+        let perm_for_cb = permission.clone();
+        let tx_for_cb = tx_cell.clone();
+        request_site_permission_popover_on_main(
+            tab_id,
+            origin,
+            host,
+            permission.clone(),
+            label.to_string(),
+            Box::new(move |ok, remember| {
+                if ok && !origin_for_cb.is_empty() {
+                    permissions::mark_session_permission_allowed(&origin_for_cb, &perm_for_cb);
+                    if remember {
+                        save_site_permission(&origin_for_cb, &perm_for_cb, "allow");
+                    }
+                }
+                if let Some(sender) = tx_for_cb.lock().unwrap().take() {
+                    let _ = sender.send(ok);
+                }
+            }),
+        );
     });
     if scheduled.is_err() {
         if let Some(sender) = tx_fallback.lock().unwrap().take() {
@@ -3015,6 +3785,16 @@ mod back_trap_tests {
             None,
         );
         assert_eq!(picked, None);
+    }
+
+    #[test]
+    fn ns_url_from_str_handles_standard_and_unicode_urls() {
+        unsafe {
+            let plain = super::ns_url_from_str("https://en.wikipedia.org/wiki/Main_Page");
+            assert!(plain.is_some());
+            let unicode = super::ns_url_from_str("https://en.wikipedia.org/wiki/Café");
+            assert!(unicode.is_some());
+        }
     }
 }
 

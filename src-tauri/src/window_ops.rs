@@ -229,6 +229,10 @@ pub(crate) fn merge_tab_into_window(
         let fresh_id = guard.allocate_tab_id();
         let (mut removed, was_active, src_empty, src_next_web) = {
             let src = guard.window_mut(source_win_id).unwrap();
+            if !src.tabs.iter().any(|t| t.id == tab_id) {
+                return Err("Tab not found.".to_string());
+            }
+            src.remove_tab_from_split(tab_id);
             let Some(pos) = src.tabs.iter().position(|t| t.id == tab_id) else {
                 return Err("Tab not found.".to_string());
             };
@@ -470,7 +474,7 @@ pub(crate) fn handle_window_fullscreen_event(
 ) {
     use crate::native::FullscreenEventKind;
 
-    let (focused, active_tab_id, active_is_home, active_internal, created) = {
+    let (focused, active_tab_id, active_is_home, active_internal, is_split, created) = {
         let guard = state.inner.read().unwrap();
         let Some(win) = guard.window(win_id) else {
             return;
@@ -481,6 +485,7 @@ pub(crate) fn handle_window_fullscreen_event(
             active.map(|t| t.id.clone()),
             active.map(|t| t.is_home()).unwrap_or(true),
             active.and_then(|t| t.internal_page()),
+            win.active_split_group().is_some(),
             win.created_tab_webviews.iter().cloned().collect::<Vec<_>>(),
         )
     };
@@ -502,9 +507,12 @@ pub(crate) fn handle_window_fullscreen_event(
 
     if transitioning {
         hide_tab_popover_now(app, win_id);
+        hide_tab_hover_card_now(app, win_id);
         hide_menu_popover_now(app, win_id);
         hide_omnibox_popover_now(app, win_id);
         hide_site_info_popover_now(app, win_id);
+        hide_bookmark_popover_now(app, win_id);
+        hide_permission_popover_now(app, win_id);
     }
 
     let _ = app.emit_to(
@@ -519,22 +527,24 @@ pub(crate) fn handle_window_fullscreen_event(
 
     match kind {
         FullscreenEventKind::WillEnter => {
-            if let Some(ref lbl) = active_content_label {
-                if let Some(wv) = app.get_webview(lbl) {
-                    crate::native::animate_webview_card_appearance(&wv, 0.0, 0.0, 0.30);
+            if !is_split {
+                if let Some(ref lbl) = active_content_label {
+                    if let Some(wv) = app.get_webview(lbl) {
+                        crate::native::animate_webview_card_appearance(&wv, 0.0, 0.0, 0.30);
+                    }
                 }
-            }
-            // Expand content edge-to-edge right as the fullscreen zoom begins so AppKit's
-            // native NSAutoresizingMask scales it at 120Hz with zero jump at the end.
-            if let Some(window) = app.get_window(win_id) {
-                if let Ok(phys_size) = window.inner_size() {
-                    let scale = window.scale_factor().unwrap_or(1.0);
-                    let logical: LogicalSize<f64> = phys_size.to_logical(scale);
-                    let w = logical.width.max(480.0);
-                    let h = logical.height.max(360.0);
-                    if let Some(ref lbl) = active_content_label {
-                        if let Some(wv) = app.get_webview(lbl) {
-                            set_webview_frame(&wv, 0.0, TOP_BAR_H, w, (h - TOP_BAR_H).max(120.0));
+                // Expand content edge-to-edge right as the fullscreen zoom begins so AppKit's
+                // native NSAutoresizingMask scales it at 120Hz with zero jump at the end.
+                if let Some(window) = app.get_window(win_id) {
+                    if let Ok(phys_size) = window.inner_size() {
+                        let scale = window.scale_factor().unwrap_or(1.0);
+                        let logical: LogicalSize<f64> = phys_size.to_logical(scale);
+                        let w = logical.width.max(480.0);
+                        let h = logical.height.max(360.0);
+                        if let Some(ref lbl) = active_content_label {
+                            if let Some(wv) = app.get_webview(lbl) {
+                                set_webview_frame(&wv, 0.0, TOP_BAR_H, w, (h - TOP_BAR_H).max(120.0));
+                            }
                         }
                     }
                 }
@@ -602,6 +612,7 @@ pub(crate) fn attach_browser_window_chrome_and_events(
     win_id: &str,
     is_private: bool,
     pos: Option<(f64, f64)>,
+    auto_focus_url: bool,
 ) -> Result<tauri::Window, String> {
     let win_title = if is_private {
         "Private Browsing — Navigator"
@@ -654,6 +665,11 @@ pub(crate) fn attach_browser_window_chrome_and_events(
     }
 
     let chrome_init = build_chrome_init_script(win_id, is_private, is_light);
+    let bar_init = if auto_focus_url {
+        format!("{chrome_init}\nwindow.__WB_AUTO_FOCUS_URL__ = true;")
+    } else {
+        chrome_init.clone()
+    };
 
     let top_h = top_chrome_height(state);
     let home_wv = window
@@ -686,7 +702,7 @@ pub(crate) fn attach_browser_window_chrome_and_events(
             .accept_first_mouse(true)
             .disable_drag_drop_handler()
             .background_color(win_bg)
-            .initialization_script(&chrome_init),
+            .initialization_script(&bar_init),
             LogicalPosition::new(0.0, 0.0),
             LogicalSize::new(1280.0, top_h),
         )
@@ -705,55 +721,54 @@ pub(crate) fn attach_browser_window_chrome_and_events(
     let state_handle = state.clone();
     let wid_ev = win_id.to_string();
     window.on_window_event(move |event| match event {
-        WindowEvent::CloseRequested { .. } | WindowEvent::Destroyed => {
-            #[cfg(target_os = "macos")]
-            if let Some(w) = app_handle.get_window(&wid_ev) {
-                if let Ok(ns_win) = w.ns_window() {
-                    crate::native::cleanup_ns_window_fullscreen_state(ns_win);
-                }
-            }
-            state_handle.persist_session_for_window(&wid_ev);
-            crate::webext::notify_window_closed_native(&app_handle, wid_ev.clone());
-            let (removed_tabs, any_windows_left, any_private_left) = {
-                let mut guard = state_handle.inner.write().unwrap();
-                let rem = guard.remove_window(&wid_ev);
-                let tabs = rem
-                    .map(|w| w.created_tab_webviews.into_iter().collect::<Vec<_>>())
-                    .unwrap_or_default();
-                (tabs, !guard.windows.is_empty(), guard.has_any_private_window())
-            };
-            cleanup_window_overlay_states(&wid_ev);
-            for tid in removed_tabs {
-                clear_webview_frame_cache(&tid);
-                crate::webext::notify_tab_closed_native(&app_handle, tid.clone());
-                if let Some(wv) = app_handle.get_webview(&tid) {
-                    pause_webview_media(&wv);
-                    crate::native::cleanup_webview_native(&wv);
-                }
-            }
-            if !any_private_left {
-                state_handle.private_site_permissions.clear_all();
-                state_handle.downloads.purge_private();
-                crate::native::reset_shared_private_website_data_store_native(&app_handle);
-            }
-            if !any_windows_left {
-                for sec in ["downloads", "settings"] {
-                    if let Some(sec_win) = app_handle.get_webview_window(sec) {
-                        let _ = sec_win.destroy();
+        WindowEvent::CloseRequested { api, .. } => {
+            let bypass_this_window = take_bypass_window_close_confirm(&wid_ev);
+            if !bypass_this_window && !should_bypass_quit_confirm() {
+                let web_tab_count = state_handle
+                    .inner
+                    .read()
+                    .unwrap()
+                    .window(&wid_ev)
+                    .map(|w| w.web_tab_count())
+                    .unwrap_or(0);
+                if web_tab_count > 1 {
+                    if show_close_tabs_confirm_dialog(
+                        &app_handle,
+                        &state_handle,
+                        Some(&wid_ev),
+                        web_tab_count,
+                        1,
+                        false,
+                    ) {
+                        api.prevent_close();
+                        return;
+                    }
+                    if !crate::native::confirm_close_tabs_native(web_tab_count, 1, false) {
+                        api.prevent_close();
+                        return;
                     }
                 }
             }
+            hide_confirm_dialog_now(&app_handle, &wid_ev);
+            cleanup_closing_browser_window(&app_handle, &state_handle, &wid_ev);
+        }
+        WindowEvent::Destroyed => {
+            cleanup_closing_browser_window(&app_handle, &state_handle, &wid_ev);
         }
         WindowEvent::Moved(_) => {
             hide_tab_popover_now(&app_handle, &wid_ev);
+            hide_tab_hover_card_now(&app_handle, &wid_ev);
             hide_menu_popover_now(&app_handle, &wid_ev);
             hide_omnibox_popover_now(&app_handle, &wid_ev);
             hide_tab_search_popover_now(&app_handle, &wid_ev);
             hide_site_info_popover_now(&app_handle, &wid_ev);
+            hide_bookmark_popover_now(&app_handle, &wid_ev);
+            hide_pdf_tools_popover_now(&app_handle, &wid_ev);
             handle_single_tab_window_moved(&app_handle, &state_handle, &wid_ev);
         }
         WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
             hide_tab_popover_now(&app_handle, &wid_ev);
+            hide_tab_hover_card_now(&app_handle, &wid_ev);
             hide_menu_popover_now(&app_handle, &wid_ev);
             hide_omnibox_popover_now(&app_handle, &wid_ev);
             let transitioning_fs = app_handle
@@ -766,6 +781,10 @@ pub(crate) fn attach_browser_window_chrome_and_events(
                 reposition_find_bar_if_visible(&app_handle, &wid_ev);
                 reposition_tab_search_if_visible(&app_handle, &state_handle, &wid_ev);
                 reposition_site_info_popover_if_visible(&app_handle, &state_handle, &wid_ev);
+                reposition_bookmark_popover_if_visible(&app_handle, &state_handle, &wid_ev);
+                reposition_permission_popover_if_visible(&app_handle, &state_handle, &wid_ev);
+                reposition_pdf_tools_popover_if_visible(&app_handle, &state_handle, &wid_ev);
+                reposition_confirm_dialog_if_visible(&app_handle, &state_handle, &wid_ev);
             }
         }
         WindowEvent::Focused(focused) => {
@@ -781,13 +800,17 @@ pub(crate) fn attach_browser_window_chrome_and_events(
             crate::webext::notify_window_focus_native(&app_handle, is_focused);
             if !is_focused {
                 hide_tab_popover_now(&app_handle, &wid_ev);
+                hide_tab_hover_card_now(&app_handle, &wid_ev);
                 hide_menu_popover_now(&app_handle, &wid_ev);
                 hide_omnibox_popover_now(&app_handle, &wid_ev);
                 hide_tab_search_popover_now(&app_handle, &wid_ev);
                 hide_site_info_popover_now(&app_handle, &wid_ev);
+                hide_bookmark_popover_now(&app_handle, &wid_ev);
+                hide_pdf_tools_popover_now(&app_handle, &wid_ev);
+                hide_confirm_dialog_now(&app_handle, &wid_ev);
                 state_handle.suggestions.cancel_current();
             }
-            let (created, pause_on_blur, allow_pip) = {
+            let (created, pause_on_blur) = {
                 let mut guard = state_handle.inner.write().unwrap();
                 if is_focused && guard.windows.contains_key(&wid_ev) {
                     guard.focused_window_id = wid_ev.clone();
@@ -798,18 +821,9 @@ pub(crate) fn attach_browser_window_chrome_and_events(
                 } else {
                     Vec::new()
                 };
-                (
-                    created,
-                    guard.browser_settings.pause_media_on_blur,
-                    guard.browser_settings.allow_pip_and_fullscreen,
-                )
+                (created, guard.browser_settings.pause_media_on_blur)
             };
-            if is_focused {
-                handle_active_space_changed(&app_handle, &state_handle);
-            } else if pause_on_blur {
-                // Defer blur pause briefly so macOS finishes updating `isOnActiveSpace()` during
-                // Desktop/Space swipes; never pause when moving to another Space or while playing
-                // a video eligible for Space auto-PiP or already in PiP.
+            if !is_focused && pause_on_blur {
                 let app_blur = app_handle.clone();
                 let state_blur = state_handle.clone();
                 let wid_blur = wid_ev.clone();
@@ -828,14 +842,8 @@ pub(crate) fn attach_browser_window_chrome_and_events(
                         if !still_unfocused {
                             return;
                         }
-                        if let Some(win) = app_main.get_window(&wid_blur) {
-                            if !is_window_on_active_space(&win) {
-                                handle_active_space_changed(&app_main, &state_blur);
-                                return;
-                            }
-                        }
                         for tid in &created_blur {
-                            if is_tab_in_pip(tid) || (allow_pip && is_tab_playing_video(tid)) {
+                            if is_tab_in_pip(tid) {
                                 continue;
                             }
                             if let Some(sv) = app_main.get_webview(tid) {
@@ -851,33 +859,48 @@ pub(crate) fn attach_browser_window_chrome_and_events(
                 is_focused,
             );
 
-            let is_fs = app_handle
-                .get_window(&wid_ev)
-                .map(|w| is_window_fullscreen(&w))
-                .unwrap_or(false);
-            let browser_alpha = if is_fs {
-                0.0
-            } else if is_focused {
-                0.10
+            let is_split = state_handle
+                .inner
+                .read()
+                .unwrap()
+                .window(&wid_ev)
+                .and_then(|w| w.active_split_group())
+                .is_some();
+            if is_split {
+                apply_layout_for_window(&app_handle, &state_handle, &wid_ev);
             } else {
-                0.05
-            };
-            if let Some(home) = app_handle.get_webview(&win_wv_label(&wid_ev, "browser-home")) {
-                crate::native::set_webview_border_alpha(&home, browser_alpha);
-            }
-            for page in InternalPage::ALL {
-                if let Some(iv) =
-                    app_handle.get_webview(&win_wv_label(&wid_ev, page.webview_label()))
-                {
-                    crate::native::set_webview_border_alpha(&iv, browser_alpha);
+                let is_fs = app_handle
+                    .get_window(&wid_ev)
+                    .map(|w| is_window_fullscreen(&w))
+                    .unwrap_or(false);
+                let browser_alpha = if is_fs {
+                    0.0
+                } else if is_focused {
+                    0.10
+                } else {
+                    0.05
+                };
+                for slot in 0..=2 {
+                    if let Some(home) =
+                        app_handle.get_webview(&win_wv_label(&wid_ev, home_slot_base_label(slot)))
+                    {
+                        crate::native::set_webview_border_alpha(&home, browser_alpha);
+                    }
                 }
-            }
-            for tab_id in created {
-                if is_tab_in_element_fullscreen(&tab_id) {
-                    continue;
+                for page in InternalPage::ALL {
+                    if let Some(iv) =
+                        app_handle.get_webview(&win_wv_label(&wid_ev, page.webview_label()))
+                    {
+                        crate::native::set_webview_border_alpha(&iv, browser_alpha);
+                    }
                 }
-                if let Some(sv) = app_handle.get_webview(&tab_id) {
-                    crate::native::set_webview_border_alpha(&sv, browser_alpha);
+                for tab_id in created {
+                    if is_tab_in_element_fullscreen(&tab_id) {
+                        continue;
+                    }
+                    if let Some(sv) = app_handle.get_webview(&tab_id) {
+                        crate::native::set_webview_border_alpha(&sv, browser_alpha);
+                    }
                 }
             }
         }
@@ -896,6 +919,8 @@ pub fn create_browser_window(
     pos: Option<(f64, f64)>,
     is_primary: bool,
 ) -> Result<String, String> {
+    #[cfg(target_os = "macos")]
+    set_suppress_auto_exit_on_last_window_close(false);
     let (win_id, tab_id, initial_web, initial_internal, initial_muted) = {
         let mut guard = state.inner.write().unwrap();
         let wid = if is_primary && !guard.windows.contains_key("main") {
@@ -931,6 +956,7 @@ pub fn create_browser_window(
             persist_session: !is_private && !has_other_normal,
             tabs: vec![tab],
             active_tab_id: Some(tid.clone()),
+            split_groups: Vec::new(),
             created_tab_webviews: std::collections::HashSet::new(),
             tab_lru: Vec::new(),
             closed_tabs: Vec::new(),
@@ -939,7 +965,15 @@ pub fn create_browser_window(
         (wid, tid, web, internal, muted)
     };
 
-    let window = attach_browser_window_chrome_and_events(app, state, &win_id, is_private, pos)?;
+    let auto_focus_url = initial_web.is_none() && initial_internal.is_none();
+    let window = attach_browser_window_chrome_and_events(
+        app,
+        state,
+        &win_id,
+        is_private,
+        pos,
+        auto_focus_url,
+    )?;
     crate::webext::notify_window_opened_native(app, win_id.clone());
 
     if let Some(page) = initial_internal {
@@ -959,6 +993,89 @@ pub fn create_browser_window(
     emit_chrome_state_for_window(app, state, &win_id);
     let _ = window.show();
     let _ = window.set_focus();
+    if auto_focus_url {
+        let bar_lbl = win_wv_label(&win_id, "browser-bar");
+        if let Some(bar) = app.get_webview(&bar_lbl) {
+            let _ = bar.set_focus();
+        }
+    }
     Ok(win_id)
 }
 
+
+pub(crate) fn cleanup_closing_browser_window(
+    app_handle: &AppHandle,
+    state_handle: &Arc<AppState>,
+    wid_ev: &str,
+) {
+    let still_present = state_handle
+        .inner
+        .read()
+        .unwrap()
+        .windows
+        .contains_key(wid_ev);
+    if !still_present {
+        return;
+    }
+    #[cfg(target_os = "macos")]
+    if let Some(w) = app_handle.get_window(wid_ev) {
+        if let Ok(ns_win) = w.ns_window() {
+            crate::native::cleanup_ns_window_fullscreen_state(ns_win);
+        }
+    }
+    state_handle.persist_session_for_window(wid_ev);
+    crate::webext::notify_window_closed_native(app_handle, wid_ev.to_string());
+    let (removed_tabs, any_windows_left, any_private_left) = {
+        let mut guard = state_handle.inner.write().unwrap();
+        let rem = guard.remove_window(wid_ev);
+        let tabs = rem
+            .map(|w| w.created_tab_webviews.into_iter().collect::<Vec<_>>())
+            .unwrap_or_default();
+        (tabs, !guard.windows.is_empty(), guard.has_any_private_window())
+    };
+    crate::native::cleanup_split_dividers_native(app_handle, wid_ev);
+    crate::native::cleanup_native_pdf_view(app_handle, wid_ev);
+    cleanup_window_overlay_states(wid_ev);
+    for tid in removed_tabs {
+        clear_webview_frame_cache(&tid);
+        crate::webext::notify_tab_closed_native(app_handle, tid.clone());
+        if let Some(wv) = app_handle.get_webview(&tid) {
+            pause_webview_media(&wv);
+            crate::native::cleanup_webview_native(&wv);
+        }
+    }
+    if !any_private_left {
+        state_handle.private_site_permissions.clear_all();
+        state_handle.downloads.purge_private();
+        crate::native::reset_shared_private_website_data_store_native(app_handle);
+    }
+    if !any_windows_left {
+        #[cfg(target_os = "macos")]
+        {
+            // Keep visible auxiliary windows (like About or Downloads) open; destroy hidden
+            // ones to release WebView RAM, and keep the app running in the macOS Dock/menu bar
+            // when closing the last window (until explicit ⌘Q).
+            let mut any_other_visible_window = false;
+            for sec in ["downloads", "settings", "performance", "about"] {
+                if let Some(sec_win) = app_handle.get_webview_window(sec) {
+                    if sec_win.is_visible().unwrap_or(false) {
+                        any_other_visible_window = true;
+                    } else {
+                        let _ = sec_win.destroy();
+                    }
+                }
+            }
+            if !any_other_visible_window {
+                set_suppress_auto_exit_on_last_window_close(true);
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            for sec in ["downloads", "settings", "performance", "about"] {
+                if let Some(sec_win) = app_handle.get_webview_window(sec) {
+                    let _ = sec_win.destroy();
+                }
+            }
+        }
+    }
+}

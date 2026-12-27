@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Tab Preview</title>
+  <link rel="stylesheet" href="styles/tokens.css" />
+  <link rel="stylesheet" href="styles/popovers.css" />
+  <link rel="stylesheet" href="styles/overrides.css" />
+  <link rel="stylesheet" href="styles/light-theme.css" />
+  <script src="lib/theme.js"></script>
+</head>
+<body class="thc-body">
+  <div class="thc-shell" id="thcShell">
+    <div class="thc-header">
+      <span class="thc-icon" id="thcIcon" aria-hidden="true"></span>
+      <div class="thc-meta">
+        <div class="thc-title" id="thcTitle">New Tab</div>
+        <div class="thc-sub-row">
+          <span class="thc-domain" id="thcDomain">Browser Home</span>
+          <span class="thc-badge" id="thcBadge" hidden></span>
+        </div>
+      </div>
+    </div>
+
+    <div class="thc-divider" aria-hidden="true"></div>
+
+    <div class="thc-actions">
+      <button type="button" class="thc-pill-btn" id="thcBookmarkBtn" title="Bookmark tab" aria-label="Bookmark tab">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path>
+        </svg>
+        <span class="thc-pill-label" id="thcBookmarkLabel">Save</span>
+      </button>
+
+      <button type="button" class="thc-pill-btn thc-split-btn" id="thcSplitBtn" title="Add to Split View" aria-label="Add to Split View">
+        <span class="thc-pill-icon" id="thcSplitIcon" aria-hidden="true"></span>
+        <span class="thc-pill-label" id="thcSplitLabel">Split</span>
+      </button>
+
+      <button type="button" class="thc-pill-btn thc-mute-btn" id="thcMuteBtn" title="Mute tab" aria-label="Mute tab" hidden>
+        <span class="thc-pill-icon" id="thcMuteIcon" aria-hidden="true"></span>
+      </button>
+
+      <button type="button" class="thc-close-pill" id="thcCloseBtn" title="Close tab" aria-label="Close tab">
+        <svg width="12.5" height="12.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true">
+          <line x1="18" y1="6" x2="6" y2="18"></line>
+          <line x1="6" y1="6" x2="18" y2="18"></line>
+        </svg>
+      </button>
+    </div>
+  </div>
+  <script src="lib/wb-utils.js"></script>
+  <script src="tab-hover-card.js"></script>
+</body>
+</html>

@@ -20,8 +20,19 @@ body[data-private="true"] {
 body[data-private="true"].tab-popover-body,
 body[data-private="true"] .tab-popover-shell,
 body[data-private="true"].menu-popover-body,
-body[data-private="true"] .menu-popover-shell {
+body[data-private="true"] .menu-popover-shell,
+body[data-private="true"].thc-body,
+body[data-private="true"] .thc-shell {
   background: #171324;
+}
+
+body[data-private="true"] .thc-pill-btn.is-active {
+  background: rgba(167, 139, 250, 0.16);
+  border-color: rgba(167, 139, 250, 0.36);
+}
+
+body[data-private="true"] .thc-pill-btn.is-active svg {
+  color: #c4b5fd;
 }
 
 .private-badge {
@@ -335,19 +346,20 @@ body.pointer-inside .tab-strip .tab-pill.is-pinned.has-audio:hover .tab-audio-bt
   cursor: not-allowed;
 }
 
-/* ── Sleeping Tab Visual Cue ── */
+/* ── Sleeping / Unloaded Tab Visual Cue ── */
 .tab-pill.is-sleeping .tab-pill-icon {
   filter: grayscale(100%);
-  opacity: 0.45;
+  opacity: 0.42;
   transition: filter 150ms ease, opacity 150ms ease;
 }
 
 .tab-pill.is-sleeping .tab-pill-title {
-  opacity: 0.56;
+  opacity: 0.50;
+  transition: opacity 150ms ease;
 }
 
 .tab-pill.is-sleeping:hover .tab-pill-icon {
-  filter: grayscale(50%);
+  filter: grayscale(45%);
   opacity: 0.78;
 }
 

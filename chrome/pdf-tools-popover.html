@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PDF Tools</title>
+  <link rel="stylesheet" href="styles/tokens.css" />
+  <link rel="stylesheet" href="styles/popovers.css" />
+  <link rel="stylesheet" href="styles/overrides.css" />
+  <link rel="stylesheet" href="styles/light-theme.css" />
+  <script src="lib/theme.js"></script>
+</head>
+<body class="popover-body pdf-tools-body">
+  <div class="pdf-tools-panel" id="pdfToolsPanel">
+    <div class="pdf-tools-head">
+      <div class="pdf-tools-title-wrap">
+        <div class="pdf-tools-title" id="pdfDocTitle">PDF Document</div>
+        <div class="pdf-tools-sub" id="pdfDocMeta">Loading…</div>
+      </div>
+      <div class="pdf-tools-quick">
+        <button type="button" class="pdf-icon-btn" id="pdfRotateBtn" title="Rotate 90° clockwise" aria-label="Rotate 90 degrees">
+          <svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"></polyline><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path></svg>
+        </button>
+        <button type="button" class="pdf-icon-btn" id="pdfPrintBtn" title="Print PDF (⌘P)" aria-label="Print PDF">
+          <svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 6 2 18 2 18 9"></polyline><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"></path><rect x="6" y="14" width="12" height="8"></rect></svg>
+        </button>
+        <button type="button" class="pdf-icon-btn" id="pdfSaveBtn" title="Save PDF Copy…" aria-label="Save PDF Copy">
+          <svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
+        </button>
+      </div>
+    </div>
+
+    <div class="pdf-tools-nav-row">
+      <div class="pdf-page-jump">
+        <button type="button" class="pdf-mini-btn" id="pdfPrevPageBtn" title="Previous page">‹</button>
+        <input type="number" id="pdfPageInput" class="pdf-page-input" min="1" value="1" aria-label="Page number" />
+        <span class="pdf-page-total" id="pdfPageTotal">/ 1</span>
+        <button type="button" class="pdf-mini-btn" id="pdfNextPageBtn" title="Next page">›</button>
+      </div>
+      <div class="pdf-zoom-group">
+        <button type="button" class="pdf-mini-btn" id="pdfZoomOutBtn" title="Zoom out">−</button>
+        <button type="button" class="pdf-mini-btn pdf-zoom-reset" id="pdfZoomResetBtn" title="Reset zoom">100%</button>
+        <button type="button" class="pdf-mini-btn" id="pdfZoomInBtn" title="Zoom in">+</button>
+      </div>
+    </div>
+
+    <div class="pdf-tabs" role="tablist">
+      <button type="button" class="pdf-tab-btn is-active" role="tab" data-pdf-tab="outline" aria-selected="true">Outline</button>
+      <button type="button" class="pdf-tab-btn" role="tab" data-pdf-tab="pages" aria-selected="false">Pages</button>
+      <button type="button" class="pdf-tab-btn" role="tab" data-pdf-tab="markup" aria-selected="false">Search &amp; Markup</button>
+    </div>
+
+    <div class="pdf-status-toast" id="pdfStatusToast" hidden></div>
+
+    <div class="pdf-tab-pane" id="pdfPaneOutline">
+      <div class="pdf-outline-list" id="pdfOutlineList"></div>
+    </div>
+
+    <div class="pdf-tab-pane" id="pdfPanePages" hidden>
+      <div class="pdf-thumb-grid" id="pdfThumbGrid"></div>
+      <button type="button" class="pdf-load-more-btn" id="pdfLoadMoreThumbsBtn" hidden>Load more pages</button>
+    </div>
+
+    <div class="pdf-tab-pane" id="pdfPaneMarkup" hidden>
+      <div class="pdf-section">
+        <div class="pdf-section-label">Search inside PDF</div>
+        <div class="pdf-input-row">
+          <input type="search" id="pdfSearchInput" class="pdf-text-input" placeholder="Find text in document…" spellcheck="false" autocomplete="off" />
+          <button type="button" class="pdf-action-btn" id="pdfSearchBtn">Find</button>
+        </div>
+        <div class="pdf-search-results" id="pdfSearchResults"></div>
+      </div>
+
+      <div class="pdf-section">
+        <div class="pdf-section-label">Highlight text</div>
+        <div class="pdf-input-row">
+          <input type="text" id="pdfHighlightInput" class="pdf-text-input" placeholder="Exact phrase to highlight…" autocomplete="off" />
+          <button type="button" class="pdf-action-btn primary" id="pdfHighlightBtn">Highlight</button>
+        </div>
+        <div class="pdf-color-swatches" id="pdfColorSwatches" role="radiogroup" aria-label="Highlight color">
+          <button type="button" class="pdf-swatch is-active" data-color="yellow" style="--sw:#facc15" title="Yellow"></button>
+          <button type="button" class="pdf-swatch" data-color="coral" style="--sw:#f47280" title="Coral Pink"></button>
+          <button type="button" class="pdf-swatch" data-color="mint" style="--sw:#34d399" title="Mint Green"></button>
+          <button type="button" class="pdf-swatch" data-color="sky" style="--sw:#60a5fa" title="Sky Blue"></button>
+        </div>
+      </div>
+
+      <div class="pdf-section">
+        <div class="pdf-section-label">Add sticky note</div>
+        <div class="pdf-input-row">
+          <input type="text" id="pdfNoteInput" class="pdf-text-input" placeholder="Note for current page…" autocomplete="off" />
+          <button type="button" class="pdf-action-btn" id="pdfAddNoteBtn">Add</button>
+        </div>
+      </div>
+    </div>
+  </div>
+  <script src="pdf-tools-popover.js"></script>
+</body>
+</html>

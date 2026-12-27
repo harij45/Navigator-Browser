@@ -570,6 +570,7 @@
       if (!q) {
         group.hidden = false;
         group.querySelectorAll('.settings-card').forEach(c => { c.hidden = false; });
+        group.querySelectorAll('.settings-sub-heading').forEach(h => { h.hidden = false; });
         group.querySelectorAll('.settings-row').forEach(r => { r.hidden = false; });
         anyVisible = true;
         continue;
@@ -590,6 +591,10 @@
       group.querySelectorAll('.settings-card').forEach(card => {
         const cardRows = [...card.querySelectorAll('.settings-row')];
         card.hidden = cardRows.length > 0 && cardRows.every(r => r.hidden);
+      });
+      group.querySelectorAll('.settings-sub-heading').forEach(heading => {
+        const nextCard = heading.nextElementSibling;
+        heading.hidden = Boolean(nextCard && nextCard.classList.contains('settings-card') && nextCard.hidden);
       });
       group.hidden = !groupHasMatch;
       if (groupHasMatch) anyVisible = true;
@@ -908,19 +913,26 @@
 
   function renderAboutCardUpdater(snap) {
     if (!snap) return;
-    const ver = snap.currentVersion || '0.1.0';
-    const hasUpdate = snap.status === 'available';
+    const ver = snap.currentVersion || '0.1.2';
+    const isReady = snap.status === 'ready';
+    const hasUpdate = snap.status === 'available' || isReady;
     if (openAboutPageBtn) {
       openAboutPageBtn.classList.toggle('has-update', hasUpdate);
     }
     if (settingsAboutDesc) {
-      settingsAboutDesc.textContent = hasUpdate && snap.latestVersion
-        ? `Version ${ver} · Update v${snap.latestVersion} is ready to install`
-        : `Version ${ver} · App info & software updates`;
+      if (isReady && snap.latestVersion) {
+        settingsAboutDesc.textContent = `Version ${ver} · Update v${snap.latestVersion} downloaded — restart to apply`;
+      } else if (snap.status === 'available' && snap.latestVersion) {
+        settingsAboutDesc.textContent = `Version ${ver} · Update v${snap.latestVersion} is available`;
+      } else {
+        settingsAboutDesc.textContent = `Version ${ver} · App info & software updates`;
+      }
     }
     if (settingsAboutUpdatePill) {
       settingsAboutUpdatePill.classList.toggle('is-update', hasUpdate);
-      if (hasUpdate) {
+      if (isReady) {
+        settingsAboutUpdatePill.textContent = 'Restart to update';
+      } else if (snap.status === 'available') {
         settingsAboutUpdatePill.textContent = snap.latestVersion
           ? `Update v${snap.latestVersion}`
           : 'Update available';
@@ -930,6 +942,8 @@
         settingsAboutUpdatePill.textContent = 'Checking…';
       } else if (snap.status === 'downloading') {
         settingsAboutUpdatePill.textContent = 'Downloading…';
+      } else if (snap.status === 'verifying') {
+        settingsAboutUpdatePill.textContent = 'Preparing…';
       } else {
         settingsAboutUpdatePill.textContent = 'Check for updates';
       }
@@ -937,7 +951,7 @@
   }
 
   openAboutPageBtn?.addEventListener('click', () => {
-    void invoke('chrome_open_internal_page', { page: 'about' }).catch(err =>
+    void invoke('chrome_open_about_window').catch(err =>
       showToast(String(err), true)
     );
   });

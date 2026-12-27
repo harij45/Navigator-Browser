@@ -12,7 +12,7 @@ pub const DEFAULT_UPDATE_REPO: &str = "harij45/Navigator-Browser";
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdaterSnapshot {
-    pub status: String, // "idle" | "checking" | "available" | "up_to_date" | "downloading" | "installing" | "error" | "not_configured"
+    pub status: String, // "idle" | "checking" | "available" | "up_to_date" | "downloading" | "verifying" | "ready" | "installing" | "error" | "not_configured"
     pub current_version: String,
     pub latest_version: Option<String>,
     pub release_notes: Option<String>,
@@ -32,8 +32,18 @@ pub struct UpdaterSnapshot {
     pub data_dir: String,
 }
 
+#[derive(Debug, Clone)]
+struct StagedUpdate {
+    version: String,
+    target_app: PathBuf,
+    staged_app: PathBuf,
+    staging_dir: PathBuf,
+    archive_path: PathBuf,
+}
+
 pub struct UpdaterState {
     inner: Mutex<UpdaterSnapshot>,
+    staged: Mutex<Option<StagedUpdate>>,
 }
 
 impl UpdaterState {
@@ -82,11 +92,40 @@ impl UpdaterState {
                 webkit_version,
                 data_dir: data_dir.to_string_lossy().to_string(),
             }),
+            staged: Mutex::new(None),
         }
     }
 
     pub fn snapshot(&self) -> UpdaterSnapshot {
         self.inner.lock().unwrap().clone()
+    }
+
+    pub fn should_auto_check_on_open(&self) -> bool {
+        let s = self.inner.lock().unwrap();
+        if s.repo.is_empty() {
+            return false;
+        }
+        match s.status.as_str() {
+            "idle" | "error" => true,
+            "up_to_date" => match s.last_checked_at.as_deref() {
+                Some(iso) => chrono::DateTime::parse_from_rfc3339(iso)
+                    .map(|dt| {
+                        chrono::Utc::now().signed_duration_since(dt.with_timezone(&chrono::Utc))
+                            >= chrono::Duration::minutes(5)
+                    })
+                    .unwrap_or(true),
+                None => true,
+            },
+            _ => false,
+        }
+    }
+
+    fn staged_update(&self) -> Option<StagedUpdate> {
+        self.staged.lock().unwrap().clone()
+    }
+
+    fn set_staged_update(&self, staged: Option<StagedUpdate>) {
+        *self.staged.lock().unwrap() = staged;
     }
 
     pub fn update<F: FnOnce(&mut UpdaterSnapshot)>(&self, f: F) -> UpdaterSnapshot {
@@ -311,7 +350,8 @@ fn pick_github_asset_url(assets: &[GhAsset]) -> Option<String> {
         .map(|a| a.browser_download_url.clone())
 }
 
-fn emit_updater_state(app: &AppHandle, state: &AppState, snap: &UpdaterSnapshot) {
+pub fn emit_updater_state(app: &AppHandle, state: &AppState, snap: &UpdaterSnapshot) {
+    use tauri::Emitter;
     for target in [
         "browser-bar",
         "menu-popover",
@@ -320,6 +360,7 @@ fn emit_updater_state(app: &AppHandle, state: &AppState, snap: &UpdaterSnapshot)
     ] {
         crate::emit_to_all_windows_chrome(app, state, target, "updater-state-changed", snap.clone());
     }
+    let _ = app.emit_to("about", "updater-state-changed", snap.clone());
 }
 
 async fn fetch_latest_release(repo: &str) -> Result<ResolvedRelease, String> {
@@ -332,7 +373,13 @@ async fn fetch_latest_release(repo: &str) -> Result<ResolvedRelease, String> {
     let releases_page = format!("https://github.com/{repo}/releases/latest");
     let manifest_url = format!("https://github.com/{repo}/releases/latest/download/latest.json");
 
-    if let Ok(resp) = client.get(&manifest_url).send().await {
+    if let Ok(resp) = client
+        .get(&manifest_url)
+        .header("Cache-Control", "no-cache")
+        .header("Pragma", "no-cache")
+        .send()
+        .await
+    {
         if resp.status().is_success() {
             if let Ok(manifest) = resp.json::<LatestManifest>().await {
                 let mut dl_url = None;
@@ -362,6 +409,7 @@ async fn fetch_latest_release(repo: &str) -> Result<ResolvedRelease, String> {
     let resp = client
         .get(&api_url)
         .header("Accept", "application/vnd.github+json")
+        .header("Cache-Control", "no-cache")
         .send()
         .await
         .map_err(|e| format!("Could not reach the update server: {e}"))?;
@@ -389,6 +437,22 @@ async fn fetch_latest_release(repo: &str) -> Result<ResolvedRelease, String> {
 }
 
 pub async fn check_for_updates(app: AppHandle, state: Arc<AppState>) -> UpdaterSnapshot {
+    let current = state.updater.snapshot();
+    if matches!(
+        current.status.as_str(),
+        "checking" | "downloading" | "verifying" | "installing"
+    ) {
+        return current;
+    }
+    let staged_ready = if current.status == "ready" {
+        state
+            .updater
+            .staged_update()
+            .filter(|st| st.staged_app.join("Contents/Info.plist").is_file())
+    } else {
+        None
+    };
+
     let repo = {
         let configured = state.inner.read().unwrap().browser_settings.update_repo.clone();
         effective_repo_for(&configured)
@@ -403,7 +467,9 @@ pub async fn check_for_updates(app: AppHandle, state: Arc<AppState>) -> UpdaterS
         return snap;
     }
 
-    let current_ver = {
+    let current_ver = if staged_ready.is_some() {
+        current.current_version.clone()
+    } else {
         let s = state.updater.update(|st| {
             st.repo = repo.clone();
             st.status = "checking".to_string();
@@ -416,6 +482,18 @@ pub async fn check_for_updates(app: AppHandle, state: Arc<AppState>) -> UpdaterS
     match fetch_latest_release(&repo).await {
         Ok(rel) => {
             let now_iso = chrono::Utc::now().to_rfc3339();
+            if let Some(staged) = staged_ready {
+                if !is_newer_version(&staged.version, &rel.version) {
+                    let snap = state.updater.update(|st| {
+                        st.last_checked_at = Some(now_iso);
+                        st.status = "ready".to_string();
+                        st.error = None;
+                    });
+                    emit_updater_state(&app, &state, &snap);
+                    return snap;
+                }
+                state.updater.set_staged_update(None);
+            }
             let newer = is_newer_version(&current_ver, &rel.version);
             let snap = state.updater.update(|st| {
                 st.last_checked_at = Some(now_iso);
@@ -439,6 +517,14 @@ pub async fn check_for_updates(app: AppHandle, state: Arc<AppState>) -> UpdaterS
         }
         Err(err) => {
             let now_iso = chrono::Utc::now().to_rfc3339();
+            if staged_ready.is_some() {
+                let snap = state.updater.update(|st| {
+                    st.last_checked_at = Some(now_iso);
+                    st.status = "ready".to_string();
+                });
+                emit_updater_state(&app, &state, &snap);
+                return snap;
+            }
             let snap = state.updater.update(|st| {
                 st.last_checked_at = Some(now_iso);
                 st.status = "error".to_string();
@@ -488,24 +574,49 @@ fn verify_sha256_file(path: &Path, expected_hex: &str) -> Result<(), String> {
     }
 }
 
+fn fail_update(app: &AppHandle, state: &AppState, msg: String) -> Result<UpdaterSnapshot, String> {
+    let err_snap = state.updater.update(|s| {
+        s.status = "error".to_string();
+        s.error = Some(msg.clone());
+    });
+    emit_updater_state(app, state, &err_snap);
+    Err(msg)
+}
+
+/// Step 1: Download, verify, and stage the update bundle without restarting yet.
+/// Transitions updater state to `"ready"` so the user can manually click "Restart to Update".
 pub async fn install_available_update(
     app: AppHandle,
     state: Arc<AppState>,
 ) -> Result<UpdaterSnapshot, String> {
     let snap = state.updater.snapshot();
-    if snap.status == "downloading" || snap.status == "installing" {
+    if matches!(
+        snap.status.as_str(),
+        "downloading" | "verifying" | "installing"
+    ) {
+        return Ok(snap);
+    }
+    if snap.status == "ready"
+        && state
+            .updater
+            .staged_update()
+            .is_some_and(|st| st.staged_app.join("Contents/Info.plist").is_file())
+    {
         return Ok(snap);
     }
     let Some(download_url) = snap.download_url.clone() else {
-        return Err("This release does not include a macOS .app.tar.gz or .zip update archive.".to_string());
+        return Err(
+            "This release does not include a macOS .app.tar.gz or .zip update archive.".to_string(),
+        );
     };
     let Some(target_app) = current_app_bundle_path() else {
         return Err(
-            "In-app installation only runs inside the packaged Navigator.app bundle. Use 'View Release' to download from a dev build."
+            "In-app updates can only be installed inside the packaged Navigator.app bundle."
                 .to_string(),
         );
     };
 
+    state.updater.set_staged_update(None);
     let starting = state.updater.update(|s| {
         s.status = "downloading".to_string();
         s.error = None;
@@ -527,77 +638,75 @@ pub async fn install_available_update(
     let _ = std::fs::remove_dir_all(&staging_dir);
     let _ = std::fs::create_dir_all(&staging_dir);
 
-    let client = reqwest::Client::builder()
+    let client = match reqwest::Client::builder()
         .user_agent("Navigator-Updater/1.0")
         .build()
-        .map_err(|e| format!("HTTP client error: {e}"))?;
+    {
+        Ok(c) => c,
+        Err(e) => return fail_update(&app, &state, format!("HTTP client error: {e}")),
+    };
 
-    let mut resp = client
-        .get(&download_url)
-        .send()
-        .await
-        .map_err(|e| format!("Failed to download update: {e}"))?;
+    let mut resp = match client.get(&download_url).send().await {
+        Ok(r) => r,
+        Err(e) => return fail_update(&app, &state, format!("Failed to download update: {e}")),
+    };
     if !resp.status().is_success() {
-        let msg = format!("Download failed with HTTP {}.", resp.status().as_u16());
-        let err_snap = state.updater.update(|s| {
-            s.status = "error".to_string();
-            s.error = Some(msg.clone());
-        });
-        emit_updater_state(&app, &state, &err_snap);
-        return Err(msg);
+        return fail_update(
+            &app,
+            &state,
+            format!("Download failed with HTTP {}.", resp.status().as_u16()),
+        );
     }
 
     let total = resp.content_length();
-    let mut file = tokio::fs::File::create(&archive_path)
-        .await
-        .map_err(|e| format!("Could not write update file: {e}"))?;
+    let mut file = match tokio::fs::File::create(&archive_path).await {
+        Ok(f) => f,
+        Err(e) => return fail_update(&app, &state, format!("Could not write update file: {e}")),
+    };
     let mut downloaded: u64 = 0;
     let mut last_emit = std::time::Instant::now();
 
     use tokio::io::AsyncWriteExt;
-    while let Some(chunk) = resp
-        .chunk()
-        .await
-        .map_err(|e| format!("Download interrupted: {e}"))?
-    {
-        file.write_all(&chunk)
-            .await
-            .map_err(|e| format!("Disk write error: {e}"))?;
-        downloaded = downloaded.saturating_add(chunk.len() as u64);
-        if last_emit.elapsed() >= std::time::Duration::from_millis(120) {
-            last_emit = std::time::Instant::now();
-            let pct = total
-                .filter(|&t| t > 0)
-                .map(|t| (downloaded as f64 / t as f64).clamp(0.0, 1.0))
-                .unwrap_or(0.0);
-            let prog_snap = state.updater.update(|s| {
-                s.downloaded_bytes = downloaded;
-                s.total_bytes = total;
-                s.progress = pct;
-            });
-            emit_updater_state(&app, &state, &prog_snap);
+    loop {
+        match resp.chunk().await {
+            Ok(Some(chunk)) => {
+                if let Err(e) = file.write_all(&chunk).await {
+                    return fail_update(&app, &state, format!("Disk write error: {e}"));
+                }
+                downloaded = downloaded.saturating_add(chunk.len() as u64);
+                if last_emit.elapsed() >= std::time::Duration::from_millis(120) {
+                    last_emit = std::time::Instant::now();
+                    let pct = total
+                        .filter(|&t| t > 0)
+                        .map(|t| (downloaded as f64 / t as f64).clamp(0.0, 1.0))
+                        .unwrap_or(0.0);
+                    let prog_snap = state.updater.update(|s| {
+                        s.downloaded_bytes = downloaded;
+                        s.total_bytes = total;
+                        s.progress = pct;
+                    });
+                    emit_updater_state(&app, &state, &prog_snap);
+                }
+            }
+            Ok(None) => break,
+            Err(e) => return fail_update(&app, &state, format!("Download interrupted: {e}")),
         }
     }
     let _ = file.flush().await;
     drop(file);
 
-    let inst_snap = state.updater.update(|s| {
-        s.status = "installing".to_string();
+    let verify_snap = state.updater.update(|s| {
+        s.status = "verifying".to_string();
         s.downloaded_bytes = downloaded;
         s.total_bytes = total.or(Some(downloaded));
         s.progress = 1.0;
     });
-    emit_updater_state(&app, &state, &inst_snap);
+    emit_updater_state(&app, &state, &verify_snap);
 
     if let Some(ref expected) = snap.expected_sha256 {
         if !expected.trim().is_empty() {
             if let Err(err) = verify_sha256_file(&archive_path, expected) {
-                let err_snap = state.updater.update(|s| {
-                    s.status = "error".to_string();
-                    s.error = Some(err.clone());
-                });
-                emit_updater_state(&app, &state, &err_snap);
-                return Err(err);
+                return fail_update(&app, &state, err);
             }
         }
     }
@@ -621,23 +730,19 @@ pub async fn install_available_update(
             .unwrap_or(false)
     };
     if !extract_ok {
-        let msg = "Failed to extract the downloaded update archive.".to_string();
-        let err_snap = state.updater.update(|s| {
-            s.status = "error".to_string();
-            s.error = Some(msg.clone());
-        });
-        emit_updater_state(&app, &state, &err_snap);
-        return Err(msg);
+        return fail_update(
+            &app,
+            &state,
+            "Failed to extract the downloaded update archive.".to_string(),
+        );
     }
 
     let Some(new_app) = find_app_bundle_in_dir(&staging_dir) else {
-        let msg = "Downloaded archive did not contain a valid macOS .app bundle.".to_string();
-        let err_snap = state.updater.update(|s| {
-            s.status = "error".to_string();
-            s.error = Some(msg.clone());
-        });
-        emit_updater_state(&app, &state, &err_snap);
-        return Err(msg);
+        return fail_update(
+            &app,
+            &state,
+            "Downloaded archive did not contain a valid macOS .app bundle.".to_string(),
+        );
     };
 
     // Strip any quarantine attribute on the extracted bundle before swapping.
@@ -646,7 +751,69 @@ pub async fn install_available_update(
         .arg(&new_app)
         .status();
 
+    let staged_version = snap
+        .latest_version
+        .clone()
+        .unwrap_or_else(|| snap.current_version.clone());
+    state.updater.set_staged_update(Some(StagedUpdate {
+        version: staged_version,
+        target_app,
+        staged_app: new_app,
+        staging_dir,
+        archive_path,
+    }));
+
+    let ready_snap = state.updater.update(|s| {
+        s.status = "ready".to_string();
+        s.error = None;
+        s.progress = 1.0;
+    });
+    emit_updater_state(&app, &state, &ready_snap);
+    Ok(ready_snap)
+}
+
+/// Step 2: Apply the previously downloaded & staged update and restart Navigator.
+pub fn apply_staged_update_and_restart(
+    app: AppHandle,
+    state: Arc<AppState>,
+) -> Result<UpdaterSnapshot, String> {
+    let snap = state.updater.snapshot();
+    if snap.status == "installing" {
+        return Ok(snap);
+    }
+    let Some(staged) = state.updater.staged_update() else {
+        let reset = state.updater.update(|s| {
+            s.status = if s.latest_version.is_some() && s.download_url.is_some() {
+                "available".to_string()
+            } else {
+                "idle".to_string()
+            };
+            s.error = Some("No downloaded update is ready to install.".to_string());
+        });
+        emit_updater_state(&app, &state, &reset);
+        return Err("No downloaded update is ready to install.".to_string());
+    };
+
+    if !staged.staged_app.join("Contents/Info.plist").is_file() {
+        state.updater.set_staged_update(None);
+        let reset = state.updater.update(|s| {
+            s.status = "available".to_string();
+            s.error = Some("The staged update files were removed. Please download again.".to_string());
+        });
+        emit_updater_state(&app, &state, &reset);
+        return Err("The staged update files were removed. Please download again.".to_string());
+    }
+
+    let inst_snap = state.updater.update(|s| {
+        s.status = "installing".to_string();
+        s.error = None;
+        s.progress = 1.0;
+    });
+    emit_updater_state(&app, &state, &inst_snap);
+
     let pid = std::process::id();
+    let updates_dir = state.data_dir.join("updates");
+    let _ = std::fs::create_dir_all(&updates_dir);
     let script_path = updates_dir.join("apply-update.sh");
     let script = r#"#!/bin/sh
 PID="$1"
@@ -676,21 +843,27 @@ fi
 /usr/bin/open "$TARGET"
 rm -rf "$STAGING" "$ARCHIVE"
 "#;
-    std::fs::write(&script_path, script)
-        .map_err(|e| format!("Failed to write update helper script: {e}"))?;
+    if let Err(e) = std::fs::write(&script_path, script) {
+        return fail_update(&app, &state, format!("Failed to write update helper script: {e}"));
+    }
 
-    std::process::Command::new("/bin/sh")
+    if let Err(e) = std::process::Command::new("/bin/sh")
         .arg(&script_path)
         .arg(pid.to_string())
-        .arg(&target_app)
-        .arg(&new_app)
-        .arg(&staging_dir)
-        .arg(&archive_path)
+        .arg(&staged.target_app)
+        .arg(&staged.staged_app)
+        .arg(&staged.staging_dir)
+        .arg(&staged.archive_path)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn()
-        .map_err(|e| format!("Failed to start update installer: {e}"))?;
+    {
+        return fail_update(&app, &state, format!("Failed to start update installer: {e}"));
+    }
+
+    // Bypass any multi-tab exit confirmation since the user explicitly requested restart-to-update.
+    crate::set_bypass_quit_confirm(true);
 
     // Exit cleanly so the helper script can swap the bundle and relaunch Navigator.
     let app_exit = app.clone();

@@ -11,11 +11,11 @@
   }
   function installStoreExtensionHelper() {
     const host = String(location.hostname || '').toLowerCase();
-    const isSupportedStore =
+    const isChromeStore =
       host === 'chromewebstore.google.com' ||
-      host === 'chrome.google.com' ||
-      host === 'addons.mozilla.org';
-    if (!isSupportedStore) return;
+      (host === 'chrome.google.com' && String(location.pathname || '').startsWith('/webstore'));
+    const isFirefoxStore = host === 'addons.mozilla.org';
+    if (!isChromeStore && !isFirefoxStore) return;
 
     let dismissedForKey = '';
     let activeKey = '';
@@ -23,6 +23,12 @@
     let pillBtn = null;
     let subEl = null;
     let busy = false;
+    let busyMode = '';
+    let installed = false;
+    let supported = true;
+    let nativeCwsDecorated = false;
+
+    const CWS_BTN_RE = /(Add to|Remove from) (Chrome|Navigator)|Adding…|Removing…/;
 
     function detectStoreTarget() {
       const h = String(location.hostname || '').toLowerCase();
@@ -60,6 +66,57 @@
       return null;
     }
 
+    function cwsLabel() {
+      if (!supported) return 'macOS 15.4+';
+      if (busy) return busyMode === 'remove' ? 'Removing…' : 'Adding…';
+      return installed ? 'Remove from Navigator' : 'Add to Navigator';
+    }
+
+    function decorateNativeChromeStoreButtons() {
+      if (!isChromeStore) return false;
+      let matched = 0;
+      const buttons = document.querySelectorAll('button');
+      for (const button of buttons) {
+        if (!button.dataset.wbCws && !CWS_BTN_RE.test(button.textContent || '')) continue;
+        button.dataset.wbCws = '1';
+        matched++;
+        const shouldDisable = busy || !supported;
+        if (button.disabled !== shouldDisable) button.disabled = shouldDisable;
+        button.removeAttribute('aria-disabled');
+        const spans = Array.from(button.querySelectorAll('span')).filter(
+          (s) => CWS_BTN_RE.test(s.textContent || '') && s.children.length === 0
+        );
+        const labelText = cwsLabel();
+        if (spans.length > 0) {
+          if (spans[0].textContent !== labelText) spans[0].textContent = labelText;
+        } else if (button.children.length === 0 && button.textContent !== labelText) {
+          button.textContent = labelText;
+        }
+      }
+      if (matched > 0) {
+        // Hide the "Switch to Chrome to install" nag banner once the native button is active.
+        for (const el of document.querySelectorAll('div, span, p')) {
+          if (
+            el.children.length !== 0 ||
+            !/^Switch to Chrome to install/i.test((el.textContent || '').trim())
+          ) {
+            continue;
+          }
+          let box = el;
+          while (
+            box.parentElement &&
+            box.parentElement !== document.body &&
+            !box.parentElement.querySelector('button[data-wb-cws]') &&
+            (box.parentElement.textContent || '').length < 300
+          ) {
+            box = box.parentElement;
+          }
+          if (box.style.display !== 'none') box.style.display = 'none';
+        }
+      }
+      return matched > 0;
+    }
+
     function removeBanner() {
       if (hostEl && hostEl.parentNode) {
         hostEl.parentNode.removeChild(hostEl);
@@ -77,6 +134,33 @@
       pillBtn.style.opacity = disabled ? '0.65' : '1';
       pillBtn.style.cursor = disabled ? 'default' : 'pointer';
       pillBtn.style.transform = 'none';
+    }
+
+    function syncPillUi(target) {
+      if (!pillBtn) return;
+      if (!supported) {
+        setBtnAppearance('default', true);
+        pillBtn.textContent = 'macOS 15.4+';
+        return;
+      }
+      if (busy) {
+        setBtnAppearance('default', true);
+        pillBtn.textContent = busyMode === 'remove' ? 'Removing…' : 'Installing…';
+        if (subEl) {
+          subEl.textContent =
+            busyMode === 'remove' ? 'Removing from Navigator…' : 'Downloading & normalizing…';
+        }
+        return;
+      }
+      if (installed) {
+        setBtnAppearance('done', false);
+        pillBtn.textContent = 'Remove from Navigator';
+        if (subEl) subEl.textContent = 'Installed in Navigator';
+      } else {
+        setBtnAppearance('default', false);
+        pillBtn.textContent = 'Add to Navigator';
+        if (subEl && target) subEl.textContent = target.storeLabel;
+      }
     }
 
     function ensureBanner(target) {
@@ -216,33 +300,39 @@
       });
 
       pillBtn.addEventListener('click', () => {
-        if (busy) return;
+        if (busy || !supported) return;
         const cur = detectStoreTarget();
         if (!cur) return;
-        runStoreInstall(cur.installUrl);
+        if (installed) {
+          runStoreRemove(cur);
+        } else {
+          runStoreInstall(cur);
+        }
       });
 
       wrap.append(meta, pillBtn, closeBtn);
       shadow.append(wrap);
       (document.body || document.documentElement).appendChild(hostEl);
+      syncPillUi(target);
     }
 
-    function runStoreInstall(url) {
-      if (busy) return;
+    function runStoreInstall(target) {
+      if (busy || !target) return;
       busy = true;
-      if (pillBtn) {
-        setBtnAppearance('default', true);
-        pillBtn.textContent = 'Installing…';
-      }
-      if (subEl) subEl.textContent = 'Downloading & normalizing…';
-      void sendToRust({ type: 'WEBEXT_STORE_INSTALL', url })
+      busyMode = 'install';
+      decorateNativeChromeStoreButtons();
+      syncPillUi(target);
+      void sendToRust({ type: 'WEBEXT_STORE_INSTALL', url: target.installUrl })
         .then((res) => {
           busy = false;
+          busyMode = '';
           if (res && res.ok) {
+            installed = true;
             const nm = res.extension?.name || 'Extension';
+            decorateNativeChromeStoreButtons();
             if (pillBtn) {
               setBtnAppearance('done', false);
-              pillBtn.textContent = 'Installed ✓';
+              pillBtn.textContent = 'Remove from Navigator';
             }
             if (subEl) {
               subEl.textContent = res.extension?.warning
@@ -255,6 +345,8 @@
         })
         .catch((err) => {
           busy = false;
+          busyMode = '';
+          decorateNativeChromeStoreButtons();
           if (pillBtn) {
             setBtnAppearance('err', false);
             pillBtn.textContent = 'Retry';
@@ -265,27 +357,65 @@
         });
     }
 
+    function runStoreRemove(target) {
+      if (busy || !target) return;
+      busy = true;
+      busyMode = 'remove';
+      decorateNativeChromeStoreButtons();
+      syncPillUi(target);
+      void sendToRust({
+        type: 'WEBEXT_STORE_REMOVE',
+        storeSource: target.storeSource,
+        storeId: target.storeId,
+      })
+        .then((res) => {
+          busy = false;
+          busyMode = '';
+          installed = Boolean(res && res.installed);
+          decorateNativeChromeStoreButtons();
+          syncPillUi(target);
+        })
+        .catch(() => {
+          busy = false;
+          busyMode = '';
+          decorateNativeChromeStoreButtons();
+          syncPillUi(target);
+        });
+    }
+
     function syncStoreUi() {
       const target = detectStoreTarget();
       if (!target) {
         activeKey = '';
+        nativeCwsDecorated = false;
         removeBanner();
         return;
       }
       const key = `${target.storeSource}:${target.storeId}`;
-      if (key === dismissedForKey) {
-        removeBanner();
-        return;
-      }
       const changed = key !== activeKey;
-      activeKey = key;
-      ensureBanner(target);
-      if (changed && !busy) {
-        if (pillBtn) {
-          setBtnAppearance('default', false);
-          pillBtn.textContent = 'Add to Navigator';
+      if (changed) {
+        activeKey = key;
+        installed = false;
+      }
+
+      if (isChromeStore) {
+        nativeCwsDecorated = decorateNativeChromeStoreButtons();
+        if (nativeCwsDecorated) {
+          removeBanner();
+        } else if (key !== dismissedForKey) {
+          ensureBanner(target);
+          syncPillUi(target);
         }
-        if (subEl) subEl.textContent = target.storeLabel;
+      } else {
+        if (key === dismissedForKey) {
+          removeBanner();
+        } else {
+          ensureBanner(target);
+          syncPillUi(target);
+        }
+      }
+
+      if (changed && !busy) {
         void sendToRust({
           type: 'WEBEXT_STORE_STATUS',
           storeSource: target.storeSource,
@@ -293,20 +423,58 @@
         })
           .then((res) => {
             if (activeKey !== key || !res) return;
-            if (!res.supported) {
-              if (pillBtn) {
-                setBtnAppearance('default', true);
-                pillBtn.textContent = 'macOS 15.4+';
+            supported = Boolean(res.supported);
+            installed = Boolean(res.installed);
+            if (isChromeStore) {
+              nativeCwsDecorated = decorateNativeChromeStoreButtons();
+              if (nativeCwsDecorated) {
+                removeBanner();
+              } else {
+                syncPillUi(target);
               }
-              return;
-            }
-            if (res.installed && pillBtn && !busy) {
-              setBtnAppearance('done', false);
-              pillBtn.textContent = 'Reinstall ✓';
-              if (subEl) subEl.textContent = 'Installed in Navigator';
+            } else {
+              syncPillUi(target);
             }
           })
           .catch(() => {});
+      }
+    }
+
+    if (isChromeStore) {
+      window.addEventListener(
+        'click',
+        (event) => {
+          const button = event.target && event.target.closest && event.target.closest('button[data-wb-cws]');
+          if (!button) return;
+          event.preventDefault();
+          event.stopImmediatePropagation();
+          if (busy || !supported) return;
+          const cur = detectStoreTarget();
+          if (!cur) return;
+          if (installed) {
+            runStoreRemove(cur);
+          } else {
+            runStoreInstall(cur);
+          }
+        },
+        true
+      );
+      let queued = false;
+      const mo = new MutationObserver(() => {
+        if (queued) return;
+        queued = true;
+        requestAnimationFrame(() => {
+          queued = false;
+          syncStoreUi();
+        });
+      });
+      if (document.documentElement) {
+        mo.observe(document.documentElement, {
+          childList: true,
+          subtree: true,
+          attributes: true,
+          attributeFilter: ['disabled'],
+        });
       }
     }
 

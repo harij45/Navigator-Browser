@@ -10,6 +10,7 @@
   const findBtn = document.getElementById('menuFind');
   const savePageBtn = document.getElementById('menuSavePage');
   const printBtn = document.getElementById('menuPrint');
+  const shareBtn = document.getElementById('menuShare');
   const toggleBookmarkBtn = document.getElementById('menuToggleBookmark');
   const bookmarkLabel = document.getElementById('menuBookmarkLabel');
   const bookmarksBarLabel = document.getElementById('menuBookmarksBarLabel');
@@ -162,6 +163,7 @@
     if (findBtn) findBtn.disabled = !hasUrl;
     if (savePageBtn) savePageBtn.disabled = !isWeb;
     if (printBtn) printBtn.disabled = !hasUrl;
+    if (shareBtn) shareBtn.disabled = !isWeb;
     if (toggleBookmarkBtn) toggleBookmarkBtn.disabled = !isWeb;
     if (readerBtn) readerBtn.disabled = !isWeb;
     if (readerLabel) {
@@ -170,7 +172,7 @@
     if (devToolsBtn) devToolsBtn.disabled = !isWeb;
     if (bookmarkLabel) {
       bookmarkLabel.textContent = snap.activeTabBookmarked
-        ? 'Remove Bookmark'
+        ? 'Edit Bookmark…'
         : 'Bookmark This Page';
     }
     if (bookmarksBarLabel) {
@@ -218,6 +220,9 @@
         case 'print':
           await invoke('chrome_print_active_tab');
           break;
+        case 'share-page':
+          await invoke('chrome_share_active_page', { anchorX: null, anchorY: null });
+          break;
         case 'downloads':
           await invoke('chrome_open_downloads_window');
           break;
@@ -231,7 +236,7 @@
           await invoke('chrome_open_find_bar');
           break;
         case 'toggle-bookmark':
-          await invoke('chrome_toggle_active_bookmark');
+          await invoke('chrome_open_bookmark_popover', { tabId: null, anchorX: null });
           break;
         case 'reader-mode':
           await invoke('chrome_toggle_reader_mode');
@@ -243,7 +248,7 @@
           await invoke('chrome_open_internal_page', { page: 'settings' });
           break;
         case 'about':
-          await invoke('chrome_open_internal_page', { page: 'about' });
+          await invoke('chrome_open_about_window');
           break;
       }
     } catch (err) {
@@ -306,6 +311,7 @@
 
   window.addEventListener('focus', () => {
     void invoke('chrome_get_menu_extensions').then(renderExtensions).catch(() => {});
+    void invoke('chrome_get_updater_state').then(renderUpdater).catch(() => {});
   });
 
   window.addEventListener('resize', () => scheduleMenuResize(true));
@@ -316,17 +322,30 @@
 
   function renderUpdater(snap) {
     if (!aboutBtn || !aboutLabel || !updateBadge) return;
+    const isReady = snap?.status === 'ready';
     const hasUpdate = snap?.status === 'available';
-    const downloading = snap?.status === 'downloading' || snap?.status === 'installing';
-    aboutBtn.classList.toggle('is-update-highlight', hasUpdate || downloading);
-    if (hasUpdate) {
+    const downloading =
+      snap?.status === 'downloading' ||
+      snap?.status === 'verifying' ||
+      snap?.status === 'installing';
+    aboutBtn.classList.toggle('is-update-highlight', isReady || hasUpdate || downloading);
+    if (isReady) {
+      aboutLabel.textContent = 'Restart to Update';
+      updateBadge.textContent = 'Ready';
+      updateBadge.classList.add('is-hot');
+    } else if (hasUpdate) {
       aboutLabel.textContent = snap.latestVersion
         ? `Update to v${snap.latestVersion}`
         : 'Update Available';
       updateBadge.textContent = 'New';
       updateBadge.classList.add('is-hot');
     } else if (downloading) {
-      aboutLabel.textContent = snap?.status === 'installing' ? 'Installing Update…' : 'Downloading Update…';
+      aboutLabel.textContent =
+        snap?.status === 'installing'
+          ? 'Restarting…'
+          : snap?.status === 'verifying'
+            ? 'Preparing Update…'
+            : 'Downloading Update…';
       updateBadge.textContent = `${Math.round((Number(snap?.progress) || 0) * 100)}%`;
       updateBadge.classList.add('is-hot');
     } else {

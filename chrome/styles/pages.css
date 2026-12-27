@@ -174,8 +174,43 @@
   align-items: center;
   justify-content: center;
   /* Bias content ~9% above true center to balance the toolbar weight */
-  padding: 28px 24px calc(18vh + 36px);
+  padding: 28px 24px calc(16vh + 28px);
   text-align: center;
+}
+
+.launcher-group {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  max-width: min(560px, 100%);
+  width: 100%;
+}
+
+.launcher-clock {
+  margin: 0 0 12px;
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+  font-size: clamp(12px, 1.35vw, 13.5px);
+  font-weight: 450;
+  letter-spacing: 0.01em;
+  line-height: 1.35;
+  color: rgba(244, 245, 248, 0.48);
+  font-variant-numeric: tabular-nums;
+  text-shadow: var(--launcher-text-shadow);
+  transition: color 220ms var(--ease-smooth), text-shadow 220ms var(--ease-smooth);
+  animation: launcherFadeIn 0.55s var(--ease-smooth) both;
+}
+
+.launcher-clock[hidden] {
+  display: none;
+}
+
+.launcher-body[data-bg-tone="light"] .launcher-clock {
+  color: rgba(13, 16, 22, 0.64);
+}
+
+.launcher-body[data-bg-tone="dark"] .launcher-clock {
+  color: rgba(248, 249, 252, 0.72);
 }
 
 .launcher-greeting {
@@ -199,6 +234,440 @@
 
 .launcher-body[data-bg-tone="dark"] .launcher-greeting {
   color: rgba(248, 249, 252, 0.94);
+}
+
+/* ── Quiet Home Page Shortcuts Row ── */
+.launcher-shortcuts {
+  margin-top: clamp(22px, 3.6vh, 34px);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 10px 14px;
+  max-width: 100%;
+  animation: launcherFadeIn 0.65s var(--ease-smooth) both;
+}
+
+.launcher-shortcuts[hidden] {
+  display: none;
+}
+
+.launcher-shortcut {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: 68px;
+  transition: transform 140ms var(--ease-smooth), opacity 140ms ease;
+}
+
+.launcher-shortcut.is-dragging {
+  z-index: 12;
+  transition: none;
+  pointer-events: none;
+}
+
+.launcher-shortcut.is-drop-before::before,
+.launcher-shortcut.is-drop-after::after {
+  content: "";
+  position: absolute;
+  top: 6px;
+  height: 36px;
+  width: 2px;
+  border-radius: 2px;
+  background: rgba(244, 245, 248, 0.55);
+}
+
+.launcher-shortcut.is-drop-before::before {
+  left: -8px;
+}
+
+.launcher-shortcut.is-drop-after::after {
+  right: -8px;
+}
+
+.launcher-shortcut-btn {
+  appearance: none;
+  width: 100%;
+  padding: 2px 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 7px;
+  cursor: pointer;
+  outline: none;
+}
+
+.launcher-shortcut-tile {
+  width: 44px;
+  height: 44px;
+  border-radius: 11px;
+  background: rgba(255, 255, 255, 0.045);
+  border: 1px solid rgba(255, 255, 255, 0.085);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: rgba(244, 245, 248, 0.72);
+  transition: background 150ms var(--ease-smooth), border-color 150ms var(--ease-smooth), transform 140ms var(--ease-smooth), color 150ms ease;
+  overflow: hidden;
+}
+
+.launcher-shortcut-btn:hover .launcher-shortcut-tile,
+.launcher-shortcut-btn:focus-visible .launcher-shortcut-tile {
+  background: rgba(255, 255, 255, 0.09);
+  border-color: rgba(255, 255, 255, 0.18);
+  transform: translateY(-1px);
+}
+
+.launcher-shortcut-btn:active .launcher-shortcut-tile {
+  transform: scale(0.96);
+}
+
+.launcher-shortcut-btn:focus-visible .launcher-shortcut-tile {
+  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.32);
+}
+
+.launcher-shortcut-icon-wrap {
+  width: 22px;
+  height: 22px;
+  border-radius: 5px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.launcher-shortcut-icon-wrap.needs-light-plate {
+  width: 26px;
+  height: 26px;
+  padding: 3px;
+  border-radius: 6px;
+  background: rgba(244, 245, 248, 0.92);
+}
+
+.launcher-shortcut-favicon {
+  width: 100%;
+  height: 100%;
+  border-radius: 4px;
+  object-fit: contain;
+  display: block;
+}
+
+.launcher-shortcut-icon-wrap.needs-light-plate .launcher-shortcut-favicon {
+  border-radius: 2px;
+}
+
+.launcher-shortcut-mono {
+  font-size: 15px;
+  font-weight: 500;
+  color: rgba(244, 245, 248, 0.76);
+  line-height: 1;
+}
+
+.launcher-shortcut-label {
+  max-width: 68px;
+  font-size: 11px;
+  font-weight: 450;
+  line-height: 1.25;
+  color: rgba(244, 245, 248, 0.50);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-shadow: var(--launcher-text-shadow);
+  transition: color 150ms ease;
+}
+
+.launcher-shortcut-btn:hover .launcher-shortcut-label,
+.launcher-shortcut-btn:focus-visible .launcher-shortcut-label {
+  color: rgba(244, 245, 248, 0.86);
+}
+
+.launcher-shortcut-add-tile {
+  background: rgba(255, 255, 255, 0.02);
+  border: 1px dashed rgba(255, 255, 255, 0.14);
+  color: rgba(244, 245, 248, 0.42);
+}
+
+.launcher-shortcut-add:hover .launcher-shortcut-add-tile,
+.launcher-shortcut-add:focus-visible .launcher-shortcut-add-tile {
+  background: rgba(255, 255, 255, 0.07);
+  border-style: solid;
+  border-color: rgba(255, 255, 255, 0.22);
+  color: rgba(244, 245, 248, 0.85);
+}
+
+.launcher-shortcut-edit {
+  appearance: none;
+  position: absolute;
+  top: -3px;
+  right: 5px;
+  width: 19px;
+  height: 19px;
+  padding: 0;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: #171a24;
+  color: rgba(244, 245, 248, 0.78);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 120ms ease, background 120ms ease, color 120ms ease;
+}
+
+.launcher-shortcuts:not(.is-reordering) .launcher-shortcut:hover .launcher-shortcut-edit,
+.launcher-shortcuts:not(.is-reordering) .launcher-shortcut:focus-within .launcher-shortcut-edit {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.launcher-shortcut-edit:hover {
+  background: #242938;
+  color: #ffffff;
+}
+
+.launcher-body[data-bg-tone="dark"] .launcher-shortcut-tile {
+  background: rgba(12, 14, 20, 0.42);
+  border-color: rgba(255, 255, 255, 0.16);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+}
+
+.launcher-body[data-bg-tone="dark"] .launcher-shortcut-label {
+  color: rgba(248, 249, 252, 0.78);
+}
+
+.launcher-body[data-bg-tone="light"] .launcher-shortcut-tile {
+  background: rgba(255, 255, 255, 0.56);
+  border-color: rgba(13, 16, 22, 0.12);
+  color: rgba(13, 16, 22, 0.76);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+}
+
+.launcher-body[data-bg-tone="light"] .launcher-shortcut-mono {
+  color: rgba(13, 16, 22, 0.78);
+}
+
+.launcher-body[data-bg-tone="light"] .launcher-shortcut-label {
+  color: rgba(13, 16, 22, 0.72);
+}
+
+.launcher-body[data-bg-tone="light"] .launcher-shortcut-btn:hover .launcher-shortcut-label {
+  color: rgba(13, 16, 22, 0.94);
+}
+
+/* ── Add / Edit Shortcut Modal ── */
+.shortcut-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 30;
+  background: rgba(5, 6, 10, 0.58);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+}
+
+.shortcut-modal-backdrop[hidden] {
+  display: none;
+}
+
+.shortcut-modal {
+  width: min(336px, 100%);
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.13);
+  background: var(--bg-shell);
+  color: var(--text-primary);
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.52);
+  overflow: hidden;
+  text-align: left;
+}
+
+.shortcut-modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 11px 13px 10px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.shortcut-modal-title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.shortcut-modal-close {
+  appearance: none;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.shortcut-modal-close:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text-primary);
+}
+
+.shortcut-modal-body {
+  padding: 12px 13px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.shortcut-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.shortcut-field-label {
+  font-size: 11px;
+  font-weight: 550;
+  color: var(--text-secondary);
+}
+
+.shortcut-field-input {
+  width: 100%;
+  height: 30px;
+  padding: 0 9px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: var(--bg-input);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 12px;
+  outline: none;
+}
+
+.shortcut-field-input:focus {
+  border-color: var(--border-active);
+}
+
+.shortcut-field-error {
+  font-size: 11px;
+  color: #fb7185;
+}
+
+.shortcut-field-error[hidden] {
+  display: none;
+}
+
+.shortcut-modal-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 13px 12px;
+  border-top: 1px solid rgba(255, 255, 255, 0.075);
+}
+
+.shortcut-modal-foot-right {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.shortcut-modal-btn {
+  appearance: none;
+  height: 26px;
+  padding: 0 11px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  background: rgba(255, 255, 255, 0.055);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 550;
+  cursor: pointer;
+  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.shortcut-modal-btn:hover {
+  background: rgba(255, 255, 255, 0.11);
+  border-color: rgba(255, 255, 255, 0.2);
+}
+
+.shortcut-modal-btn.primary {
+  background: var(--surface-selected);
+  border-color: var(--surface-selected-border);
+  font-weight: 600;
+}
+
+.shortcut-modal-btn.primary:hover {
+  background: rgba(255, 255, 255, 0.19);
+  border-color: rgba(255, 255, 255, 0.34);
+}
+
+.shortcut-modal-btn.danger {
+  color: #fda4af;
+  border-color: rgba(244, 63, 94, 0.28);
+  background: rgba(244, 63, 94, 0.08);
+}
+
+.shortcut-modal-btn.danger:hover {
+  background: rgba(244, 63, 94, 0.18);
+  border-color: rgba(244, 63, 94, 0.44);
+}
+
+.shortcut-modal-btn[hidden] {
+  display: none;
+}
+
+@media (max-width: 560px) {
+  .launcher-shell {
+    padding: 20px 14px calc(10vh + 20px);
+  }
+  .launcher-greeting {
+    font-size: clamp(32px, 8vw, 48px);
+  }
+  .launcher-shortcuts {
+    gap: 8px 8px;
+    margin-top: 20px;
+  }
+  .launcher-shortcut {
+    width: 58px;
+  }
+  .launcher-shortcut-tile {
+    width: 38px;
+    height: 38px;
+    border-radius: 9px;
+  }
+  .launcher-shortcut-label {
+    max-width: 58px;
+    font-size: 10.5px;
+  }
+}
+
+@media (max-height: 460px) {
+  .launcher-shell {
+    padding: 16px 20px 24px;
+  }
+  .launcher-clock {
+    margin-bottom: 6px;
+  }
+  .launcher-shortcuts {
+    margin-top: 16px;
+  }
 }
 
 @keyframes launcherFadeIn {
@@ -576,6 +1045,18 @@
   text-transform: uppercase;
   color: var(--text-muted);
   padding: 0 4px;
+}
+
+.settings-sub-heading {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--text-secondary);
+  padding: 6px 4px 0;
+}
+
+.settings-sub-heading[hidden] {
+  display: none;
 }
 
 .settings-group-btn {
@@ -1350,17 +1831,37 @@
   opacity: 1;
 }
 
+.bookmark-folder-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.bookmark-folder-header[hidden],
+.bookmark-folder-controls[hidden],
+.bookmark-folder-bar[hidden],
+.bookmark-editor-card[hidden],
+#bookmarksCard[hidden],
+.settings-saved-perms[hidden] {
+  display: none;
+}
+
 .bookmark-folder-bar {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
 }
 
-.bookmark-folder-bar[hidden],
-.bookmark-editor-card[hidden],
-#bookmarksCard[hidden],
-.settings-saved-perms[hidden] {
-  display: none;
+.bookmark-folder-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.bookmark-folder-form-grid {
+  grid-template-columns: 1fr;
 }
 
 .bookmark-folder-chip {
@@ -1374,8 +1875,45 @@
   font: inherit;
   font-size: 11.5px;
   font-weight: 550;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   cursor: pointer;
   transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.bookmark-folder-chip-icon {
+  display: inline-flex;
+  align-items: center;
+  opacity: 0.78;
+}
+
+.bookmark-folder-chip-count {
+  font-size: 10.5px;
+  opacity: 0.65;
+}
+
+.bookmark-folder-move-select {
+  appearance: none;
+  height: 24px;
+  max-width: 148px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  flex-shrink: 0;
+  outline: none;
+}
+
+.bookmark-folder-move-select:hover,
+.bookmark-folder-move-select:focus-visible {
+  border-color: var(--border-hover);
+  color: var(--text-primary);
 }
 
 .bookmark-folder-chip:hover {
@@ -1770,172 +2308,533 @@
   color: var(--text-primary);
 }
 
-/* ── Dedicated About Navigator Page ── */
-.about-hero-card {
+/* ── Compact Studio About Navigator Window (DMG Canvas) ── */
+body.about-win-body {
+  margin: 0;
+  padding: 0;
+  width: 100vw;
+  height: 100vh;
+  overflow: hidden;
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", system-ui, sans-serif;
+  color: rgba(15, 18, 28, 0.96);
+  background-color: #edf0f7;
+  background-image:
+    radial-gradient(circle 340px at 50% 4%, rgba(255, 255, 255, 0.8), rgba(255, 255, 255, 0) 72%),
+    radial-gradient(circle 160px at 18% 48%, rgba(140, 162, 224, 0.16), rgba(140, 162, 224, 0) 72%),
+    radial-gradient(circle 160px at 84% 52%, rgba(76, 158, 255, 0.12), rgba(76, 158, 255, 0) 72%),
+    linear-gradient(180deg, rgb(246, 248, 252) 0%, rgb(237, 240, 247) 55%, rgb(227, 232, 242) 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.78);
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-font-smoothing: antialiased;
+}
+
+body.about-win-body::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  background-image: radial-gradient(circle, rgba(15, 22, 42, 0.05) 0.85px, transparent 0.85px);
+  background-size: 22px 22px;
+  background-position: 11px 11px;
+}
+
+.about-win-shell {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+}
+
+.about-win-shell [hidden] {
+  display: none !important;
+}
+
+.about-win-dragbar {
+  height: 30px;
+  flex-shrink: 0;
+}
+
+.about-win-main {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 16px;
+  padding: 2px 24px 16px 24px;
+  min-height: 0;
+}
+
+.about-win-hero {
   display: flex;
   align-items: center;
-  gap: 16px;
-  padding: 18px 20px;
-  border-radius: 14px;
-  border: 1px solid rgba(255, 255, 255, 0.09);
-  background: rgba(255, 255, 255, 0.035);
-  margin-bottom: 18px;
-}
-
-.about-hero-icon {
-  width: 64px;
-  height: 64px;
-  border-radius: 15px;
-  flex-shrink: 0;
-  object-fit: contain;
-  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.28);
-}
-
-.about-hero-copy {
-  flex: 1;
+  gap: 15px;
   min-width: 0;
 }
 
-.about-hero-title-row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
+.about-win-icon-wrap {
+  flex-shrink: 0;
 }
 
-.about-hero-name {
-  margin: 0;
-  font-size: 20px;
-  font-weight: 700;
-  letter-spacing: -0.015em;
-  color: var(--text-primary);
+.about-win-icon {
+  display: block;
+  width: 64px;
+  height: 64px;
+  border-radius: 15px;
+  object-fit: contain;
+  filter: drop-shadow(0 8px 18px rgba(15, 22, 45, 0.16)) drop-shadow(0 2px 4px rgba(15, 22, 45, 0.08));
 }
 
-.about-version-pill {
-  display: inline-flex;
-  align-items: center;
-  padding: 2px 9px;
-  border-radius: 999px;
-  font-size: 11.5px;
-  font-weight: 600;
-  background: rgba(255, 255, 255, 0.09);
-  color: var(--text-secondary);
-}
-
-.about-hero-tagline {
-  margin: 5px 0 0;
-  font-size: 12.5px;
-  color: var(--text-secondary);
-  line-height: 1.45;
-}
-
-.about-update-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 14px;
-  width: 100%;
-  flex-wrap: wrap;
-}
-
-.about-update-copy {
+.about-win-identity {
   flex: 1;
-  min-width: 200px;
+  min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 4px;
 }
 
-.about-update-title-row {
+.about-win-name {
+  margin: 0;
+  font-size: 22px;
+  font-weight: 650;
+  letter-spacing: -0.025em;
+  line-height: 1.12;
+  color: rgba(15, 18, 28, 0.96);
+}
+
+.about-win-meta-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.about-win-version {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: rgba(52, 62, 82, 0.88);
+  font-variant-numeric: tabular-nums;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.about-win-arch-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 19px;
+  padding: 0 7px;
+  border-radius: 999px;
+  background: rgba(15, 22, 45, 0.065);
+  border: 1px solid rgba(15, 22, 45, 0.07);
+  font-size: 10.5px;
+  font-weight: 550;
+  letter-spacing: 0.01em;
+  color: rgba(45, 55, 76, 0.86);
+}
+
+.about-win-copy-btn {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 27px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(15, 22, 45, 0.1);
+  background: rgba(255, 255, 255, 0.65);
+  color: rgba(40, 49, 68, 0.86);
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  box-shadow: 0 1px 2px rgba(15, 22, 45, 0.04);
+  transition: background 120ms ease, border-color 120ms ease, color 120ms ease, transform 80ms ease;
+}
+
+.about-win-copy-btn:hover {
+  background: rgba(255, 255, 255, 0.94);
+  border-color: rgba(15, 22, 45, 0.18);
+  color: rgba(15, 18, 28, 0.96);
+}
+
+.about-win-copy-btn:active {
+  transform: scale(0.98);
+}
+
+.about-win-copy-btn.is-copied {
+  color: #15803d;
+  border-color: rgba(21, 128, 61, 0.28);
+  background: rgba(22, 163, 74, 0.1);
+}
+
+.about-win-update-card {
+  padding: 12px 14px;
+  border-radius: 13px;
+  background: rgba(255, 255, 255, 0.78);
+  border: 1px solid rgba(15, 22, 45, 0.09);
+  box-shadow:
+    0 4px 16px rgba(15, 22, 45, 0.055),
+    inset 0 1px 0 rgba(255, 255, 255, 0.88);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.about-win-update-row {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  min-width: 0;
+}
+
+.about-win-status-badge {
+  width: 28px;
+  height: 28px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  background: rgba(15, 22, 45, 0.06);
+  color: rgba(52, 62, 82, 0.85);
+}
+
+.about-win-status-badge.status-up_to_date {
+  background: rgba(22, 163, 74, 0.12);
+  color: #15803d;
+}
+
+.about-win-status-badge.status-checking {
+  background: rgba(100, 116, 139, 0.12);
+  color: #475569;
+}
+
+.about-win-status-badge.status-available,
+.about-win-status-badge.status-downloading,
+.about-win-status-badge.status-verifying {
+  background: rgba(37, 99, 235, 0.12);
+  color: #2563eb;
+}
+
+.about-win-status-badge.status-ready,
+.about-win-status-badge.status-installing {
+  background: rgba(22, 163, 74, 0.14);
+  color: #15803d;
+}
+
+.about-win-status-badge.status-error {
+  background: rgba(225, 29, 72, 0.12);
+  color: #e11d48;
+}
+
+.about-win-spin {
+  animation: aboutSpin 0.9s linear infinite;
+}
+
+@keyframes aboutSpin {
+  to { transform: rotate(360deg); }
+}
+
+.about-win-status-copy {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.about-win-status-title-row {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+
+.about-win-status-text {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: rgba(15, 18, 28, 0.94);
+  line-height: 1.3;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.about-win-status-sub {
+  font-size: 11px;
+  font-weight: 450;
+  color: rgba(71, 82, 102, 0.84);
+  line-height: 1.3;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.about-win-link {
+  flex-shrink: 0;
+  border: none;
+  background: none;
+  padding: 0;
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 550;
+  color: #2563eb;
+  cursor: pointer;
+}
+
+.about-win-link:hover {
+  text-decoration: underline;
+}
+
+.about-win-actions {
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   gap: 8px;
 }
 
-.about-update-dot {
-  width: 8px;
-  height: 8px;
+.about-win-pct-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  padding: 0 9px;
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.28);
-  flex-shrink: 0;
+  background: rgba(37, 99, 235, 0.1);
+  color: #1d4ed8;
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
 }
 
-.about-update-dot.status-up_to_date {
-  background: #34d399;
+.about-win-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 28px;
+  padding: 0 12px;
+  border-radius: 8px;
+  border: 1px solid rgba(15, 22, 45, 0.13);
+  background: rgba(255, 255, 255, 0.96);
+  color: rgba(15, 18, 28, 0.92);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 550;
+  white-space: nowrap;
+  cursor: pointer;
+  box-shadow: 0 1px 2px rgba(15, 22, 45, 0.05);
+  transition: background 120ms ease, border-color 120ms ease, transform 80ms ease;
 }
 
-.about-update-dot.status-available,
-.about-update-dot.status-downloading,
-.about-update-dot.status-installing {
-  background: #38bdf8;
-  box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.24);
+.about-win-btn:hover:not(:disabled) {
+  background: #ffffff;
+  border-color: rgba(15, 22, 45, 0.24);
 }
 
-.about-update-dot.status-error {
-  background: #fb7185;
+.about-win-btn:active:not(:disabled) {
+  transform: scale(0.98);
 }
 
-.about-progress-wrap {
+.about-win-btn:disabled {
+  opacity: 0.58;
+  cursor: default;
+}
+
+.about-win-btn.is-primary {
+  background: #2563eb;
+  border-color: #1d4ed8;
+  color: #ffffff;
+  box-shadow: 0 2px 6px rgba(37, 99, 235, 0.25);
+}
+
+.about-win-btn.is-primary:hover:not(:disabled) {
+  background: #1d4ed8;
+  border-color: #1e40af;
+}
+
+.about-win-btn.is-restart {
+  background: #15803d;
+  border-color: #166534;
+  color: #ffffff;
+  font-weight: 600;
+  box-shadow: 0 2px 8px rgba(21, 128, 61, 0.26);
+}
+
+.about-win-btn.is-restart:hover:not(:disabled) {
+  background: #166534;
+  border-color: #14532d;
+}
+
+.about-win-progress-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding-top: 2px;
+}
+
+.about-win-progress-track {
   width: 100%;
-  margin-top: 10px;
-}
-
-.about-progress-track {
-  width: 100%;
-  height: 6px;
+  height: 5px;
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.08);
+  background: rgba(15, 22, 45, 0.09);
   overflow: hidden;
 }
 
-.about-progress-fill {
+.about-win-progress-fill {
   height: 100%;
   width: 0%;
   border-radius: 999px;
-  background: #38bdf8;
+  background: linear-gradient(90deg, #2563eb, #3b82f6);
   transition: width 140ms ease;
 }
 
-.about-progress-meta {
-  margin-top: 5px;
-  font-size: 11.5px;
-  color: var(--text-secondary);
-}
-
-.about-release-notes {
-  width: 100%;
-  margin-top: 10px;
-  padding: 10px 12px;
-  border-radius: 9px;
-  background: rgba(255, 255, 255, 0.035);
-  border: 1px solid rgba(255, 255, 255, 0.07);
-}
-
-.about-release-notes-label {
+.about-win-progress-meta {
   font-size: 11px;
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-  color: var(--text-muted);
-  margin-bottom: 5px;
+  color: rgba(71, 82, 102, 0.84);
+  font-variant-numeric: tabular-nums;
 }
 
-.about-release-notes-body {
+.about-win-notes-drawer {
+  padding-top: 9px;
+  border-top: 1px solid rgba(15, 22, 45, 0.08);
+  max-height: 54px;
+  overflow-y: auto;
+}
+
+.about-win-notes-body {
   margin: 0;
   white-space: pre-wrap;
   word-break: break-word;
   font-family: inherit;
-  font-size: 12px;
-  line-height: 1.5;
-  color: var(--text-secondary);
-  max-height: 180px;
-  overflow-y: auto;
+  font-size: 11px;
+  line-height: 1.45;
+  color: rgba(45, 55, 72, 0.9);
 }
 
-.about-info-val {
+.about-win-footer {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 24px 11px 24px;
+  border-top: 1px solid rgba(15, 22, 45, 0.075);
+  background: rgba(255, 255, 255, 0.34);
+  font-size: 11.5px;
+  color: rgba(62, 72, 92, 0.86);
+}
+
+.about-win-footer-specs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.about-win-spec {
+  white-space: nowrap;
+}
+
+.about-win-footer-right {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-shrink: 0;
+}
+
+.about-win-footer-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: none;
+  background: none;
+  padding: 2px 6px;
+  margin: -2px -6px;
+  border-radius: 6px;
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 520;
+  color: rgba(30, 41, 59, 0.88);
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.about-win-footer-link:hover {
+  background: rgba(15, 22, 45, 0.065);
+  color: rgba(15, 18, 28, 0.98);
+}
+
+.about-win-footer-sep {
+  opacity: 0.4;
+}
+
+
+.bookmark-folder-select-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.bookmark-folder-select-wrap .settings-select {
+  width: 100%;
+  height: 36px;
+}
+
+
+/* ── Bookmarks Select Mode & Bulk Action Bar ── */
+.bookmark-bulk-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 10px 14px;
+  margin-bottom: 12px;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.045);
+}
+
+.bookmark-bulk-bar[hidden] {
+  display: none;
+}
+
+.bookmark-bulk-left,
+.bookmark-bulk-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.bookmark-bulk-count {
   font-size: 12.5px;
-  font-weight: 500;
-  color: var(--text-secondary);
-  text-align: right;
-  user-select: text;
+  font-weight: 600;
+  color: var(--text-primary);
+  margin-right: 4px;
+}
+
+.bookmark-bulk-folder {
+  height: 30px;
+  max-width: 170px;
+}
+
+.bm-select-check {
+  width: 15px;
+  height: 15px;
+  accent-color: #60a5fa;
+  cursor: pointer;
+  flex-shrink: 0;
+  margin: 0 2px 0 0;
+}
+
+.internal-list-row.is-selectable {
+  cursor: pointer;
+}
+
+.internal-list-row.is-selected {
+  background: rgba(96, 165, 250, 0.13);
 }

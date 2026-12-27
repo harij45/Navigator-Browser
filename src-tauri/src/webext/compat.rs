@@ -3,12 +3,63 @@ use std::path::Path;
 
 pub const CHROME_EXT_COMPAT_FILENAME: &str = "__wb_chrome_compat.js";
 pub const CONTENT_EXT_COMPAT_FILENAME: &str = "__wb_content_compat.js";
+pub const MAIN_IDLE_COMPAT_FILENAME: &str = "__wb_main_idle_compat.js";
+pub(super) const BG_FLAG_COMPAT_FILENAME: &str = "__wb_bg_flag.js";
 pub(super) const SW_COMPAT_ENTRY_FILENAME: &str = "__wb_sw_entry.js";
 
+const BG_FLAG_COMPAT_JS: &str = "globalThis.__wb_ext_background = true;\n";
+
+/// Minimal MAIN-world prelude providing `requestIdleCallback` / `cancelIdleCallback`
+/// and Explicit Resource Management symbols without touching `chrome` or `browser`.
+pub const MAIN_IDLE_COMPAT_JS: &str = r#"(function () {
+  'use strict';
+  const GUARD = Symbol.for('__wb_main_idle_compat_v1');
+  if (globalThis[GUARD]) return;
+  try { globalThis[GUARD] = true; } catch (_) {}
+
+  if (typeof Symbol === 'function') {
+    if (!Symbol.dispose) {
+      try { Object.defineProperty(Symbol, 'dispose', { value: Symbol.for('Symbol.dispose') }); } catch (_) {}
+    }
+    if (!Symbol.asyncDispose) {
+      try { Object.defineProperty(Symbol, 'asyncDispose', { value: Symbol.for('Symbol.asyncDispose') }); } catch (_) {}
+    }
+  }
+
+  if (typeof globalThis.requestIdleCallback !== 'function') {
+    const ric = function requestIdleCallback(cb, opts) {
+      if (typeof cb !== 'function') return 0;
+      const start = Date.now();
+      const timeout = opts && typeof opts.timeout === 'number' && opts.timeout > 0 ? Math.min(opts.timeout, 50) : 1;
+      const sched = typeof setTimeout === 'function' ? setTimeout : fn => { Promise.resolve().then(fn); return 0; };
+      return sched(() => {
+        try {
+          cb({
+            didTimeout: false,
+            timeRemaining() {
+              return Math.max(0, 50 - (Date.now() - start));
+            },
+          });
+        } catch (_) {}
+      }, timeout);
+    };
+    const cic = function cancelIdleCallback(id) {
+      if (typeof clearTimeout === 'function') clearTimeout(id);
+    };
+    try { globalThis.requestIdleCallback = ric; } catch (_) {}
+    try { globalThis.cancelIdleCallback = cic; } catch (_) {}
+    if (typeof window !== 'undefined' && window !== globalThis) {
+      try { if (typeof window.requestIdleCallback !== 'function') window.requestIdleCallback = ric; } catch (_) {}
+      try { if (typeof window.cancelIdleCallback !== 'function') window.cancelIdleCallback = cic; } catch (_) {}
+    }
+  }
+})();
+"#;
+
 /// Lightweight isolated-world prelude injected into extension content scripts so
-/// WebKit provides `requestIdleCallback`, Explicit Resource Management symbols, and
-/// `chrome`/`browser` mirroring without modifying `WebSocket` or running heavy
-/// background-page shims.
+/// WebKit provides `requestIdleCallback`, Explicit Resource Management symbols,
+/// `chrome`/`browser` mirroring, 2-arg `runtime.sendMessage(extId, msg)` support,
+/// and protection against broken proxy clobbering of `chrome`/`browser`.
 pub const CONTENT_EXT_COMPAT_JS: &str = r#"(function () {
   'use strict';
   const GUARD = Symbol.for('__wb_content_compat_v1');
@@ -53,6 +104,8 @@ pub const CONTENT_EXT_COMPAT_JS: &str = r#"(function () {
   }
 
   try {
+    const keepRefs = [];
+    try { globalThis[Symbol.for('__wb_content_compat_refs_v1')] = keepRefs; } catch (_) {}
     const root = globalThis.chrome || globalThis.browser;
     if (root && typeof root === 'object') {
       if (!globalThis.chrome) {
@@ -69,13 +122,134 @@ pub const CONTENT_EXT_COMPAT_JS: &str = r#"(function () {
           try { window.browser = root; } catch (_) {}
         }
       }
-      const rt = root.runtime;
-      if (rt && typeof rt.getURL === 'function') {
-        if (!root.extension || typeof root.extension !== 'object') {
-          try { root.extension = { getURL: p => rt.getURL(p) }; } catch (_) {}
-        } else if (typeof root.extension.getURL !== 'function') {
-          try { root.extension.getURL = p => rt.getURL(p); } catch (_) {}
+      const seenRuntimes = new Set();
+      for (const candidate of [globalThis.chrome, globalThis.browser, root]) {
+        if (!candidate || typeof candidate !== 'object') continue;
+        keepRefs.push(candidate);
+        const rt = candidate.runtime;
+        if (!rt || typeof rt !== 'object') continue;
+        if (typeof rt.getURL === 'function') {
+          if (!candidate.extension || typeof candidate.extension !== 'object') {
+            try { candidate.extension = { getURL: p => rt.getURL(p) }; } catch (_) {}
+          } else if (typeof candidate.extension.getURL !== 'function') {
+            try { candidate.extension.getURL = p => rt.getURL(p); } catch (_) {}
+          }
         }
+        if (!candidate.storage || typeof candidate.storage !== 'object') {
+          const mkArea = ro => {
+            const m = Object.create(null);
+            const res = (v, cb) => {
+              if (typeof cb === 'function') { try { cb(v); } catch (_) {} return undefined; }
+              return Promise.resolve(v);
+            };
+            return {
+              get(keys, cb) {
+                const fn = typeof keys === 'function' ? keys : cb;
+                const out = {};
+                if (keys == null || typeof keys === 'function') Object.assign(out, m);
+                else if (typeof keys === 'string') { if (keys in m) out[keys] = m[keys]; }
+                else if (Array.isArray(keys)) { for (const k of keys) if (k in m) out[k] = m[k]; }
+                else if (typeof keys === 'object') { for (const k of Object.keys(keys)) out[k] = k in m ? m[k] : keys[k]; }
+                return res(out, fn);
+              },
+              set(items, cb) {
+                if (!ro && items && typeof items === 'object') Object.assign(m, items);
+                return res(undefined, cb);
+              },
+              remove(keys, cb) {
+                if (!ro) for (const k of Array.isArray(keys) ? keys : [keys]) delete m[k];
+                return res(undefined, cb);
+              },
+              clear(cb) {
+                if (!ro) for (const k of Object.keys(m)) delete m[k];
+                return res(undefined, cb);
+              },
+            };
+          };
+          const fbLocal = mkArea(false);
+          try {
+            candidate.storage = {
+              local: fbLocal,
+              sync: fbLocal,
+              session: mkArea(false),
+              managed: mkArea(true),
+              onChanged: { addListener() {}, removeListener() {}, hasListener: () => false },
+            };
+          } catch (_) {}
+        }
+        if (seenRuntimes.has(rt)) continue;
+        seenRuntimes.add(rt);
+        keepRefs.push(rt);
+        if (typeof rt.getURL === 'function') {
+          const origGetURL = rt.getURL.bind(rt);
+          const wrappedGetURL = function (path) {
+            const raw = path == null ? '' : String(path);
+            try {
+              const out = origGetURL(raw);
+              if (typeof out === 'string' && out.length > 0) return out;
+            } catch (_) {}
+            try {
+              const base = origGetURL('/');
+              if (typeof base === 'string' && base.length > 0) {
+                return (base.endsWith('/') ? base : base + '/') + raw.replace(/^\/+/, '');
+              }
+            } catch (_) {}
+            return raw;
+          };
+          keepRefs.push(origGetURL, wrappedGetURL);
+          try { rt.getURL = wrappedGetURL; } catch (_) {}
+        }
+        if (typeof rt.connect === 'function') {
+          const origConn = rt.connect.bind(rt);
+          const wrappedConn = function (first) {
+            if (typeof first === 'string' && rt.id && first === rt.id && arguments.length >= 2) {
+              return origConn.apply(null, Array.prototype.slice.call(arguments, 1));
+            }
+            return origConn.apply(null, arguments);
+          };
+          keepRefs.push(origConn, wrappedConn);
+          try { rt.connect = wrappedConn; } catch (_) {}
+        }
+        if (typeof rt.sendMessage !== 'function') continue;
+        // Extensions such as Proton Pass call runtime.sendMessage(runtime.id, message).
+        // WebKit's WKWebExtension only delivers the 1-argument form for same-extension messages.
+        const origSend = rt.sendMessage.bind(rt);
+        const wrappedSend = function (first) {
+          if (typeof first === 'string' && rt.id && first === rt.id && arguments.length >= 2) {
+            return origSend.apply(null, Array.prototype.slice.call(arguments, 1));
+          }
+          return origSend.apply(null, arguments);
+        };
+        keepRefs.push(origSend, wrappedSend);
+        try {
+          rt.sendMessage = wrappedSend;
+        } catch (_) {
+          try {
+            Object.defineProperty(rt, 'sendMessage', {
+              value: wrappedSend,
+              configurable: true,
+              writable: true,
+              enumerable: true,
+            });
+          } catch (__) {}
+        }
+      }
+      // Prevent content-script polyfills from overwriting chrome/browser with locked-down
+      // proxies that cut off WebKit's native message delivery.
+      for (const name of ['chrome', 'browser']) {
+        const value = globalThis[name];
+        if (!value || typeof value !== 'object') continue;
+        try {
+          const desc = Object.getOwnPropertyDescriptor(globalThis, name);
+          if (!desc || desc.configurable !== false) {
+            Object.defineProperty(globalThis, name, {
+              get: () => value,
+              set() {},
+              configurable: false,
+              enumerable: true,
+            });
+          }
+        } catch (_) {}
       }
     }
   } catch (_) {}
@@ -143,6 +317,23 @@ pub const CHROME_EXT_COMPAT_JS: &str = r#"(function () {
     typeof window === 'undefined' &&
     typeof ServiceWorkerGlobalScope !== 'undefined' &&
     globalThis instanceof ServiceWorkerGlobalScope;
+
+  // Embedded extension iframes inside regular web tabs (e.g. Bitwarden's
+  // `webkit-extension://<id>/overlay/button.html` & `menu.html`) inherit the host
+  // web tab's Safari User-Agent, whereas the extension background worker advertises
+  // `Chrome/134.0.0.0 Safari/605.1.15`. Keep them consistent inside extension docs.
+  if (isExtDoc && typeof navigator !== 'undefined') {
+    try {
+      const ua = String(navigator.userAgent || '');
+      if (ua && !/Chrome\//.test(ua) && /Safari\//.test(ua)) {
+        const patchedUa = ua.replace(/Safari\//, 'Chrome/134.0.0.0 Safari/');
+        Object.defineProperty(navigator, 'userAgent', {
+          get: () => patchedUa,
+          configurable: true,
+        });
+      }
+    } catch (_) {}
+  }
 
   let root = globalThis.chrome || globalThis.browser;
   if (!root || typeof root !== 'object') {
@@ -358,9 +549,23 @@ pub const CHROME_EXT_COMPAT_JS: &str = r#"(function () {
     };
   }
 
-  // 1. chrome.storage gaps (Bitwarden uses storage.managed & storage.session.setAccessLevel)
+  // 1. chrome.storage gaps (Bitwarden uses storage.managed & storage.session.setAccessLevel;
+  //    some contexts/content scripts also expose `chrome` before `chrome.storage` exists)
+  if (!root.storage || typeof root.storage !== 'object') {
+    const fallbackLocal = makeMemoryStorageArea(false);
+    defineSafe(root, 'storage', {
+      local: fallbackLocal,
+      sync: fallbackLocal,
+      session: makeMemoryStorageArea(false),
+      managed: makeMemoryStorageArea(true),
+      onChanged: makeEvent(),
+    });
+  }
   if (root.storage && typeof root.storage === 'object') {
     keepRef(root.storage);
+    if (!root.storage.local) {
+      defineSafe(root.storage, 'local', makeMemoryStorageArea(false));
+    }
     if (!root.storage.session) {
       defineSafe(root.storage, 'session', makeMemoryStorageArea(false));
     } else if (typeof root.storage.session.setAccessLevel !== 'function') {
@@ -374,6 +579,9 @@ pub const CHROME_EXT_COMPAT_JS: &str = r#"(function () {
     }
     if (!root.storage.sync && root.storage.local) {
       defineSafe(root.storage, 'sync', root.storage.local);
+    }
+    if (!root.storage.onChanged) {
+      defineSafe(root.storage, 'onChanged', makeEvent());
     }
   }
 
@@ -462,6 +670,10 @@ pub const CHROME_EXT_COMPAT_JS: &str = r#"(function () {
       defineSafe(act, 'getUserSettings', cb =>
         resolveAsync({ isOnToolbar: true }, cb)
       );
+      defineSafe(act, 'openPopup', (_opts, cb) => {
+        const callback = typeof _opts === 'function' ? _opts : cb;
+        return resolveAsync(undefined, callback);
+      });
     }
   }
 
@@ -519,6 +731,34 @@ pub const CHROME_EXT_COMPAT_JS: &str = r#"(function () {
       overrideMethod(tabsObj, mName, wrappedTabFn);
       try {
         if (tabsObj[mName] !== wrappedTabFn) needsTabsProxy = true;
+      } catch (_) {
+        needsTabsProxy = true;
+      }
+    }
+    if (typeof tabsObj.sendMessage === 'function') {
+      const origTabSend = tabsObj.sendMessage.bind(tabsObj);
+      const wrappedTabSend = function (tabId, message, options, cb) {
+        if (options && typeof options === 'object' && typeof options !== 'function') {
+          const clean = Object.assign({}, options);
+          if (clean.frameId == null) delete clean.frameId;
+          if (clean.documentId == null) delete clean.documentId;
+          if (Object.keys(clean).length === 0) {
+            return typeof cb === 'function'
+              ? origTabSend(tabId, message, cb)
+              : origTabSend(tabId, message);
+          }
+          return typeof cb === 'function'
+            ? origTabSend(tabId, message, clean, cb)
+            : origTabSend(tabId, message, clean);
+        }
+        return origTabSend.apply(null, arguments);
+      };
+      keepRef(origTabSend);
+      keepRef(wrappedTabSend);
+      wrappedTabMethods.sendMessage = wrappedTabSend;
+      overrideMethod(tabsObj, 'sendMessage', wrappedTabSend);
+      try {
+        if (tabsObj.sendMessage !== wrappedTabSend) needsTabsProxy = true;
       } catch (_) {
         needsTabsProxy = true;
       }
@@ -661,6 +901,13 @@ pub const CHROME_EXT_COMPAT_JS: &str = r#"(function () {
     }
     return cleaned;
   };
+  const ensureMainIdleCompatFirst = files => {
+    const cleaned = files.map(normalizeExtRelFile).filter(Boolean);
+    if (cleaned.length > 0 && !cleaned.includes('__wb_main_idle_compat.js')) {
+      cleaned.unshift('__wb_main_idle_compat.js');
+    }
+    return cleaned;
+  };
   if (!root.contentScripts) {
     let csSeq = 1;
     const inlineRegistrations = new Map();
@@ -775,7 +1022,9 @@ pub const CHROME_EXT_COMPAT_JS: &str = r#"(function () {
         const rawJsFiles = Array.isArray(opts.js)
           ? opts.js.filter(x => x && typeof x.file === 'string').map(x => normalizeExtRelFile(x.file)).filter(Boolean)
           : [];
-        const jsFiles = isMainWorld ? rawJsFiles : ensureContentCompatFirst(rawJsFiles);
+        const jsFiles = isMainWorld
+          ? ensureMainIdleCompatFirst(rawJsFiles)
+          : ensureContentCompatFirst(rawJsFiles);
         const cssFiles = Array.isArray(opts.css)
           ? opts.css.filter(x => x && typeof x.file === 'string').map(x => normalizeExtRelFile(x.file)).filter(Boolean)
           : [];
@@ -861,45 +1110,86 @@ pub const CHROME_EXT_COMPAT_JS: &str = r#"(function () {
   }
   for (const sc of scriptingTargets) {
     keepRef(sc);
-    if (typeof sc.registerContentScripts === 'function') {
-      const origReg = sc.registerContentScripts.bind(sc);
+    const normalizeScriptingItems = (scripts, stripFallback) =>
+      Array.isArray(scripts)
+        ? scripts.map(s => {
+            if (!s || typeof s !== 'object') return s;
+            const copy = Object.assign({}, s);
+            if (stripFallback && 'matchOriginAsFallback' in copy) {
+              delete copy.matchOriginAsFallback;
+            }
+            const isMainWorld = String(copy.world || '').toUpperCase() === 'MAIN';
+            if (Array.isArray(copy.js)) {
+              const normJs = copy.js.map(normalizeExtRelFile).filter(Boolean);
+              copy.js = isMainWorld
+                ? ensureMainIdleCompatFirst(normJs)
+                : ensureContentCompatFirst(normJs);
+            }
+            if (Array.isArray(copy.css)) {
+              copy.css = copy.css.map(normalizeExtRelFile).filter(Boolean);
+            }
+            return copy;
+          })
+        : scripts;
+
+    for (const regMethod of ['registerContentScripts', 'updateContentScripts']) {
+      if (typeof sc[regMethod] !== 'function') continue;
+      const origReg = sc[regMethod].bind(sc);
       const wrappedReg = function (scripts, cb) {
-        const nextScripts = Array.isArray(scripts)
-          ? scripts.map(s => {
-              if (!s || typeof s !== 'object') return s;
-              const copy = Object.assign({}, s);
-              const isMainWorld = String(copy.world || '').toUpperCase() === 'MAIN';
-              if (Array.isArray(copy.js)) {
-                const normJs = copy.js.map(normalizeExtRelFile).filter(Boolean);
-                copy.js = isMainWorld ? normJs : ensureContentCompatFirst(normJs);
-              }
-              if (Array.isArray(copy.css)) {
-                copy.css = copy.css.map(normalizeExtRelFile).filter(Boolean);
-              }
-              return copy;
-            })
-          : scripts;
-        return typeof cb === 'function' ? origReg(nextScripts, cb) : origReg(nextScripts);
+        const nextScripts = normalizeScriptingItems(scripts, false);
+        const invokeWithRetry = () => {
+          const res = typeof cb === 'function' ? origReg(nextScripts, cb) : origReg(nextScripts);
+          if (res && typeof res.then === 'function' && typeof cb !== 'function') {
+            return res.catch(err => {
+              const stripped = normalizeScriptingItems(scripts, true);
+              return origReg(stripped).catch(() => Promise.reject(err));
+            });
+          }
+          return res;
+        };
+        try {
+          return invokeWithRetry();
+        } catch (err) {
+          const stripped = normalizeScriptingItems(scripts, true);
+          return typeof cb === 'function' ? origReg(stripped, cb) : origReg(stripped);
+        }
       };
       keepRef(origReg);
       keepRef(wrappedReg);
-      overrideMethod(sc, 'registerContentScripts', wrappedReg);
+      overrideMethod(sc, regMethod, wrappedReg);
     }
-    for (const mName of ['executeScript', 'insertCSS']) {
-      if (typeof sc[mName] !== 'function') continue;
-      const origFn = sc[mName].bind(sc);
-      const wrappedFn = function (details, cb) {
+    if (typeof sc.executeScript === 'function') {
+      const origExec = sc.executeScript.bind(sc);
+      const wrappedExec = function (details, cb) {
+        let nextDetails = details;
+        if (details && typeof details === 'object' && Array.isArray(details.files)) {
+          const normFiles = details.files.map(normalizeExtRelFile).filter(Boolean);
+          const isMainWorld = String(details.world || '').toUpperCase() === 'MAIN';
+          const filesWithCompat = isMainWorld
+            ? ensureMainIdleCompatFirst(normFiles)
+            : ensureContentCompatFirst(normFiles);
+          nextDetails = Object.assign({}, details, { files: filesWithCompat });
+        }
+        return typeof cb === 'function' ? origExec(nextDetails, cb) : origExec(nextDetails);
+      };
+      keepRef(origExec);
+      keepRef(wrappedExec);
+      overrideMethod(sc, 'executeScript', wrappedExec);
+    }
+    if (typeof sc.insertCSS === 'function') {
+      const origCss = sc.insertCSS.bind(sc);
+      const wrappedCss = function (details, cb) {
         const nextDetails =
           details && typeof details === 'object' && Array.isArray(details.files)
             ? Object.assign({}, details, {
                 files: details.files.map(normalizeExtRelFile).filter(Boolean),
               })
             : details;
-        return typeof cb === 'function' ? origFn(nextDetails, cb) : origFn(nextDetails);
+        return typeof cb === 'function' ? origCss(nextDetails, cb) : origCss(nextDetails);
       };
-      keepRef(origFn);
-      keepRef(wrappedFn);
-      overrideMethod(sc, mName, wrappedFn);
+      keepRef(origCss);
+      keepRef(wrappedCss);
+      overrideMethod(sc, 'insertCSS', wrappedCss);
     }
   }
 
@@ -1557,9 +1847,231 @@ pub const CHROME_EXT_COMPAT_JS: &str = r#"(function () {
         defineSafe(rt, ev, makeEvent());
       }
     }
+
+    // Normalize 2-argument runtime.sendMessage(extensionId, message) for self-messages.
+    if (typeof rt.sendMessage === 'function') {
+      const origSend = rt.sendMessage.bind(rt);
+      const wrappedSend = function (first) {
+        if (typeof first === 'string' && rt.id && first === rt.id && arguments.length >= 2) {
+          return origSend.apply(null, Array.prototype.slice.call(arguments, 1));
+        }
+        return origSend.apply(null, arguments);
+      };
+      keepRef(origSend);
+      keepRef(wrappedSend);
+      overrideMethod(rt, 'sendMessage', wrappedSend);
+    }
   }
 
-  // 4b. chrome.i18n.getMessage guard (WebKit throws on empty message name, crashing uBlock Origin MV2 popup)
+  // 4a. Patch runtime.onMessage so missing sender.frameId defaults to 0 (WebKit omits
+  // sender.frameId on many messages, causing extensions like Proton Pass to ignore frames).
+  const seenOnMessage = new Set();
+  for (const rt of runtimeTargets) {
+    const onMsg = rt.onMessage;
+    if (!onMsg || typeof onMsg !== 'object' || seenOnMessage.has(onMsg)) continue;
+    if (typeof onMsg.addListener !== 'function') continue;
+    seenOnMessage.add(onMsg);
+    keepRef(onMsg);
+    const origAdd = onMsg.addListener.bind(onMsg);
+    const origRemove = typeof onMsg.removeListener === 'function' ? onMsg.removeListener.bind(onMsg) : null;
+    const origHas = typeof onMsg.hasListener === 'function' ? onMsg.hasListener.bind(onMsg) : null;
+    const listenerMap = new WeakMap();
+    const wrappedAdd = function (listener) {
+      if (typeof listener !== 'function') return;
+      let wrapped = listenerMap.get(listener);
+      if (!wrapped) {
+        wrapped = function (message, sender, sendResponse) {
+          let nextSender = sender;
+          if (sender && typeof sender === 'object' && sender.frameId == null) {
+            nextSender = Object.assign({}, sender, { frameId: 0 });
+          } else if (sender == null) {
+            nextSender = { frameId: 0 };
+          }
+          return listener.call(this, message, nextSender, sendResponse);
+        };
+        listenerMap.set(listener, wrapped);
+      }
+      return origAdd(wrapped);
+    };
+    keepRef(origAdd);
+    keepRef(wrappedAdd);
+    overrideMethod(onMsg, 'addListener', wrappedAdd);
+    if (origRemove) {
+      const wrappedRemove = function (listener) {
+        const mapped = listenerMap.get(listener) || listener;
+        listenerMap.delete(listener);
+        return origRemove(mapped);
+      };
+      keepRef(origRemove);
+      keepRef(wrappedRemove);
+      overrideMethod(onMsg, 'removeListener', wrappedRemove);
+    }
+    if (origHas) {
+      const wrappedHas = function (listener) {
+        const mapped = listenerMap.get(listener) || listener;
+        return origHas(mapped);
+      };
+      keepRef(origHas);
+      keepRef(wrappedHas);
+      overrideMethod(onMsg, 'hasListener', wrappedHas);
+    }
+  }
+
+  // 4a1. Patch runtime.onConnect so missing port.sender.frameId defaults to 0.
+  // Bitwarden's inline autofill overlay (`overlay.background.ts`) relies on
+  // `chrome.runtime.onConnect` ports and matches them by `port.sender.frameId`.
+  const seenOnConnect = new Set();
+  for (const rt of runtimeTargets) {
+    const onConn = rt.onConnect;
+    if (!onConn || typeof onConn !== 'object' || seenOnConnect.has(onConn)) continue;
+    if (typeof onConn.addListener !== 'function') continue;
+    seenOnConnect.add(onConn);
+    keepRef(onConn);
+    const origAdd = onConn.addListener.bind(onConn);
+    const origRemove = typeof onConn.removeListener === 'function' ? onConn.removeListener.bind(onConn) : null;
+    const origHas = typeof onConn.hasListener === 'function' ? onConn.hasListener.bind(onConn) : null;
+    const listenerMap = new WeakMap();
+    const wrappedAdd = function (listener) {
+      if (typeof listener !== 'function') return;
+      let wrapped = listenerMap.get(listener);
+      if (!wrapped) {
+        wrapped = function (port) {
+          if (port && typeof port === 'object') {
+            try {
+              const s = port.sender;
+              if (s && typeof s === 'object' && s.frameId == null) {
+                try {
+                  s.frameId = 0;
+                } catch (_) {
+                  const patchedSender = Object.assign({}, s, { frameId: 0 });
+                  try {
+                    Object.defineProperty(port, 'sender', {
+                      get: () => patchedSender,
+                      configurable: true,
+                    });
+                  } catch (__) {}
+                }
+              }
+            } catch (_) {}
+          }
+          return listener.call(this, port);
+        };
+        listenerMap.set(listener, wrapped);
+      }
+      return origAdd(wrapped);
+    };
+    keepRef(origAdd);
+    keepRef(wrappedAdd);
+    overrideMethod(onConn, 'addListener', wrappedAdd);
+    if (origRemove) {
+      const wrappedRemove = function (listener) {
+        const mapped = listenerMap.get(listener) || listener;
+        listenerMap.delete(listener);
+        return origRemove(mapped);
+      };
+      keepRef(origRemove);
+      keepRef(wrappedRemove);
+      overrideMethod(onConn, 'removeListener', wrappedRemove);
+    }
+    if (origHas) {
+      const wrappedHas = function (listener) {
+        const mapped = listenerMap.get(listener) || listener;
+        return origHas(mapped);
+      };
+      keepRef(origHas);
+      keepRef(wrappedHas);
+      overrideMethod(onConn, 'hasListener', wrappedHas);
+    }
+  }
+
+  // 4a2. Synthesize runtime.onInstalled in background scripts / service workers when WebKit
+  // fails to fire it on initial install or version update.
+  const isBackgroundContext = isServiceWorker || Boolean(globalThis.__wb_ext_background);
+  if (isBackgroundContext && typeof indexedDB !== 'undefined') {
+    const installedListeners = new Set();
+    let nativeInstalledFired = false;
+    const seenInstalled = new Set();
+    for (const rt of runtimeTargets) {
+      const installed = rt.onInstalled;
+      if (!installed || typeof installed !== 'object' || seenInstalled.has(installed)) continue;
+      if (typeof installed.addListener !== 'function') continue;
+      seenInstalled.add(installed);
+      keepRef(installed);
+      const origAdd = installed.addListener.bind(installed);
+      const origRemove = typeof installed.removeListener === 'function' ? installed.removeListener.bind(installed) : null;
+      try {
+        origAdd(() => {
+          nativeInstalledFired = true;
+        });
+      } catch (_) {}
+      const wrappedAdd = function (fn) {
+        if (typeof fn === 'function') installedListeners.add(fn);
+        return origAdd(fn);
+      };
+      keepRef(origAdd);
+      keepRef(wrappedAdd);
+      overrideMethod(installed, 'addListener', wrappedAdd);
+      if (origRemove) {
+        const wrappedRemove = function (fn) {
+          installedListeners.delete(fn);
+          return origRemove(fn);
+        };
+        keepRef(origRemove);
+        keepRef(wrappedRemove);
+        overrideMethod(installed, 'removeListener', wrappedRemove);
+      }
+    }
+    if (seenInstalled.size > 0) {
+      try {
+        const manifest =
+          root.runtime && typeof root.runtime.getManifest === 'function'
+            ? root.runtime.getManifest()
+            : null;
+        const version = manifest && typeof manifest.version === 'string' ? manifest.version : '';
+        if (version) {
+          const req = indexedDB.open('__wb_compat_state', 1);
+          req.onupgradeneeded = () => {
+            try {
+              if (!req.result.objectStoreNames.contains('state')) {
+                req.result.createObjectStore('state');
+              }
+            } catch (_) {}
+          };
+          req.onsuccess = () => {
+            try {
+              const db = req.result;
+              const readReq = db.transaction('state', 'readonly').objectStore('state').get('version');
+              readReq.onsuccess = () => {
+                const previous = readReq.result;
+                if (previous === version) return;
+                const delayMs =
+                  typeof globalThis.__wb_onInstalled_delay_ms === 'number'
+                    ? globalThis.__wb_onInstalled_delay_ms
+                    : 1500;
+                const sched = typeof setTimeout === 'function' ? setTimeout : fn => Promise.resolve().then(fn);
+                sched(() => {
+                  try {
+                    db.transaction('state', 'readwrite').objectStore('state').put(version, 'version');
+                  } catch (_) {}
+                  if (nativeInstalledFired) return;
+                  const details = previous
+                    ? { reason: 'update', previousVersion: String(previous) }
+                    : { reason: 'install' };
+                  for (const fn of Array.from(installedListeners)) {
+                    try {
+                      fn(details);
+                    } catch (_) {}
+                  }
+                }, delayMs);
+              };
+            } catch (_) {}
+          };
+        }
+      } catch (_) {}
+    }
+  }
+
+  // 4b. chrome.i18n guards (getMessage throws on empty name; getUILanguage must always return a string)
   const i18nTargets = [];
   for (const r of apiRoots) {
     if (r.i18n && typeof r.i18n === 'object' && !i18nTargets.includes(r.i18n)) {
@@ -1584,6 +2096,74 @@ pub const CHROME_EXT_COMPAT_JS: &str = r#"(function () {
       keepRef(origGetMsg);
       keepRef(wrappedGetMsg);
       overrideMethod(i18nObj, 'getMessage', wrappedGetMsg);
+    }
+    if (typeof i18nObj.getUILanguage === 'function') {
+      const origGetLang = i18nObj.getUILanguage.bind(i18nObj);
+      const wrappedGetLang = function () {
+        try {
+          const lang = origGetLang();
+          if (typeof lang === 'string' && lang.trim()) return lang;
+        } catch (_) {}
+        return (typeof navigator !== 'undefined' && navigator.language) || 'en-US';
+      };
+      keepRef(origGetLang);
+      keepRef(wrappedGetLang);
+      overrideMethod(i18nObj, 'getUILanguage', wrappedGetLang);
+    } else {
+      defineSafe(
+        i18nObj,
+        'getUILanguage',
+        () => (typeof navigator !== 'undefined' && navigator.language) || 'en-US'
+      );
+    }
+  }
+
+  // 4c. chrome.commands.getAll normalizer (WebKit may omit `shortcut` / `description` on
+  // unbound commands, whereas Chrome always returns strings; Bitwarden's Angular popup
+  // splits `command.shortcut` and throws `undefined is not an object (evaluating 'e.split')`).
+  const cmdTargets = [];
+  for (const r of apiRoots) {
+    if (r.commands && typeof r.commands === 'object' && !cmdTargets.includes(r.commands)) {
+      cmdTargets.push(r.commands);
+    }
+  }
+  const normalizeCommandsList = list =>
+    Array.isArray(list)
+      ? list.map(c =>
+          c && typeof c === 'object'
+            ? Object.assign({}, c, {
+                name: typeof c.name === 'string' ? c.name : '',
+                description: typeof c.description === 'string' ? c.description : '',
+                shortcut: typeof c.shortcut === 'string' ? c.shortcut : '',
+              })
+            : { name: '', description: '', shortcut: '' }
+        )
+      : [];
+  for (const cmdsObj of cmdTargets) {
+    keepRef(cmdsObj);
+    if (typeof cmdsObj.getAll === 'function') {
+      const origGetAll = cmdsObj.getAll.bind(cmdsObj);
+      const wrappedGetAll = function (cb) {
+        if (typeof cb === 'function') {
+          try {
+            return origGetAll(list => cb(normalizeCommandsList(list)));
+          } catch (_) {
+            return resolveAsync([], cb);
+          }
+        }
+        try {
+          const ret = origGetAll();
+          if (ret && typeof ret.then === 'function') {
+            return ret.then(normalizeCommandsList, () => []);
+          }
+          return Promise.resolve(normalizeCommandsList(ret));
+        } catch (_) {
+          return Promise.resolve([]);
+        }
+      };
+      keepRef(origGetAll);
+      keepRef(wrappedGetAll);
+      overrideMethod(cmdsObj, 'getAll', wrappedGetAll);
     }
   }
 
@@ -1710,6 +2290,63 @@ pub const CHROME_EXT_COMPAT_JS: &str = r#"(function () {
       reportActivity(cb) {
         return resolveAsync(undefined, cb);
       },
+    });
+  }
+
+  // 9a0. chrome.tabGroups & chrome.fontSettings (harmless stubs so MV3 extensions don't throw)
+  if (!root.tabGroups) {
+    defineOnRoots('tabGroups', {
+      TAB_GROUP_ID_NONE: -1,
+      Color: {
+        GREY: 'grey',
+        BLUE: 'blue',
+        RED: 'red',
+        YELLOW: 'yellow',
+        GREEN: 'green',
+        PINK: 'pink',
+        PURPLE: 'purple',
+        CYAN: 'cyan',
+        ORANGE: 'orange',
+      },
+      get(_groupId, cb) {
+        return resolveAsync(undefined, cb);
+      },
+      query(_info, cb) {
+        const callback = typeof _info === 'function' ? _info : cb;
+        return resolveAsync([], callback);
+      },
+      update(_groupId, _props, cb) {
+        return resolveAsync(undefined, cb);
+      },
+      move(_groupId, _props, cb) {
+        return resolveAsync(undefined, cb);
+      },
+      onCreated: makeEvent(),
+      onUpdated: makeEvent(),
+      onMoved: makeEvent(),
+      onRemoved: makeEvent(),
+    });
+  }
+  if (!root.fontSettings) {
+    defineOnRoots('fontSettings', {
+      getFontList(cb) {
+        return resolveAsync([], cb);
+      },
+      getFont(_details, cb) {
+        return resolveAsync({ fontId: '', levelOfControl: 'not_controllable' }, cb);
+      },
+      setFont(_details, cb) {
+        return resolveAsync(undefined, cb);
+      },
+      clearFont(_details, cb) {
+        return resolveAsync(undefined, cb);
+      },
+      getDefaultFontSize(_details, cb) {
+        const callback = typeof _details === 'function' ? _details : cb;
+        return resolveAsync({ pixelSize: 16, levelOfControl: 'not_controllable' }, callback);
+      },
+      onFontChanged: makeEvent(),
+      onDefaultFontSizeChanged: makeEvent(),
     });
   }
 
@@ -2236,7 +2873,17 @@ pub const CHROME_EXT_COMPAT_JS: &str = r#"(function () {
         } catch (_) {}
       };
       const fmtArg = a => {
-        if (a instanceof Error) return `${a.name}: ${a.message}`;
+        if (a instanceof Error) {
+          const head = `${a.name}: ${a.message}`;
+          const firstFrame =
+            typeof a.stack === 'string'
+              ? a.stack
+                  .split('\n')
+                  .map(s => s.trim())
+                  .find(s => s && !s.startsWith(a.name))
+              : '';
+          return firstFrame ? `${head} @ ${firstFrame}` : head;
+        }
         if (typeof a === 'string') return a;
         try { return JSON.stringify(a); } catch (_) { return String(a); }
       };
@@ -2266,7 +2913,130 @@ pub const CHROME_EXT_COMPAT_JS: &str = r#"(function () {
     }
   } catch (_) {}
 
-  // 11. WebKit deadlocks when a WebSocket is constructed from an extension
+  // 11. Hold declared popup viewport size while WebKit finishes growing the popover.
+  // Extension popups often read clientWidth/innerWidth during boot; if WebKit's initial
+  // popup view is still small, SPA layouts lock themselves shut at that tiny width.
+  try {
+    if (isExtDoc && typeof document !== 'undefined') {
+      const holdPopupViewport = () => {
+        const docEl = document.documentElement;
+        if (!docEl || typeof getComputedStyle !== 'function') return;
+        const px = v => {
+          const n = parseFloat(v);
+          return Number.isFinite(n) && n > 0 ? n : 0;
+        };
+        let sheetW = 0;
+        let sheetH = 0;
+        try {
+          for (const sheet of Array.from(document.styleSheets || [])) {
+            let rules;
+            try { rules = sheet.cssRules; } catch (_) { continue; }
+            for (const rule of Array.from(rules || [])) {
+              if (!rule || !rule.style) continue;
+              sheetW = Math.max(sheetW, px(rule.style.getPropertyValue('--popup-width')));
+              sheetH = Math.max(sheetH, px(rule.style.getPropertyValue('--popup-height')));
+            }
+          }
+        } catch (_) {}
+        const rootStyle = getComputedStyle(docEl);
+        const bodyStyle = document.body ? getComputedStyle(document.body) : null;
+        const wantW = Math.max(
+          sheetW,
+          px(rootStyle.width),
+          px(rootStyle.getPropertyValue('--popup-width')),
+          bodyStyle ? px(bodyStyle.width) : 0
+        );
+        const wantH = Math.max(
+          sheetH,
+          px(rootStyle.height),
+          px(rootStyle.getPropertyValue('--popup-height')),
+          bodyStyle ? px(bodyStyle.height) : 0
+        );
+        if (wantW < 80 && wantH < 80) return;
+        const elWDesc = typeof Element !== 'undefined' && Object.getOwnPropertyDescriptor(Element.prototype, 'clientWidth');
+        const elHDesc = typeof Element !== 'undefined' && Object.getOwnPropertyDescriptor(Element.prototype, 'clientHeight');
+        const winWDesc = typeof Window !== 'undefined' && Object.getOwnPropertyDescriptor(Window.prototype, 'innerWidth');
+        const winHDesc = typeof Window !== 'undefined' && Object.getOwnPropertyDescriptor(Window.prototype, 'innerHeight');
+        if (!elWDesc || !elHDesc || !winWDesc || !winHDesc || !elWDesc.get || !elHDesc.get || !winWDesc.get || !winHDesc.get) return;
+        let released = false;
+        const release = () => {
+          if (released) return;
+          released = true;
+          try {
+            delete docEl.clientWidth;
+            delete docEl.clientHeight;
+            delete window.innerWidth;
+            delete window.innerHeight;
+          } catch (_) {}
+        };
+        const realW = () => elWDesc.get.call(docEl);
+        const realH = () => elHDesc.get.call(docEl);
+        const caughtUp = () =>
+          (wantW < 80 || realW() + 1 >= wantW) &&
+          (wantH < 80 || realH() + 1 >= wantH);
+        if (caughtUp()) return;
+        const overrideProp = (obj, propName, want, realFn) => {
+          try {
+            Object.defineProperty(obj, propName, {
+              configurable: true,
+              get() {
+                const cur = realFn();
+                if (caughtUp()) {
+                  if (typeof queueMicrotask === 'function') queueMicrotask(release);
+                  else Promise.resolve().then(release);
+                }
+                return Math.max(cur, want);
+              },
+            });
+          } catch (_) {}
+        };
+        if (wantW >= 80) {
+          overrideProp(docEl, 'clientWidth', wantW, realW);
+          overrideProp(window, 'innerWidth', wantW, () => winWDesc.get.call(window));
+        }
+        if (wantH >= 80) {
+          overrideProp(docEl, 'clientHeight', wantH, realH);
+          overrideProp(window, 'innerHeight', wantH, () => winHDesc.get.call(window));
+        }
+        if (typeof setTimeout === 'function') {
+          setTimeout(release, 4000);
+        }
+      };
+      if (document.readyState === 'loading') {
+        document.addEventListener(
+          'readystatechange',
+          () => {
+            if (document.readyState === 'interactive') holdPopupViewport();
+          },
+          { once: true }
+        );
+      } else {
+        holdPopupViewport();
+      }
+    }
+  } catch (_) {}
+
+  // 12. Prevent extension scripts from replacing globalThis.chrome / globalThis.browser
+  // with locked-down proxies that cut off WebKit's native messaging hooks.
+  if (isExtDoc || isServiceWorker || Boolean(globalThis.__wb_ext_background)) {
+    for (const name of ['chrome', 'browser']) {
+      const value = globalThis[name];
+      if (!value || typeof value !== 'object') continue;
+      try {
+        const desc = Object.getOwnPropertyDescriptor(globalThis, name);
+        if (!desc || desc.configurable !== false) {
+          Object.defineProperty(globalThis, name, {
+            get: () => value,
+            set() {},
+            configurable: false,
+            enumerable: true,
+          });
+        }
+      } catch (_) {}
+    }
+  }
+
+  // 13. WebKit deadlocks when a WebSocket is constructed from an extension
   // service worker: WorkerThreadableWebSocketChannel waits on a document thread
   // that does not exist in a ServiceWorkerGlobalScope, hanging the whole MV3
   // background worker (e.g. Bitwarden's SignalR live-sync after login, which
@@ -2299,7 +3069,7 @@ pub fn ensure_extension_compat_files(manifest_root: &Path) -> Vec<String> {
         return Vec::new();
     };
 
-    // Always write/refresh both compat helpers at the extension root.
+    // Always write/refresh all compat helpers at the extension root.
     let _ = std::fs::write(
         manifest_root.join(CHROME_EXT_COMPAT_FILENAME),
         CHROME_EXT_COMPAT_JS,
@@ -2307,6 +3077,14 @@ pub fn ensure_extension_compat_files(manifest_root: &Path) -> Vec<String> {
     let _ = std::fs::write(
         manifest_root.join(CONTENT_EXT_COMPAT_FILENAME),
         CONTENT_EXT_COMPAT_JS,
+    );
+    let _ = std::fs::write(
+        manifest_root.join(MAIN_IDLE_COMPAT_FILENAME),
+        MAIN_IDLE_COMPAT_JS,
+    );
+    let _ = std::fs::write(
+        manifest_root.join(BG_FLAG_COMPAT_FILENAME),
+        BG_FLAG_COMPAT_JS,
     );
 
     let orig_backup = manifest_root.join("manifest.orig.json");
@@ -2364,11 +3142,11 @@ pub fn ensure_extension_compat_files(manifest_root: &Path) -> Vec<String> {
                             serde_json::to_string(&format!("./{orig_name}")).unwrap_or_default();
                         let entry_src = if is_module {
                             format!(
-                                "import \"/{CHROME_EXT_COMPAT_FILENAME}\";\nimport {orig_name_json};\n"
+                                "import \"/{BG_FLAG_COMPAT_FILENAME}\";\nimport \"/{CHROME_EXT_COMPAT_FILENAME}\";\nimport {orig_name_json};\n"
                             )
                         } else {
                             format!(
-                                "try {{ importScripts(\"/{CHROME_EXT_COMPAT_FILENAME}\"); }} catch (_wbErr) {{}}\nimportScripts({orig_name_json});\n"
+                                "try {{ importScripts(\"/{BG_FLAG_COMPAT_FILENAME}\", \"/{CHROME_EXT_COMPAT_FILENAME}\"); }} catch (_wbErr) {{}}\nimportScripts({orig_name_json});\n"
                             )
                         };
                         if std::fs::write(&entry_path, entry_src).is_ok() {
@@ -2399,18 +3177,30 @@ pub fn ensure_extension_compat_files(manifest_root: &Path) -> Vec<String> {
         .and_then(|bg| bg.get_mut("scripts"))
         .and_then(|v| v.as_array_mut())
     {
-        let already_present = scripts.iter().any(|item| {
+        let has_compat = scripts.iter().any(|item| {
             item.as_str().is_some_and(|s| {
                 let norm = s.trim().trim_start_matches("./").trim_start_matches('/');
                 norm == CHROME_EXT_COMPAT_FILENAME
             })
         });
-        if !already_present {
+        let has_flag = scripts.iter().any(|item| {
+            item.as_str().is_some_and(|s| {
+                let norm = s.trim().trim_start_matches("./").trim_start_matches('/');
+                norm == BG_FLAG_COMPAT_FILENAME
+            })
+        });
+        if !has_compat {
             scripts.insert(
                 0,
                 serde_json::Value::String(CHROME_EXT_COMPAT_FILENAME.to_string()),
             );
             notes.push("Added compatibility shim to background.scripts".to_string());
+        }
+        if !has_flag {
+            scripts.insert(
+                0,
+                serde_json::Value::String(BG_FLAG_COMPAT_FILENAME.to_string()),
+            );
         }
     }
 
@@ -2439,7 +3229,9 @@ pub fn ensure_extension_compat_files(manifest_root: &Path) -> Vec<String> {
                 };
                 let cur_html = std::fs::read_to_string(&page_path).unwrap_or_default();
                 if let Some(html) = base_html {
-                    let tag = format!("<script src=\"/{CHROME_EXT_COMPAT_FILENAME}\"></script>");
+                    let tag = format!(
+                        "<script src=\"/{BG_FLAG_COMPAT_FILENAME}\"></script><script src=\"/{CHROME_EXT_COMPAT_FILENAME}\"></script>"
+                    );
                     let next_html = if html.contains(CHROME_EXT_COMPAT_FILENAME) {
                         html
                     } else {

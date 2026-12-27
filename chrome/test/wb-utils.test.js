@@ -13,6 +13,12 @@ const {
   mergeOmniboxItems,
   findUrlWordBoundaryLeft,
   findUrlWordBoundaryRight,
+  computeUrlWindowDragZone,
+  formatHomeClockLine,
+  normalizeShortcutUrl,
+  defaultShortcutTitle,
+  reorderList,
+  analyzeIconNeedsLightPlate,
 } = require('../lib/wb-utils.js');
 
 test('internalKindFromUrl recognizes internal pages only', () => {
@@ -125,4 +131,111 @@ test('findUrlWordBoundary respects words, punctuation and bounds', () => {
   assert.equal(findUrlWordBoundaryRight(text, 0), 7);
   assert.equal(findUrlWordBoundaryRight(text, 9), 11);
   assert.equal(findUrlWordBoundaryRight(text, 999), text.length);
+});
+
+test('computeUrlWindowDragZone adapts to wide, narrow, and overflowing active URL pills', () => {
+  // Wide pill with short URL: starts after URL text + gap, fills remaining space
+  const wide = computeUrlWindowDragZone({
+    formWidth: 520,
+    textWidth: 80,
+    leadingPad: 26,
+    rightActionsWidth: 68,
+  });
+  assert.ok(wide);
+  assert.equal(wide.left, 130);
+  assert.equal(wide.right, 72);
+  assert.equal(wide.width, 318);
+
+  // Narrow pill with long truncated URL (e.g. many tabs open): still exposes a right-hand window drag handle
+  const narrow = computeUrlWindowDragZone({
+    formWidth: 230,
+    textWidth: 205,
+    leadingPad: 26,
+    rightActionsWidth: 68,
+  });
+  assert.ok(narrow);
+  assert.ok(narrow.width >= 48, `expected usable window drag width on narrow pill, got ${narrow.width}`);
+  assert.ok(narrow.left >= 70, `expected left tab-drag zone preserved, got left=${narrow.left}`);
+
+  // Very compact active pill (icons density): still scales down cleanly instead of hiding
+  const tiny = computeUrlWindowDragZone({
+    formWidth: 132,
+    textWidth: 180,
+    leadingPad: 26,
+    rightActionsWidth: 68,
+  });
+  assert.ok(tiny);
+  assert.ok(tiny.width >= 16, `expected scaled drag handle on tiny pill, got ${tiny.width}`);
+  assert.ok(tiny.left > 26, 'favicon and leading text stay draggable as a tab');
+
+  // Degenerate zero or impossibly small form hides cleanly
+  assert.equal(computeUrlWindowDragZone({ formWidth: 0, textWidth: 50, leadingPad: 26, rightActionsWidth: 68 }), null);
+  assert.equal(computeUrlWindowDragZone({ formWidth: 80, textWidth: 50, leadingPad: 26, rightActionsWidth: 68 }), null);
+});
+
+test('formatHomeClockLine handles none, time-only, date-only, and combined on one line', () => {
+  const sample = new Date(2026, 11, 27, 20, 42, 0); // Sunday, 27 December 2026, 8:42 PM local
+  assert.equal(formatHomeClockLine(sample, { showTime: false, showDate: false, locale: 'en-GB' }), '');
+  const timeOnly = formatHomeClockLine(sample, { showTime: true, showDate: false, locale: 'en-US' });
+  assert.ok(timeOnly.includes('42'), `expected minutes in timeOnly, got "${timeOnly}"`);
+  assert.ok(!timeOnly.includes(' · '), 'timeOnly should not include middot separator');
+
+  const dateOnly = formatHomeClockLine(sample, { showTime: false, showDate: true, locale: 'en-GB' });
+  assert.ok(dateOnly.includes('27') && dateOnly.includes('December'), `expected date text, got "${dateOnly}"`);
+  assert.ok(!dateOnly.includes(' · '), 'dateOnly should not include middot separator');
+
+  const both = formatHomeClockLine(sample, { showTime: true, showDate: true, locale: 'en-GB' });
+  assert.ok(both.includes(' · '), `expected combined middot line, got "${both}"`);
+  assert.equal(both.split(' · ').length, 2);
+});
+
+test('normalizeShortcutUrl, defaultShortcutTitle, and reorderList work cleanly', () => {
+  assert.equal(normalizeShortcutUrl('github.com'), 'https://github.com/');
+  assert.equal(normalizeShortcutUrl('https://news.ycombinator.com/newest'), 'https://news.ycombinator.com/newest');
+  assert.equal(normalizeShortcutUrl('http://localhost:3000'), 'http://localhost:3000/');
+  assert.equal(normalizeShortcutUrl('javascript:alert(1)'), '');
+  assert.equal(normalizeShortcutUrl('not a url'), '');
+  assert.equal(normalizeShortcutUrl(''), '');
+
+  assert.equal(defaultShortcutTitle('https://www.github.com/org'), 'Github');
+  assert.equal(defaultShortcutTitle('https://wikipedia.org/'), 'Wikipedia');
+
+  assert.deepEqual(reorderList(['a', 'b', 'c', 'd'], 0, 2), ['b', 'c', 'a', 'd']);
+  assert.deepEqual(reorderList(['a', 'b', 'c'], 2, 0), ['c', 'a', 'b']);
+  assert.deepEqual(reorderList(['a', 'b'], 1, 1), ['a', 'b']);
+  assert.deepEqual(reorderList(['a', 'b'], -1, 1), ['a', 'b']);
+});
+
+test('analyzeIconNeedsLightPlate flags dark transparent icons and ignores bright, colorful, or opaque ones', () => {
+  const makeIcon = (n, fn) => {
+    const buf = new Uint8ClampedArray(n * 4);
+    for (let i = 0; i < n; i++) {
+      const [r, g, b, a] = fn(i, n);
+      buf[i * 4] = r;
+      buf[i * 4 + 1] = g;
+      buf[i * 4 + 2] = b;
+      buf[i * 4 + 3] = a;
+    }
+    return buf;
+  };
+
+  // Dark silhouette on transparent background (like GitHub Octocat) -> needs light plate
+  const darkCutout = makeIcon(100, i => (i < 40 ? [0, 0, 0, 0] : [24, 23, 23, 255]));
+  assert.equal(analyzeIconNeedsLightPlate(darkCutout), true);
+
+  // Vivid red icon on transparent background (like YouTube) -> leave untouched
+  const redCutout = makeIcon(100, i => (i < 30 ? [0, 0, 0, 0] : [255, 0, 0, 255]));
+  assert.equal(analyzeIconNeedsLightPlate(redCutout), false);
+
+  // White icon on transparent background -> leave untouched
+  const whiteCutout = makeIcon(100, i => (i < 40 ? [0, 0, 0, 0] : [245, 245, 245, 255]));
+  assert.equal(analyzeIconNeedsLightPlate(whiteCutout), false);
+
+  // Opaque dark badge (no transparency) -> leave untouched
+  const opaqueDark = makeIcon(100, () => [18, 18, 22, 255]);
+  assert.equal(analyzeIconNeedsLightPlate(opaqueDark), false);
+
+  // Opaque white square with black letter (like Wikipedia) -> leave untouched
+  const wikiStyle = makeIcon(100, i => (i < 25 ? [15, 15, 15, 255] : [255, 255, 255, 255]));
+  assert.equal(analyzeIconNeedsLightPlate(wikiStyle), false);
 });

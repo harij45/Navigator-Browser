@@ -1,8 +1,9 @@
 use super::{
     ChildWebviewResizeMode, ContextDownloadKind, ContextMenuAction, ContextMenuPageInfo,
     DefaultBrowserStatus, FullscreenEventKind, ProcessNetworkSnapshot, ProcessRusageSample,
-    SavedCredential, SavedCredentialSummary, SiteCertificateInfo, TabContextMenuAction,
-    TabPageMetrics, WebviewPidSnapshot,
+    SavedCredential, SavedCredentialSummary, SiteCertificateInfo, SplitDividerEvent,
+    SplitDividerSpec,
+    TabContextMenuAction, TabSplitMenuInfo, TabPageMetrics, WebviewPidSnapshot,
 };
 
 
@@ -26,6 +27,12 @@ pub fn nettop_monitor_pid_native() -> Option<i32> {
 }
 
 pub fn stop_process_network_monitor_native() {}
+
+pub fn terminate_process_pid_native(_pid: i32) -> Result<(), String> {
+    Err("Ending OS processes is only supported on macOS.".to_string())
+}
+
+pub fn mark_tab_intentionally_terminated_native(_tab_id: &str) {}
 
 pub fn list_direct_child_pids_native(_ppid: i32) -> Vec<i32> {
     Vec::new()
@@ -104,25 +111,10 @@ pub fn pause_webview_media_if_not_pip_native(_webview: &tauri::Webview) {}
 
 pub fn toggle_picture_in_picture_native(_webview: &tauri::Webview) {}
 
-pub fn enter_pip_for_tab_native(_webview: &tauri::Webview) {}
-
 pub fn exit_pip_for_tab_native(_webview: &tauri::Webview, _keep_playing: bool) {}
 
 pub fn is_webview_in_pip_native_sync(_webview: &tauri::Webview) -> bool {
     false
-}
-
-pub fn is_webview_fullscreen_native_sync(_webview: &tauri::Webview) -> bool {
-    false
-}
-
-pub fn is_ns_window_on_active_space(_ns_window_ptr: *mut std::ffi::c_void) -> bool {
-    true
-}
-
-pub fn register_active_space_change_observer<F: Fn() + Send + Sync + 'static>(
-    _on_space_change: F,
-) {
 }
 
 pub fn register_shift_escape_monitor<F: Fn() -> bool + Send + Sync + 'static>(
@@ -163,6 +155,39 @@ pub fn apply_webview_browser_settings(
 
 pub fn set_media_capture_permissions(_camera_ask: bool, _mic_ask: bool) {}
 
+pub fn set_site_permission_defaults(
+    _camera_ask: bool,
+    _mic_ask: bool,
+    _location_ask: bool,
+    _notifications_ask: bool,
+) {
+}
+
+pub fn mark_session_permission_allowed(_origin: &str, _permission: &str) {}
+pub fn is_session_permission_allowed(_origin: &str, _permission: &str) -> bool {
+    false
+}
+pub fn clear_session_permission(_origin: &str, _permission: &str) {}
+pub fn clear_session_permissions_for_origin(_origin: &str) {}
+pub fn clear_all_session_permissions() {}
+
+pub fn ensure_os_permission_native(
+    _app: &tauri::AppHandle,
+    _permission: String,
+) -> tokio::sync::oneshot::Receiver<bool> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let _ = tx.send(true);
+    rx
+}
+
+pub fn show_site_notification_native(
+    _app: &tauri::AppHandle,
+    _origin_host: String,
+    _title: String,
+    _body: String,
+) {
+}
+
 pub fn register_http_download_callback<F>(_cb: F)
 where
     F: Fn(&str, &str, Option<String>, Option<String>, bool) + Send + Sync + 'static,
@@ -196,6 +221,17 @@ pub fn register_site_permission_callbacks<L, S>(_lookup: L, _save: S)
 where
     L: Fn(&str, &str) -> Option<String> + Send + Sync + 'static,
     S: Fn(&str, &str, &str) + Send + Sync + 'static,
+{
+}
+
+pub fn register_site_permission_prompt_callback<F>(_cb: F)
+where
+    F: Fn(
+            super::SitePermissionPromptRequest,
+            Box<dyn FnOnce(bool, bool) + Send + 'static>,
+        ) + Send
+        + Sync
+        + 'static,
 {
 }
 
@@ -241,6 +277,7 @@ pub fn is_webview_non_persistent_native(
 
 pub fn prompt_site_permission_native(
     _app: &tauri::AppHandle,
+    _tab_id: Option<String>,
     _origin: String,
     _permission: String,
 ) -> tokio::sync::oneshot::Receiver<bool> {
@@ -425,6 +462,7 @@ pub fn show_tab_context_menu_native(
     _can_close_others: bool,
     _can_close_right: bool,
     _selected_count: usize,
+    _split_ctx: TabSplitMenuInfo,
 ) -> tokio::sync::oneshot::Receiver<Option<TabContextMenuAction>> {
     let (tx, rx) = tokio::sync::oneshot::channel();
     let _ = tx.send(None);
@@ -504,6 +542,13 @@ pub fn decode_png_rgba_native(_png_bytes: &[u8]) -> Option<(Vec<u8>, u32, u32)> 
     None
 }
 
+pub fn render_file_thumbnail_data_url_native(
+    _path: &std::path::Path,
+    _max_px: u32,
+) -> Option<(String, bool)> {
+    None
+}
+
 pub fn inspect_webview_certificate_native(
     _webview: &tauri::Webview,
 ) -> tokio::sync::oneshot::Receiver<SiteCertificateInfo> {
@@ -561,3 +606,320 @@ where
 pub fn install_webview_drag_drop_hook(_webview: &tauri::Webview) {}
 
 pub fn load_file_url_native(_webview: &tauri::Webview, _path: &std::path::Path) {}
+
+pub fn confirm_close_tabs_native(
+    _tab_count: usize,
+    _window_count: usize,
+    _is_app_quit: bool,
+) -> bool {
+    true
+}
+
+pub fn register_split_divider_callback<F>(_cb: F)
+where
+    F: Fn(SplitDividerEvent) + Send + Sync + 'static,
+{
+}
+
+pub fn animate_webview_frame_native(
+    _webview: &tauri::Webview,
+    _from_x: f64,
+    _from_y: f64,
+    _from_w: f64,
+    _from_h: f64,
+    _to_x: f64,
+    _to_y: f64,
+    _to_w: f64,
+    _to_h: f64,
+    _duration: f64,
+) {
+}
+
+pub fn animate_webview_border_alpha_native(
+    _webview: &tauri::Webview,
+    _border_alpha: f64,
+    _duration: f64,
+) {
+}
+
+pub fn sync_split_dividers_native(
+    _window: &tauri::Window,
+    _win_id: &str,
+    _dividers: Vec<SplitDividerSpec>,
+    _is_light: bool,
+    _animate: bool,
+) {
+}
+
+pub fn cleanup_split_dividers_native(_app: &tauri::AppHandle, _win_id: &str) {}
+
+pub fn show_bookmark_folder_menu_native(
+    _bar_webview: &tauri::Webview,
+    _root_folder: String,
+    _entries: Vec<super::BookmarkFolderMenuItem>,
+    _all_folders: Vec<String>,
+    _anchor_x: Option<f64>,
+) -> tokio::sync::oneshot::Receiver<Option<super::BookmarkFolderMenuAction>> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let _ = tx.send(None);
+    rx
+}
+
+pub fn show_bookmark_folder_picker_native(
+    _bar_webview: &tauri::Webview,
+    _current_folder: Option<String>,
+    _folders: Vec<String>,
+    _is_bookmarked: bool,
+) -> tokio::sync::oneshot::Receiver<Option<super::BookmarkPickerAction>> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let _ = tx.send(None);
+    rx
+}
+
+pub fn show_share_sheet_native(
+    _anchor_webview: &tauri::Webview,
+    _url: String,
+    _title: Option<String>,
+    _anchor_x: Option<f64>,
+    _anchor_y: Option<f64>,
+) {
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PdfOutlineNode {
+    pub title: String,
+    pub page: usize,
+    pub children: Vec<PdfOutlineNode>,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PdfSearchMatch {
+    pub page: usize,
+    pub snippet: String,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PdfDocumentSummary {
+    pub title: String,
+    pub author: String,
+    pub page_count: usize,
+    pub outline: Vec<PdfOutlineNode>,
+}
+
+pub fn is_tab_pdf_mime_native(_label: &str) -> bool {
+    false
+}
+
+pub fn clear_tab_pdf_mime_native(_label: &str) {}
+
+pub fn register_pdf_mime_changed_callback<F>(_cb: F)
+where
+    F: Fn(&str, bool) + Send + Sync + 'static,
+{
+}
+
+pub fn scroll_pdf_webview_to_page_native(
+    _webview: &tauri::Webview,
+    _page_1based: usize,
+    _total_pages: usize,
+) {
+}
+
+pub fn remove_pdf_highlights_native(
+    _input_path: &Path,
+    _output_path: &Path,
+    _phrase: Option<&str>,
+    _page_1based: Option<usize>,
+) -> Result<usize, String> {
+    Err("PDF tools are only available on macOS.".to_string())
+}
+
+pub fn find_in_pdf_webview_native(
+    _webview: &tauri::Webview,
+    _query: String,
+    _backwards: bool,
+) -> tokio::sync::oneshot::Receiver<bool> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let _ = tx.send(false);
+    rx
+}
+
+pub fn read_pdf_webview_current_page_native(
+    _webview: &tauri::Webview,
+    _total_pages: usize,
+) -> tokio::sync::oneshot::Receiver<Option<usize>> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let _ = tx.send(None);
+    rx
+}
+
+pub fn inspect_pdf_file_native(_path: &std::path::Path) -> Result<PdfDocumentSummary, String> {
+    Err("PDFKit tools are available on macOS.".to_string())
+}
+
+pub fn render_pdf_thumbnails_native(
+    _path: &std::path::Path,
+    _start_page: usize,
+    _max_pages: usize,
+    _thumb_width: f64,
+) -> Result<Vec<(usize, String)>, String> {
+    Ok(Vec::new())
+}
+
+pub fn search_pdf_text_native(
+    _path: &std::path::Path,
+    _query: &str,
+    _max_results: usize,
+) -> Result<Vec<PdfSearchMatch>, String> {
+    Ok(Vec::new())
+}
+
+pub fn rotate_pdf_pages_native(
+    _input_path: &std::path::Path,
+    _output_path: &std::path::Path,
+    _page_1based: Option<usize>,
+    _delta_deg: i32,
+) -> Result<(), String> {
+    Err("PDFKit tools are available on macOS.".to_string())
+}
+
+pub fn highlight_pdf_text_native(
+    _input_path: &std::path::Path,
+    _output_path: &std::path::Path,
+    _phrase: &str,
+    _color_name: &str,
+    _page_1based: Option<usize>,
+) -> Result<usize, String> {
+    Err("PDFKit tools are available on macOS.".to_string())
+}
+
+pub fn add_pdf_note_native(
+    _input_path: &std::path::Path,
+    _output_path: &std::path::Path,
+    _page_1based: usize,
+    _note_text: &str,
+) -> Result<(), String> {
+    Err("PDFKit tools are available on macOS.".to_string())
+}
+
+pub fn window_mouse_logical_pos_native(
+    _window: &tauri::Window,
+) -> tokio::sync::oneshot::Receiver<Option<(f64, f64)>> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let _ = tx.send(None);
+    rx
+}
+
+pub fn zoom_mode_to_str(mode: super::PdfZoomMode) -> &'static str {
+    match mode {
+        super::PdfZoomMode::FitWidth => "fit-width",
+        super::PdfZoomMode::FitPage => "fit-page",
+        super::PdfZoomMode::Actual => "actual",
+        super::PdfZoomMode::Custom => "custom",
+    }
+}
+
+pub fn zoom_mode_from_str(s: &str) -> super::PdfZoomMode {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "fit-width" | "fit_width" => super::PdfZoomMode::FitWidth,
+        "fit-page" | "fit_page" => super::PdfZoomMode::FitPage,
+        "actual" | "actual-size" => super::PdfZoomMode::Actual,
+        _ => super::PdfZoomMode::Custom,
+    }
+}
+
+pub fn register_pdf_view_callback<F>(_cb: F)
+where
+    F: Fn(super::PdfViewEvent) + Send + Sync + 'static,
+{
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn sync_native_pdf_view(
+    _window: &tauri::Window,
+    _win_id: &str,
+    _tab_id: &str,
+    _pdf_path: Option<std::path::PathBuf>,
+    _frame: (f64, f64, f64, f64),
+    _is_light: bool,
+    _restore_page: Option<usize>,
+    _restore_zoom: Option<(super::PdfZoomMode, f64)>,
+    _force_reload_preserve: bool,
+) {
+}
+
+pub fn hide_native_pdf_view(_app: &tauri::AppHandle, _win_id: &str) {}
+pub fn cleanup_native_pdf_view(_app: &tauri::AppHandle, _win_id: &str) {}
+pub fn native_pdf_go_to_page(_app: &tauri::AppHandle, _win_id: &str, _page_1based: usize) {}
+pub fn native_pdf_set_zoom(
+    _app: &tauri::AppHandle,
+    _win_id: &str,
+    _mode: super::PdfZoomMode,
+    _scale: Option<f64>,
+) {
+}
+pub fn native_pdf_step_zoom(_app: &tauri::AppHandle, _win_id: &str, _delta: i32) {}
+pub fn native_pdf_set_editing_mode(_app: &tauri::AppHandle, _win_id: &str, _editing: bool) {}
+pub fn native_pdf_set_draw_mode(
+    _app: &tauri::AppHandle,
+    _win_id: &str,
+    _enabled: bool,
+    _color_name: String,
+    _stroke_width: f64,
+) {
+}
+pub fn native_pdf_highlight_selection(
+    _app: &tauri::AppHandle,
+    _win_id: &str,
+    _color_name: String,
+) -> tokio::sync::oneshot::Receiver<Option<(usize, std::path::PathBuf)>> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let _ = tx.send(None);
+    rx
+}
+pub fn native_pdf_find(
+    _app: &tauri::AppHandle,
+    _win_id: &str,
+    _query: String,
+) -> tokio::sync::oneshot::Receiver<(usize, usize, Option<usize>)> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let _ = tx.send((0, 0, None));
+    rx
+}
+pub fn native_pdf_find_step(
+    _app: &tauri::AppHandle,
+    _win_id: &str,
+    _delta: i32,
+) -> tokio::sync::oneshot::Receiver<(usize, usize, Option<usize>)> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let _ = tx.send((0, 0, None));
+    rx
+}
+pub fn native_pdf_get_state(
+    _app: &tauri::AppHandle,
+    _win_id: &str,
+) -> tokio::sync::oneshot::Receiver<Option<(usize, usize, f64, String)>> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let _ = tx.send(None);
+    rx
+}
+pub fn native_pdf_print(
+    _app: &tauri::AppHandle,
+    _win_id: &str,
+) -> tokio::sync::oneshot::Receiver<bool> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let _ = tx.send(false);
+    rx
+}
+pub fn show_pdf_zoom_menu_native(
+    _bar_webview: &tauri::Webview,
+    _current_mode: String,
+    _current_zoom: f64,
+) -> tokio::sync::oneshot::Receiver<Option<(super::PdfZoomMode, Option<f64>)>> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let _ = tx.send(None);
+    rx
+}

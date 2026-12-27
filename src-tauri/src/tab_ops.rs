@@ -400,19 +400,19 @@ pub(crate) fn navigate_tab_by_id_from_ext(
         return Err("Unsupported URL scheme.".to_string());
     }
     let clean_url = parsed.to_string();
-    let (win_id, is_active) = {
+    let (win_id, is_visible) = {
         let mut guard = state.inner.write().unwrap();
         let Some(wid) = guard.window_id_for_tab(tab_id) else {
             return Err("Tab not found.".to_string());
         };
         apply_tab_url_metadata(&mut guard, tab_id, &clean_url);
-        let active = guard
+        let visible = guard
             .window(&wid)
-            .and_then(|w| w.active_tab_id.as_deref())
-            == Some(tab_id);
-        (wid, active)
+            .map(|w| w.visible_tab_ids().iter().any(|id| id == tab_id))
+            .unwrap_or(false);
+        (wid, visible)
     };
-    prepare_tab_url(app, state, tab_id, &clean_url, is_active)?;
+    prepare_tab_url(app, state, tab_id, &clean_url, is_visible)?;
     state.persist_session_for_window(&win_id);
     emit_chrome_state_for_window(app, state, &win_id);
     apply_layout_for_window(app, state, &win_id);
@@ -462,7 +462,16 @@ pub fn switch_to_tab(
     state: &Arc<AppState>,
     tab_id: &str,
 ) -> Result<ChromeStateSnapshot, String> {
-    let (win_id, target_url, target_internal, direction, home_to_home) = {
+    let (
+        win_id,
+        target_url,
+        target_internal,
+        direction,
+        home_to_home,
+        same_split_group,
+        is_multi_pane_target,
+        other_split_webs,
+    ) = {
         let mut guard = state.inner.write().unwrap();
         let Some(wid) = guard.window_id_for_tab(tab_id) else {
             return Err("Tab not found.".to_string());
@@ -475,6 +484,10 @@ pub fn switch_to_tab(
         let Some(next_idx) = win.tabs.iter().position(|t| t.id == tab_id) else {
             return Err("Tab not found.".to_string());
         };
+        let prev_split_id = prev_idx
+            .and_then(|p| win.tabs.get(p))
+            .and_then(|t| win.split_group_for_tab(&t.id))
+            .map(|g| g.id.clone());
         let prev_is_home = prev_idx
             .and_then(|p| win.tabs.get(p))
             .map(|t| !t.is_web() && !t.is_internal())
@@ -495,9 +508,37 @@ pub fn switch_to_tab(
             _ => 0,
         };
         win.active_tab_id = Some(tab.id.clone());
+        let next_split_ids: Vec<String> = win
+            .split_group_for_tab(&tab.id)
+            .map(|g| g.tab_ids.clone())
+            .unwrap_or_default();
+        let next_split_id = win.split_group_for_tab(&tab.id).map(|g| g.id.clone());
+        let same_split = prev_split_id.is_some() && prev_split_id == next_split_id;
+        let multi_pane = next_split_ids.len() >= 2;
+        let mut other_webs = Vec::new();
+        for sid in &next_split_ids {
+            if sid == &tab.id {
+                continue;
+            }
+            if let Some(t) = win.tab_by_id_mut(sid) {
+                t.sleeping = false;
+                if t.is_web() {
+                    other_webs.push((t.id.clone(), t.url.clone()));
+                }
+            }
+        }
         let internal = tab.internal_page();
         let target_url = if tab.is_web() { Some(tab.url) } else { None };
-        (wid, target_url, internal, dir, prev_is_home && next_is_home)
+        (
+            wid,
+            target_url,
+            internal,
+            dir,
+            prev_is_home && next_is_home,
+            same_split,
+            multi_pane,
+            other_webs,
+        )
     };
     hide_menu_popover_now(app, &win_id);
     hide_omnibox_popover_now(app, &win_id);
@@ -508,13 +549,22 @@ pub fn switch_to_tab(
     } else if let Some(ref url) = target_url {
         ensure_tab_webview(app, state, tab_id, url, true)?;
     }
+    for (sid, surl) in other_split_webs {
+        let _ = ensure_tab_webview(app, state, &sid, &surl, true);
+    }
     crate::webext::notify_tab_activated_native(app, tab_id.to_string());
     state.persist_session_for_window(&win_id);
     let snap = state.snapshot_for_window(&win_id);
     emit_chrome_state_snapshot_for_window(app, state, &win_id, &snap);
-    apply_layout_for_window(app, state, &win_id);
-    if direction != 0 && !home_to_home {
-        animate_tab_webview_switch_in_window(app, state, &win_id, direction);
+    if same_split_group {
+        // Switching focus between panes of the same Split View: update active border cleanly
+        // with zero horizontal slide/bounce animation.
+        apply_layout_for_window_animated(app, state, &win_id);
+    } else {
+        apply_layout_for_window(app, state, &win_id);
+        if direction != 0 && !home_to_home && !is_multi_pane_target {
+            animate_tab_webview_switch_in_window(app, state, &win_id, direction);
+        }
     }
     if let Some(page) = target_internal {
         if let Some(wv) = app.get_webview(&win_wv_label(&win_id, page.webview_label())) {
@@ -542,7 +592,7 @@ pub(crate) fn close_tab_by_id_internal(
     tab_id: &str,
     record_closed: bool,
 ) -> Result<ChromeStateSnapshot, String> {
-    let (win_id, closed_id, was_active, same_home_view, next_active_url) = {
+    let (win_id, closed_id, was_active, was_in_split, same_home_view, next_active_url) = {
         let mut guard = state.inner.write().unwrap();
         let Some(wid) = guard.window_id_for_tab(tab_id) else {
             return Ok(state.snapshot());
@@ -557,10 +607,18 @@ pub(crate) fn close_tab_by_id_internal(
             None
         };
         let win = guard.window_mut(&wid).unwrap();
+        if !win.tabs.iter().any(|t| t.id == tab_id) {
+            return Ok(state.snapshot_for_window(&wid));
+        }
+        let was_active = win.active_tab_id.as_deref() == Some(tab_id);
+        let split_sibling = win
+            .split_group_for_tab(tab_id)
+            .and_then(|g| g.tab_ids.iter().find(|id| id.as_str() != tab_id).cloned());
+        let was_in_split = split_sibling.is_some();
+        win.remove_tab_from_split(tab_id);
         let Some(pos) = win.tabs.iter().position(|t| t.id == tab_id) else {
             return Ok(state.snapshot_for_window(&wid));
         };
-        let was_active = win.active_tab_id.as_deref() == Some(tab_id);
         let removed = win.tabs.remove(pos);
         let closed_was_home = removed.is_home();
         if record_closed && !win.is_private {
@@ -574,8 +632,12 @@ pub(crate) fn close_tab_by_id_internal(
             win.tabs.push(BrowserTab::new_home(fid.clone()));
             win.active_tab_id = Some(fid);
         } else if was_active {
-            let next_idx = pos.min(win.tabs.len() - 1);
-            win.active_tab_id = Some(win.tabs[next_idx].id.clone());
+            if let Some(sib) = split_sibling.filter(|s| win.tabs.iter().any(|t| &t.id == s)) {
+                win.active_tab_id = Some(sib);
+            } else {
+                let next_idx = pos.min(win.tabs.len() - 1);
+                win.active_tab_id = Some(win.tabs[next_idx].id.clone());
+            }
         }
         let next_is_home = win.active_tab().map(|t| t.is_home()).unwrap_or(false);
         let next_url = win
@@ -586,6 +648,7 @@ pub(crate) fn close_tab_by_id_internal(
             wid,
             removed.id,
             was_active,
+            was_in_split,
             closed_was_home && next_is_home,
             next_url,
         )
@@ -606,7 +669,11 @@ pub(crate) fn close_tab_by_id_internal(
     if let Some((next_id, url)) = next_active_url {
         ensure_tab_webview(app, state, &next_id, &url, true)?;
     }
-    apply_layout_for_window(app, state, &win_id);
+    if was_in_split {
+        apply_layout_for_window_animated(app, state, &win_id);
+    } else {
+        apply_layout_for_window(app, state, &win_id);
+    }
 
     if let Some(wv) = app.get_webview(&closed_id) {
         pause_webview_media(&wv);
@@ -1003,7 +1070,19 @@ pub(crate) fn step_active_tab_zoom_in_window(
         )
     };
 
+    let is_pdf = is_tab_pdf_viewer_target(&tab_id, &tab_url);
+    if is_pdf {
+        crate::native::native_pdf_step_zoom(app, win_id, delta);
+        return Ok(state.snapshot_for_window(win_id));
+    }
+
     let next_zoom = crate::storage::step_zoom_level(current_zoom, delta);
+    let is_pdf = is_tab_pdf_viewer_target(&tab_id, &tab_url);
+    if is_pdf {
+        crate::native::native_pdf_set_zoom(app, win_id, crate::native::PdfZoomMode::Actual, Some(1.0));
+        return Ok(state.snapshot_for_window(win_id));
+    }
+
     if !is_private {
         state.site_zoom.set_for_url(&tab_url, next_zoom, default_zoom);
     }
@@ -1049,6 +1128,12 @@ pub(crate) fn reset_active_tab_zoom_in_window(
             win.is_private,
         )
     };
+
+    let is_pdf = is_tab_pdf_viewer_target(&tab_id, &tab_url);
+    if is_pdf {
+        crate::native::native_pdf_set_zoom(app, win_id, crate::native::PdfZoomMode::Actual, Some(1.0));
+        return Ok(state.snapshot_for_window(win_id));
+    }
 
     if !is_private {
         state.site_zoom.reset_for_url(&tab_url);
@@ -1255,6 +1340,9 @@ pub(crate) fn can_sleep_tab(state: &AppState, tab_id: &str) -> bool {
     if state.media_remux.has_active_session_for_tab(tab_id) {
         return false;
     }
+    if crate::performance::tab_activity_sleep_block_reason(tab_id).is_some() {
+        return false;
+    }
     let guard = state.inner.read().unwrap();
     let Some(wid) = guard.window_id_for_tab(tab_id) else {
         return false;
@@ -1262,7 +1350,9 @@ pub(crate) fn can_sleep_tab(state: &AppState, tab_id: &str) -> bool {
     let Some(win) = guard.window(&wid) else {
         return false;
     };
-    if win.active_tab_id.as_deref() == Some(tab_id) {
+    if win.active_tab_id.as_deref() == Some(tab_id)
+        || win.visible_tab_ids().iter().any(|id| id == tab_id)
+    {
         return false;
     }
     if !win.created_tab_webviews.contains(tab_id) {
@@ -1327,8 +1417,11 @@ pub(crate) fn sleep_inactive_tabs_tick(app: &AppHandle, state: &Arc<AppState>) {
         let guard = state.inner.read().unwrap();
         let mut out = Vec::new();
         for win in guard.windows.values() {
+            let visible_ids = win.visible_tab_ids();
             for tab in &win.tabs {
-                if win.active_tab_id.as_deref() == Some(tab.id.as_str()) {
+                if win.active_tab_id.as_deref() == Some(tab.id.as_str())
+                    || visible_ids.iter().any(|id| id == &tab.id)
+                {
                     continue;
                 }
                 if !win.created_tab_webviews.contains(&tab.id) {
@@ -1572,3 +1665,267 @@ pub(crate) fn duplicate_tabs_by_ids(
     Ok(snap)
 }
 
+
+// ── Split View Operations (up to 3 panes) ────────────────────────────────────
+
+pub(crate) fn split_tab_with_active_in_window(
+    app: &AppHandle,
+    state: &Arc<AppState>,
+    win_id: &str,
+    target_tab_id: &str,
+) -> Result<ChromeStateSnapshot, String> {
+    let webs_to_ensure: Vec<(String, String)> = {
+        let mut guard = state.inner.write().unwrap();
+        let Some(win) = guard.window_mut(win_id) else {
+            return Err("Window not found.".to_string());
+        };
+        let Some(anchor_id) = win.active_tab().map(|t| t.id.clone()) else {
+            return Err("No active tab to split.".to_string());
+        };
+        win.add_tab_to_split(&anchor_id, target_tab_id)?;
+        let visible = win.visible_tab_ids();
+        let mut list = Vec::new();
+        for vid in visible {
+            if let Some(t) = win.tab_by_id_mut(&vid) {
+                t.sleeping = false;
+                if t.is_web() {
+                    list.push((t.id.clone(), t.url.clone()));
+                }
+            }
+        }
+        list
+    };
+    for (tid, url) in webs_to_ensure {
+        let _ = ensure_tab_webview(app, state, &tid, &url, true);
+    }
+    hide_tab_hover_card_now(app, win_id);
+    hide_menu_popover_now(app, win_id);
+    hide_omnibox_popover_now(app, win_id);
+    state.persist_session_for_window(win_id);
+    apply_layout_for_window_animated(app, state, win_id);
+    let snap = state.snapshot_for_window(win_id);
+    emit_chrome_state_snapshot_for_window(app, state, win_id, &snap);
+    Ok(snap)
+}
+
+pub(crate) fn split_with_new_tab_in_window(
+    app: &AppHandle,
+    state: &Arc<AppState>,
+    win_id: &str,
+) -> Result<ChromeStateSnapshot, String> {
+    let new_tab_id = {
+        let mut guard = state.inner.write().unwrap();
+        let fresh_id = guard.allocate_tab_id();
+        let Some(win) = guard.window_mut(win_id) else {
+            return Err("Window not found.".to_string());
+        };
+        let Some(anchor_id) = win.active_tab().map(|t| t.id.clone()) else {
+            return Err("No active tab to split.".to_string());
+        };
+        if win.tab_by_id(&anchor_id).is_some_and(|t| t.pinned) {
+            return Err("Unpin the tab before opening Split View.".to_string());
+        }
+        if win
+            .active_split_group()
+            .is_some_and(|g| g.tab_ids.len() >= crate::state::MAX_SPLIT_PANES)
+        {
+            return Err("Split View supports up to 3 panes.".to_string());
+        }
+        let insert_idx = win
+            .tabs
+            .iter()
+            .position(|t| t.id == anchor_id)
+            .map(|i| i + 1)
+            .unwrap_or(win.tabs.len());
+        win.tabs
+            .insert(insert_idx, BrowserTab::new_home(fresh_id.clone()));
+        win.add_tab_to_split(&anchor_id, &fresh_id)?;
+        win.active_tab_id = Some(fresh_id.clone());
+        fresh_id
+    };
+    crate::webext::notify_tab_opened_native(app, new_tab_id.clone(), None, true);
+    hide_tab_hover_card_now(app, win_id);
+    hide_menu_popover_now(app, win_id);
+    hide_omnibox_popover_now(app, win_id);
+    hide_find_bar_now(app, state, win_id);
+    state.persist_session_for_window(win_id);
+    apply_layout_for_window_animated(app, state, win_id);
+    let snap = state.snapshot_for_window(win_id);
+    emit_chrome_state_snapshot_for_window(app, state, win_id, &snap);
+    let bar_lbl = win_wv_label(win_id, "browser-bar");
+    if let Some(bar) = app.get_webview(&bar_lbl) {
+        let _ = bar.set_focus();
+    }
+    let _ = app.emit_to(&bar_lbl, "focus-url", ());
+    Ok(snap)
+}
+
+pub(crate) fn split_selected_tabs_in_window(
+    app: &AppHandle,
+    state: &Arc<AppState>,
+    win_id: &str,
+    tab_ids: &[String],
+) -> Result<ChromeStateSnapshot, String> {
+    let webs_to_ensure: Vec<(String, String)> = {
+        let mut guard = state.inner.write().unwrap();
+        let Some(win) = guard.window_mut(win_id) else {
+            return Err("Window not found.".to_string());
+        };
+        win.split_selected_tabs(tab_ids)?;
+        if let Some(first) = tab_ids.first() {
+            if win.tab_by_id(first).is_some() {
+                win.active_tab_id = Some(first.clone());
+            }
+        }
+        tab_ids
+            .iter()
+            .filter_map(|id| {
+                win.tab_by_id(id)
+                    .filter(|t| t.is_web())
+                    .map(|t| (t.id.clone(), t.url.clone()))
+            })
+            .collect()
+    };
+    for (tid, url) in webs_to_ensure {
+        let _ = ensure_tab_webview(app, state, &tid, &url, true);
+    }
+    hide_tab_hover_card_now(app, win_id);
+    hide_menu_popover_now(app, win_id);
+    hide_omnibox_popover_now(app, win_id);
+    state.persist_session_for_window(win_id);
+    apply_layout_for_window_animated(app, state, win_id);
+    let snap = state.snapshot_for_window(win_id);
+    emit_chrome_state_snapshot_for_window(app, state, win_id, &snap);
+    Ok(snap)
+}
+
+pub(crate) fn unsplit_tab_in_window(
+    app: &AppHandle,
+    state: &Arc<AppState>,
+    win_id: &str,
+    tab_id: &str,
+    dissolve_all: bool,
+) -> Result<ChromeStateSnapshot, String> {
+    let changed = {
+        let mut guard = state.inner.write().unwrap();
+        let Some(win) = guard.window_mut(win_id) else {
+            return Err("Window not found.".to_string());
+        };
+        if dissolve_all {
+            win.unsplit_group_for_tab(tab_id)
+        } else {
+            win.remove_tab_from_split(tab_id)
+        }
+    };
+    if changed {
+        hide_tab_hover_card_now(app, win_id);
+        state.persist_session_for_window(win_id);
+        apply_layout_for_window_animated(app, state, win_id);
+    }
+    let snap = state.snapshot_for_window(win_id);
+    emit_chrome_state_snapshot_for_window(app, state, win_id, &snap);
+    Ok(snap)
+}
+
+pub(crate) fn move_split_pane_in_window(
+    app: &AppHandle,
+    state: &Arc<AppState>,
+    win_id: &str,
+    tab_id: &str,
+    delta: i32,
+) -> Result<ChromeStateSnapshot, String> {
+    let changed = {
+        let mut guard = state.inner.write().unwrap();
+        guard
+            .window_mut(win_id)
+            .map(|w| w.move_split_pane(tab_id, delta))
+            .unwrap_or(false)
+    };
+    if changed {
+        state.persist_session_for_window(win_id);
+        apply_layout_for_window_animated(app, state, win_id);
+    }
+    let snap = state.snapshot_for_window(win_id);
+    emit_chrome_state_snapshot_for_window(app, state, win_id, &snap);
+    Ok(snap)
+}
+
+pub(crate) fn open_url_in_split_view_in_window(
+    app: &AppHandle,
+    state: &Arc<AppState>,
+    win_id: &str,
+    raw_url: &str,
+) -> Result<String, String> {
+    let can_split = {
+        let guard = state.inner.read().unwrap();
+        guard
+            .window(win_id)
+            .map(|w| {
+                let active_pinned = w.active_tab().is_some_and(|t| t.pinned);
+                let count = w
+                    .active_split_group()
+                    .map(|g| g.tab_ids.len())
+                    .unwrap_or(1);
+                !active_pinned && count < crate::state::MAX_SPLIT_PANES
+            })
+            .unwrap_or(false)
+    };
+    if !can_split {
+        return open_url_in_new_tab_in_window(app, state, win_id, raw_url, true, None);
+    }
+    let anchor_id = {
+        let guard = state.inner.read().unwrap();
+        guard
+            .window(win_id)
+            .and_then(|w| w.active_tab().map(|t| t.id.clone()))
+    };
+    let new_tid = open_url_in_new_tab_in_window(
+        app,
+        state,
+        win_id,
+        raw_url,
+        true,
+        anchor_id.as_deref(),
+    )?;
+    if let Some(aid) = anchor_id {
+        let mut guard = state.inner.write().unwrap();
+        if let Some(win) = guard.window_mut(win_id) {
+            let _ = win.add_tab_to_split(&aid, &new_tid);
+            win.active_tab_id = Some(new_tid.clone());
+        }
+    }
+    state.persist_session_for_window(win_id);
+    apply_layout_for_window_animated(app, state, win_id);
+    emit_chrome_state_for_window(app, state, win_id);
+    Ok(new_tid)
+}
+
+pub(crate) fn focus_split_pane_by_tab_id(
+    app: &AppHandle,
+    state: &Arc<AppState>,
+    win_id: &str,
+    tab_id: &str,
+) -> bool {
+    let changed = {
+        let mut guard = state.inner.write().unwrap();
+        let Some(win) = guard.window_mut(win_id) else {
+            return false;
+        };
+        let in_active_split = win
+            .active_split_group()
+            .is_some_and(|g| g.tab_ids.iter().any(|id| id == tab_id));
+        if !in_active_split || win.active_tab_id.as_deref() == Some(tab_id) {
+            return false;
+        }
+        win.active_tab_id = Some(tab_id.to_string());
+        win.touch_tab_lru(tab_id);
+        true
+    };
+    if changed {
+        apply_layout_for_window_animated(app, state, win_id);
+        let snap = state.snapshot_for_window(win_id);
+        emit_chrome_state_snapshot_for_window(app, state, win_id, &snap);
+        crate::webext::notify_tab_activated_native(app, tab_id.to_string());
+    }
+    changed
+}

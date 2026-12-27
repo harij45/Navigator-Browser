@@ -18,8 +18,44 @@
   <img class="launcher-bg-img" id="launcherBgImg" alt="" aria-hidden="true" hidden />
   <div class="launcher-bg-scrim" id="launcherBgScrim" aria-hidden="true" hidden></div>
   <main class="launcher-shell" id="launcherShell">
-    <h1 class="launcher-greeting" id="launcherGreeting">Hello</h1>
+    <div class="launcher-group" id="launcherGroup">
+      <div class="launcher-clock" id="launcherClock" hidden aria-live="off"></div>
+      <h1 class="launcher-greeting" id="launcherGreeting">Hello</h1>
+      <nav class="launcher-shortcuts" id="launcherShortcuts" aria-label="Shortcuts" hidden></nav>
+    </div>
   </main>
+
+  <div class="shortcut-modal-backdrop" id="shortcutModalBackdrop" hidden>
+    <form class="shortcut-modal" id="shortcutModalForm" role="dialog" aria-modal="true" aria-labelledby="shortcutModalTitle">
+      <div class="shortcut-modal-head">
+        <h2 class="shortcut-modal-title" id="shortcutModalTitle">Add shortcut</h2>
+        <button type="button" class="shortcut-modal-close" id="shortcutModalClose" aria-label="Close">
+          <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true">
+            <line x1="18" y1="6" x2="6" y2="18"></line>
+            <line x1="6" y1="6" x2="18" y2="18"></line>
+          </svg>
+        </button>
+      </div>
+      <div class="shortcut-modal-body">
+        <label class="shortcut-field">
+          <span class="shortcut-field-label">Name</span>
+          <input type="text" id="shortcutNameInput" class="shortcut-field-input" maxlength="40" autocomplete="off" />
+        </label>
+        <label class="shortcut-field">
+          <span class="shortcut-field-label">URL</span>
+          <input type="text" id="shortcutUrlInput" class="shortcut-field-input" spellcheck="false" autocomplete="off" autocapitalize="none" required />
+        </label>
+        <div class="shortcut-field-error" id="shortcutFieldError" hidden></div>
+      </div>
+      <div class="shortcut-modal-foot">
+        <button type="button" class="shortcut-modal-btn danger" id="shortcutRemoveBtn" hidden>Remove</button>
+        <div class="shortcut-modal-foot-right">
+          <button type="button" class="shortcut-modal-btn" id="shortcutCancelBtn">Cancel</button>
+          <button type="submit" class="shortcut-modal-btn primary" id="shortcutSaveBtn">Add</button>
+        </div>
+      </div>
+    </form>
+  </div>
 
   <main class="private-home-shell" id="privateHomeShell" hidden>
     <div class="private-home-card">
@@ -77,6 +113,7 @@
     </div>
   </main>
 
+  <script src="lib/wb-utils.js"></script>
   <script src="browser-home.js"></script>
 </body>
 </html>

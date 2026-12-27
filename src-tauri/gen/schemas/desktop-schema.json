@@ -129,6 +129,12 @@
           "markdownDescription": "Enables the chrome_add_bookmark command without any pre-configured scope."
         },
         {
+          "description": "Enables the chrome_apply_update command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-chrome-apply-update",
+          "markdownDescription": "Enables the chrome_apply_update command without any pre-configured scope."
+        },
+        {
           "description": "Enables the chrome_cancel_download command without any pre-configured scope.",
           "type": "string",
           "const": "allow-chrome-cancel-download",
@@ -279,10 +285,22 @@
           "markdownDescription": "Enables the chrome_duplicate_tabs command without any pre-configured scope."
         },
         {
+          "description": "Enables the chrome_end_performance_process command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-chrome-end-performance-process",
+          "markdownDescription": "Enables the chrome_end_performance_process command without any pre-configured scope."
+        },
+        {
           "description": "Enables the chrome_export_bookmarks_html command without any pre-configured scope.",
           "type": "string",
           "const": "allow-chrome-export-bookmarks-html",
           "markdownDescription": "Enables the chrome_export_bookmarks_html command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the chrome_fetch_shortcut_icon command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-chrome-fetch-shortcut-icon",
+          "markdownDescription": "Enables the chrome_fetch_shortcut_icon command without any pre-configured scope."
         },
         {
           "description": "Enables the chrome_find_in_page command without any pre-configured scope.",
@@ -303,6 +321,12 @@
           "markdownDescription": "Enables the chrome_find_tab_drop_target command without any pre-configured scope."
         },
         {
+          "description": "Enables the chrome_focus_pane command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-chrome-focus-pane",
+          "markdownDescription": "Enables the chrome_focus_pane command without any pre-configured scope."
+        },
+        {
           "description": "Enables the chrome_forget_site command without any pre-configured scope.",
           "type": "string",
           "const": "allow-chrome-forget-site",
@@ -319,6 +343,12 @@
           "type": "string",
           "const": "allow-chrome-get-default-browser-status",
           "markdownDescription": "Enables the chrome_get_default_browser_status command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the chrome_get_download_thumbnail command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-chrome-get-download-thumbnail",
+          "markdownDescription": "Enables the chrome_get_download_thumbnail command without any pre-configured scope."
         },
         {
           "description": "Enables the chrome_get_downloads command without any pre-configured scope.",
@@ -355,6 +385,12 @@
           "type": "string",
           "const": "allow-chrome-get-page-source",
           "markdownDescription": "Enables the chrome_get_page_source command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the chrome_get_pending_permission_prompt command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-chrome-get-pending-permission-prompt",
+          "markdownDescription": "Enables the chrome_get_pending_permission_prompt command without any pre-configured scope."
         },
         {
           "description": "Enables the chrome_get_performance_snapshot command without any pre-configured scope.",
@@ -451,6 +487,12 @@
           "type": "string",
           "const": "allow-chrome-hide-site-info-popover",
           "markdownDescription": "Enables the chrome_hide_site_info_popover command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the chrome_hide_tab_hover_card command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-chrome-hide-tab-hover-card",
+          "markdownDescription": "Enables the chrome_hide_tab_hover_card command without any pre-configured scope."
         },
         {
           "description": "Enables the chrome_hide_tab_popover command without any pre-configured scope.",
@@ -591,6 +633,12 @@
           "markdownDescription": "Enables the chrome_omnibox_remote_suggestions command without any pre-configured scope."
         },
         {
+          "description": "Enables the chrome_open_about_window command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-chrome-open-about-window",
+          "markdownDescription": "Enables the chrome_open_about_window command without any pre-configured scope."
+        },
+        {
           "description": "Enables the chrome_open_devtools command without any pre-configured scope.",
           "type": "string",
           "const": "allow-chrome-open-devtools",
@@ -675,6 +723,54 @@
           "markdownDescription": "Enables the chrome_pause_download command without any pre-configured scope."
         },
         {
+          "description": "Enables the chrome_pdf_find command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-chrome-pdf-find",
+          "markdownDescription": "Enables the chrome_pdf_find command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the chrome_pdf_find_step command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-chrome-pdf-find-step",
+          "markdownDescription": "Enables the chrome_pdf_find_step command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the chrome_pdf_highlight_selection command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-chrome-pdf-highlight-selection",
+          "markdownDescription": "Enables the chrome_pdf_highlight_selection command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the chrome_pdf_print command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-chrome-pdf-print",
+          "markdownDescription": "Enables the chrome_pdf_print command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the chrome_pdf_set_draw_mode command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-chrome-pdf-set-draw-mode",
+          "markdownDescription": "Enables the chrome_pdf_set_draw_mode command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the chrome_pdf_set_editing command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-chrome-pdf-set-editing",
+          "markdownDescription": "Enables the chrome_pdf_set_editing command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the chrome_pdf_set_zoom command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-chrome-pdf-set-zoom",
+          "markdownDescription": "Enables the chrome_pdf_set_zoom command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the chrome_pdf_show_zoom_menu command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-chrome-pdf-show-zoom-menu",
+          "markdownDescription": "Enables the chrome_pdf_show_zoom_menu command without any pre-configured scope."
+        },
+        {
           "description": "Enables the chrome_pick_download_folder command without any pre-configured scope.",
           "type": "string",
           "const": "allow-chrome-pick-download-folder",
@@ -723,6 +819,12 @@
           "markdownDescription": "Enables the chrome_reload command without any pre-configured scope."
         },
         {
+          "description": "Enables the chrome_reload_tab command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-chrome-reload-tab",
+          "markdownDescription": "Enables the chrome_reload_tab command without any pre-configured scope."
+        },
+        {
           "description": "Enables the chrome_reload_tabs command without any pre-configured scope.",
           "type": "string",
           "const": "allow-chrome-reload-tabs",
@@ -765,6 +867,12 @@
           "markdownDescription": "Enables the chrome_reopen_closed_tab command without any pre-configured scope."
         },
         {
+          "description": "Enables the chrome_report_tab_anchors command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-chrome-report-tab-anchors",
+          "markdownDescription": "Enables the chrome_report_tab_anchors command without any pre-configured scope."
+        },
+        {
           "description": "Enables the chrome_reset_browser_data command without any pre-configured scope.",
           "type": "string",
           "const": "allow-chrome-reset-browser-data",
@@ -789,10 +897,22 @@
           "markdownDescription": "Enables the chrome_resize_menu_popover command without any pre-configured scope."
         },
         {
+          "description": "Enables the chrome_resize_permission_popover command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-chrome-resize-permission-popover",
+          "markdownDescription": "Enables the chrome_resize_permission_popover command without any pre-configured scope."
+        },
+        {
           "description": "Enables the chrome_resize_site_info_popover command without any pre-configured scope.",
           "type": "string",
           "const": "allow-chrome-resize-site-info-popover",
           "markdownDescription": "Enables the chrome_resize_site_info_popover command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the chrome_resolve_permission_prompt command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-chrome-resolve-permission-prompt",
+          "markdownDescription": "Enables the chrome_resolve_permission_prompt command without any pre-configured scope."
         },
         {
           "description": "Enables the chrome_resume_download command without any pre-configured scope.",
@@ -921,6 +1041,12 @@
           "markdownDescription": "Enables the chrome_show_tab_context_menu command without any pre-configured scope."
         },
         {
+          "description": "Enables the chrome_show_tab_hover_card command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-chrome-show-tab-hover-card",
+          "markdownDescription": "Enables the chrome_show_tab_hover_card command without any pre-configured scope."
+        },
+        {
           "description": "Enables the chrome_show_tab_popover command without any pre-configured scope.",
           "type": "string",
           "const": "allow-chrome-show-tab-popover",
@@ -939,16 +1065,46 @@
           "markdownDescription": "Enables the chrome_sleep_tab command without any pre-configured scope."
         },
         {
+          "description": "Enables the chrome_split_tabs command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-chrome-split-tabs",
+          "markdownDescription": "Enables the chrome_split_tabs command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the chrome_split_with_new_tab command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-chrome-split-with-new-tab",
+          "markdownDescription": "Enables the chrome_split_with_new_tab command without any pre-configured scope."
+        },
+        {
           "description": "Enables the chrome_stop_loading command without any pre-configured scope.",
           "type": "string",
           "const": "allow-chrome-stop-loading",
           "markdownDescription": "Enables the chrome_stop_loading command without any pre-configured scope."
         },
         {
+          "description": "Enables the chrome_stop_performance_monitor command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-chrome-stop-performance-monitor",
+          "markdownDescription": "Enables the chrome_stop_performance_monitor command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the chrome_swap_split_panes command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-chrome-swap-split-panes",
+          "markdownDescription": "Enables the chrome_swap_split_panes command without any pre-configured scope."
+        },
+        {
           "description": "Enables the chrome_switch_tab command without any pre-configured scope.",
           "type": "string",
           "const": "allow-chrome-switch-tab",
           "markdownDescription": "Enables the chrome_switch_tab command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the chrome_tab_hover_card_hover command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-chrome-tab-hover-card-hover",
+          "markdownDescription": "Enables the chrome_tab_hover_card_hover command without any pre-configured scope."
         },
         {
           "description": "Enables the chrome_tab_popover_hover command without any pre-configured scope.",
@@ -999,6 +1155,12 @@
           "markdownDescription": "Enables the chrome_toggle_site_info_popover command without any pre-configured scope."
         },
         {
+          "description": "Enables the chrome_toggle_tab_bookmark command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-chrome-toggle-tab-bookmark",
+          "markdownDescription": "Enables the chrome_toggle_tab_bookmark command without any pre-configured scope."
+        },
+        {
           "description": "Enables the chrome_toggle_tab_mute command without any pre-configured scope.",
           "type": "string",
           "const": "allow-chrome-toggle-tab-mute",
@@ -1015,6 +1177,12 @@
           "type": "string",
           "const": "allow-chrome-toggle-web-extension",
           "markdownDescription": "Enables the chrome_toggle_web_extension command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the chrome_unsplit_tab command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-chrome-unsplit-tab",
+          "markdownDescription": "Enables the chrome_unsplit_tab command without any pre-configured scope."
         },
         {
           "description": "Enables the chrome_update_bookmark command without any pre-configured scope.",
@@ -1069,6 +1237,12 @@
           "type": "string",
           "const": "deny-chrome-add-bookmark",
           "markdownDescription": "Denies the chrome_add_bookmark command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the chrome_apply_update command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-chrome-apply-update",
+          "markdownDescription": "Denies the chrome_apply_update command without any pre-configured scope."
         },
         {
           "description": "Denies the chrome_cancel_download command without any pre-configured scope.",
@@ -1215,10 +1389,22 @@
           "markdownDescription": "Denies the chrome_duplicate_tabs command without any pre-configured scope."
         },
         {
+          "description": "Denies the chrome_end_performance_process command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-chrome-end-performance-process",
+          "markdownDescription": "Denies the chrome_end_performance_process command without any pre-configured scope."
+        },
+        {
           "description": "Denies the chrome_export_bookmarks_html command without any pre-configured scope.",
           "type": "string",
           "const": "deny-chrome-export-bookmarks-html",
           "markdownDescription": "Denies the chrome_export_bookmarks_html command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the chrome_fetch_shortcut_icon command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-chrome-fetch-shortcut-icon",
+          "markdownDescription": "Denies the chrome_fetch_shortcut_icon command without any pre-configured scope."
         },
         {
           "description": "Denies the chrome_find_in_page command without any pre-configured scope.",
@@ -1239,6 +1425,12 @@
           "markdownDescription": "Denies the chrome_find_tab_drop_target command without any pre-configured scope."
         },
         {
+          "description": "Denies the chrome_focus_pane command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-chrome-focus-pane",
+          "markdownDescription": "Denies the chrome_focus_pane command without any pre-configured scope."
+        },
+        {
           "description": "Denies the chrome_forget_site command without any pre-configured scope.",
           "type": "string",
           "const": "deny-chrome-forget-site",
@@ -1255,6 +1447,12 @@
           "type": "string",
           "const": "deny-chrome-get-default-browser-status",
           "markdownDescription": "Denies the chrome_get_default_browser_status command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the chrome_get_download_thumbnail command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-chrome-get-download-thumbnail",
+          "markdownDescription": "Denies the chrome_get_download_thumbnail command without any pre-configured scope."
         },
         {
           "description": "Denies the chrome_get_downloads command without any pre-configured scope.",
@@ -1291,6 +1489,12 @@
           "type": "string",
           "const": "deny-chrome-get-page-source",
           "markdownDescription": "Denies the chrome_get_page_source command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the chrome_get_pending_permission_prompt command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-chrome-get-pending-permission-prompt",
+          "markdownDescription": "Denies the chrome_get_pending_permission_prompt command without any pre-configured scope."
         },
         {
           "description": "Denies the chrome_get_performance_snapshot command without any pre-configured scope.",
@@ -1387,6 +1591,12 @@
           "type": "string",
           "const": "deny-chrome-hide-site-info-popover",
           "markdownDescription": "Denies the chrome_hide_site_info_popover command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the chrome_hide_tab_hover_card command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-chrome-hide-tab-hover-card",
+          "markdownDescription": "Denies the chrome_hide_tab_hover_card command without any pre-configured scope."
         },
         {
           "description": "Denies the chrome_hide_tab_popover command without any pre-configured scope.",
@@ -1527,6 +1737,12 @@
           "markdownDescription": "Denies the chrome_omnibox_remote_suggestions command without any pre-configured scope."
         },
         {
+          "description": "Denies the chrome_open_about_window command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-chrome-open-about-window",
+          "markdownDescription": "Denies the chrome_open_about_window command without any pre-configured scope."
+        },
+        {
           "description": "Denies the chrome_open_devtools command without any pre-configured scope.",
           "type": "string",
           "const": "deny-chrome-open-devtools",
@@ -1611,6 +1827,54 @@
           "markdownDescription": "Denies the chrome_pause_download command without any pre-configured scope."
         },
         {
+          "description": "Denies the chrome_pdf_find command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-chrome-pdf-find",
+          "markdownDescription": "Denies the chrome_pdf_find command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the chrome_pdf_find_step command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-chrome-pdf-find-step",
+          "markdownDescription": "Denies the chrome_pdf_find_step command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the chrome_pdf_highlight_selection command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-chrome-pdf-highlight-selection",
+          "markdownDescription": "Denies the chrome_pdf_highlight_selection command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the chrome_pdf_print command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-chrome-pdf-print",
+          "markdownDescription": "Denies the chrome_pdf_print command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the chrome_pdf_set_draw_mode command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-chrome-pdf-set-draw-mode",
+          "markdownDescription": "Denies the chrome_pdf_set_draw_mode command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the chrome_pdf_set_editing command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-chrome-pdf-set-editing",
+          "markdownDescription": "Denies the chrome_pdf_set_editing command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the chrome_pdf_set_zoom command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-chrome-pdf-set-zoom",
+          "markdownDescription": "Denies the chrome_pdf_set_zoom command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the chrome_pdf_show_zoom_menu command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-chrome-pdf-show-zoom-menu",
+          "markdownDescription": "Denies the chrome_pdf_show_zoom_menu command without any pre-configured scope."
+        },
+        {
           "description": "Denies the chrome_pick_download_folder command without any pre-configured scope.",
           "type": "string",
           "const": "deny-chrome-pick-download-folder",
@@ -1659,6 +1923,12 @@
           "markdownDescription": "Denies the chrome_reload command without any pre-configured scope."
         },
         {
+          "description": "Denies the chrome_reload_tab command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-chrome-reload-tab",
+          "markdownDescription": "Denies the chrome_reload_tab command without any pre-configured scope."
+        },
+        {
           "description": "Denies the chrome_reload_tabs command without any pre-configured scope.",
           "type": "string",
           "const": "deny-chrome-reload-tabs",
@@ -1701,6 +1971,12 @@
           "markdownDescription": "Denies the chrome_reopen_closed_tab command without any pre-configured scope."
         },
         {
+          "description": "Denies the chrome_report_tab_anchors command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-chrome-report-tab-anchors",
+          "markdownDescription": "Denies the chrome_report_tab_anchors command without any pre-configured scope."
+        },
+        {
           "description": "Denies the chrome_reset_browser_data command without any pre-configured scope.",
           "type": "string",
           "const": "deny-chrome-reset-browser-data",
@@ -1725,10 +2001,22 @@
           "markdownDescription": "Denies the chrome_resize_menu_popover command without any pre-configured scope."
         },
         {
+          "description": "Denies the chrome_resize_permission_popover command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-chrome-resize-permission-popover",
+          "markdownDescription": "Denies the chrome_resize_permission_popover command without any pre-configured scope."
+        },
+        {
           "description": "Denies the chrome_resize_site_info_popover command without any pre-configured scope.",
           "type": "string",
           "const": "deny-chrome-resize-site-info-popover",
           "markdownDescription": "Denies the chrome_resize_site_info_popover command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the chrome_resolve_permission_prompt command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-chrome-resolve-permission-prompt",
+          "markdownDescription": "Denies the chrome_resolve_permission_prompt command without any pre-configured scope."
         },
         {
           "description": "Denies the chrome_resume_download command without any pre-configured scope.",
@@ -1857,6 +2145,12 @@
           "markdownDescription": "Denies the chrome_show_tab_context_menu command without any pre-configured scope."
         },
         {
+          "description": "Denies the chrome_show_tab_hover_card command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-chrome-show-tab-hover-card",
+          "markdownDescription": "Denies the chrome_show_tab_hover_card command without any pre-configured scope."
+        },
+        {
           "description": "Denies the chrome_show_tab_popover command without any pre-configured scope.",
           "type": "string",
           "const": "deny-chrome-show-tab-popover",
@@ -1875,16 +2169,46 @@
           "markdownDescription": "Denies the chrome_sleep_tab command without any pre-configured scope."
         },
         {
+          "description": "Denies the chrome_split_tabs command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-chrome-split-tabs",
+          "markdownDescription": "Denies the chrome_split_tabs command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the chrome_split_with_new_tab command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-chrome-split-with-new-tab",
+          "markdownDescription": "Denies the chrome_split_with_new_tab command without any pre-configured scope."
+        },
+        {
           "description": "Denies the chrome_stop_loading command without any pre-configured scope.",
           "type": "string",
           "const": "deny-chrome-stop-loading",
           "markdownDescription": "Denies the chrome_stop_loading command without any pre-configured scope."
         },
         {
+          "description": "Denies the chrome_stop_performance_monitor command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-chrome-stop-performance-monitor",
+          "markdownDescription": "Denies the chrome_stop_performance_monitor command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the chrome_swap_split_panes command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-chrome-swap-split-panes",
+          "markdownDescription": "Denies the chrome_swap_split_panes command without any pre-configured scope."
+        },
+        {
           "description": "Denies the chrome_switch_tab command without any pre-configured scope.",
           "type": "string",
           "const": "deny-chrome-switch-tab",
           "markdownDescription": "Denies the chrome_switch_tab command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the chrome_tab_hover_card_hover command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-chrome-tab-hover-card-hover",
+          "markdownDescription": "Denies the chrome_tab_hover_card_hover command without any pre-configured scope."
         },
         {
           "description": "Denies the chrome_tab_popover_hover command without any pre-configured scope.",
@@ -1935,6 +2259,12 @@
           "markdownDescription": "Denies the chrome_toggle_site_info_popover command without any pre-configured scope."
         },
         {
+          "description": "Denies the chrome_toggle_tab_bookmark command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-chrome-toggle-tab-bookmark",
+          "markdownDescription": "Denies the chrome_toggle_tab_bookmark command without any pre-configured scope."
+        },
+        {
           "description": "Denies the chrome_toggle_tab_mute command without any pre-configured scope.",
           "type": "string",
           "const": "deny-chrome-toggle-tab-mute",
@@ -1951,6 +2281,12 @@
           "type": "string",
           "const": "deny-chrome-toggle-web-extension",
           "markdownDescription": "Denies the chrome_toggle_web_extension command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the chrome_unsplit_tab command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-chrome-unsplit-tab",
+          "markdownDescription": "Denies the chrome_unsplit_tab command without any pre-configured scope."
         },
         {
           "description": "Denies the chrome_update_bookmark command without any pre-configured scope.",

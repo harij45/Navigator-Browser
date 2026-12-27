@@ -28,6 +28,15 @@ pub fn get_web_extension_runtime_status_native() -> WebExtensionRuntimeStatus {
     }
 }
 
+pub fn confirm_remove_web_extension_native(
+    _app: &AppHandle,
+    _ext_name: String,
+) -> tokio::sync::oneshot::Receiver<bool> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let _ = tx.send(true);
+    rx
+}
+
 pub fn pick_web_extension_source_native(
     _app: &AppHandle,
 ) -> tokio::sync::oneshot::Receiver<Option<PathBuf>> {

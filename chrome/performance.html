@@ -11,220 +11,217 @@
 </head>
 <body class="perf-body">
   <div class="perf-shell">
-    <!-- Native Overlay Header -->
-    <header class="perf-header" id="perfHeader" data-tauri-drag-region>
-      <div class="perf-title-group" data-tauri-drag-region>
-        <svg class="perf-header-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <polyline points="22 12 18 12 15 21 9 3 6 12 2 12"></polyline>
-        </svg>
+    <!-- 1. Toolbar -->
+    <header class="perf-toolbar" id="perfToolbar" data-tauri-drag-region>
+      <div class="perf-toolbar-left" data-tauri-drag-region>
         <h1 class="perf-title" data-tauri-drag-region>Performance Monitor</h1>
-        <span class="perf-live-pill" id="perfLivePill">
-          <span class="perf-live-dot" aria-hidden="true"></span>
-          <span id="perfLiveText">Live · 1.5s</span>
-        </span>
-        <span class="perf-meta-pill" id="perfMetaPill">Starting…</span>
+        <span class="perf-status-text" id="perfStatusText" data-tauri-drag-region>Live</span>
       </div>
 
-      <div class="perf-drag-gap" data-tauri-drag-region></div>
+      <div class="perf-toolbar-spacer" data-tauri-drag-region></div>
 
-      <div class="perf-header-actions">
-        <button type="button" class="perf-btn" id="perfSleepIdleBtn" title="Put all eligible idle background tabs to sleep">Sleep Idle</button>
-        <button type="button" class="perf-btn" id="perfClearCacheBtn" title="Clear WebKit disk and memory caches">Clear Cache</button>
-        <button type="button" class="perf-btn" id="perfPauseBtn" title="Pause or resume live updates">Pause</button>
-        <button type="button" class="perf-btn primary" id="perfRefreshBtn" title="Sample immediately">Refresh</button>
+      <div class="perf-toolbar-controls">
+        <div class="perf-segmented" role="group" aria-label="Time range" id="perfRangeGroup">
+          <button type="button" class="perf-seg-btn is-active" data-range="60">1 min</button>
+          <button type="button" class="perf-seg-btn" data-range="300">5 min</button>
+          <button type="button" class="perf-seg-btn" data-range="900">15 min</button>
+        </div>
+
+        <button type="button" class="perf-tool-btn" id="perfPauseBtn" aria-pressed="false">Pause</button>
+
+        <div class="perf-overflow-wrap">
+          <button type="button" class="perf-tool-btn perf-icon-btn" id="perfOverflowBtn" aria-haspopup="menu" aria-expanded="false" aria-label="More actions" title="More actions">
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+              <circle cx="3" cy="8" r="1.4"></circle>
+              <circle cx="8" cy="8" r="1.4"></circle>
+              <circle cx="13" cy="8" r="1.4"></circle>
+            </svg>
+          </button>
+          <div class="perf-menu" id="perfOverflowMenu" role="menu" hidden>
+            <button type="button" class="perf-menu-item" role="menuitem" id="perfClearCacheItem">Clear cache</button>
+            <button type="button" class="perf-menu-item" role="menuitem" id="perfSleepIdleItem">Sleep idle tabs</button>
+            <div class="perf-menu-sep" role="separator"></div>
+            <button type="button" class="perf-menu-item" role="menuitem" id="perfRefreshItem">Refresh now</button>
+          </div>
+        </div>
       </div>
     </header>
 
-    <!-- Main Full-Space Infographic Dashboard -->
-    <main class="perf-dashboard" id="perfDashboard">
-      <!-- Top Row: 4 Infographic KPI Cards -->
-      <section class="perf-kpi-grid" aria-label="Live browser resource summary">
-        <!-- 1. Memory -->
-        <article class="perf-card perf-kpi-card is-ram">
-          <div class="perf-kpi-top">
-            <span class="perf-kpi-label">Memory (RAM)</span>
-            <span class="perf-kpi-tag" id="kpiRamPeak">Peak —</span>
-          </div>
-          <div class="perf-kpi-main">
-            <div class="perf-kpi-numbers">
-              <div class="perf-kpi-value" id="kpiRamVal">—</div>
-              <div class="perf-kpi-sub" id="kpiRamSub">Sampling processes…</div>
-            </div>
-            <div class="perf-gauge-wrap" aria-hidden="true">
-              <svg class="perf-gauge-svg" viewBox="0 0 56 56">
-                <circle class="perf-gauge-bg" cx="28" cy="28" r="22"></circle>
-                <circle class="perf-gauge-arc is-ram" id="kpiRamArc" cx="28" cy="28" r="22"></circle>
-              </svg>
-              <span class="perf-gauge-pct" id="kpiRamPct">0%</span>
-            </div>
-          </div>
-          <div class="perf-spark-wrap" aria-hidden="true">
-            <svg class="perf-spark-svg" id="sparkRam" viewBox="0 0 180 34" preserveAspectRatio="none"></svg>
-          </div>
-        </article>
+    <!-- 2. Summary Strip -->
+    <section class="perf-summary-strip" id="perfSummaryStrip" aria-label="Browser resource summary">
+      <button type="button" class="perf-summary-cell" data-metric="memory" aria-pressed="false">
+        <div class="perf-summary-head">
+          <span class="perf-summary-label">Memory</span>
+          <span class="perf-summary-meta" id="sumMemMeta">—</span>
+        </div>
+        <div class="perf-summary-val" id="sumMemVal">—</div>
+        <div class="perf-summary-graph" data-graph="memory"></div>
+      </button>
 
-        <!-- 2. CPU -->
-        <article class="perf-card perf-kpi-card is-cpu">
-          <div class="perf-kpi-top">
-            <span class="perf-kpi-label">CPU Load</span>
-            <span class="perf-kpi-tag" id="kpiCpuCores">— cores</span>
-          </div>
-          <div class="perf-kpi-main">
-            <div class="perf-kpi-numbers">
-              <div class="perf-kpi-value" id="kpiCpuVal">—</div>
-              <div class="perf-kpi-sub" id="kpiCpuSub">Calculating delta…</div>
-            </div>
-            <div class="perf-gauge-wrap" aria-hidden="true">
-              <svg class="perf-gauge-svg" viewBox="0 0 56 56">
-                <circle class="perf-gauge-bg" cx="28" cy="28" r="22"></circle>
-                <circle class="perf-gauge-arc is-cpu" id="kpiCpuArc" cx="28" cy="28" r="22"></circle>
-              </svg>
-              <span class="perf-gauge-pct" id="kpiCpuPct">0%</span>
-            </div>
-          </div>
-          <div class="perf-spark-wrap" aria-hidden="true">
-            <svg class="perf-spark-svg" id="sparkCpu" viewBox="0 0 180 34" preserveAspectRatio="none"></svg>
-          </div>
-        </article>
+      <button type="button" class="perf-summary-cell" data-metric="cpu" aria-pressed="false">
+        <div class="perf-summary-head">
+          <span class="perf-summary-label">CPU</span>
+          <span class="perf-summary-meta" id="sumCpuMeta">—</span>
+        </div>
+        <div class="perf-summary-val" id="sumCpuVal">—</div>
+        <div class="perf-summary-graph" data-graph="cpu"></div>
+      </button>
 
-        <!-- 3. Network -->
-        <article class="perf-card perf-kpi-card is-net">
-          <div class="perf-kpi-top">
-            <span class="perf-kpi-label">Network Activity</span>
-            <span class="perf-kpi-tag" id="kpiNetDownloads">Idle</span>
-          </div>
-          <div class="perf-kpi-main">
-            <div class="perf-kpi-numbers">
-              <div class="perf-kpi-value" id="kpiNetRate">0 B/s</div>
-              <div class="perf-kpi-sub" id="kpiNetSub">Session: 0 B</div>
-            </div>
-            <div class="perf-net-badge" id="kpiNetBadge">
-              <span class="perf-net-badge-lbl">TOTAL</span>
-              <span class="perf-net-badge-val" id="kpiNetTotal">0 B</span>
-            </div>
-          </div>
-          <div class="perf-spark-wrap" aria-hidden="true">
-            <svg class="perf-spark-svg" id="sparkNet" viewBox="0 0 180 34" preserveAspectRatio="none"></svg>
-          </div>
-        </article>
+      <button type="button" class="perf-summary-cell" data-metric="network" aria-pressed="false">
+        <div class="perf-summary-head">
+          <span class="perf-summary-label">Network</span>
+          <span class="perf-summary-meta" id="sumNetMeta">—</span>
+        </div>
+        <div class="perf-summary-val" id="sumNetVal">—</div>
+        <div class="perf-summary-graph" data-graph="network"></div>
+      </button>
 
-        <!-- 4. Tabs, Disk & Cache -->
-        <article class="perf-card perf-kpi-card is-sys">
-          <div class="perf-kpi-top">
-            <span class="perf-kpi-label">Tabs &amp; Storage</span>
-            <span class="perf-kpi-tag" id="kpiWinCount">1 window</span>
+      <button type="button" class="perf-summary-cell" data-metric="disk" aria-pressed="false">
+        <div class="perf-summary-head">
+          <span class="perf-summary-label">Disk</span>
+          <span class="perf-summary-meta" id="sumDiskMeta">—</span>
+        </div>
+        <div class="perf-summary-val" id="sumDiskVal">—</div>
+        <div class="perf-summary-graph" data-graph="disk"></div>
+      </button>
+    </section>
+
+    <!-- Expandable Detail Graph for Selected Summary Metric -->
+    <section class="perf-detail-graph" id="perfDetailGraph" aria-label="Selected metric history" hidden>
+      <div class="perf-detail-head">
+        <div class="perf-detail-title-wrap">
+          <span class="perf-detail-title" id="perfDetailTitle">Memory</span>
+          <span class="perf-detail-stats" id="perfDetailStats">—</span>
+        </div>
+        <button type="button" class="perf-detail-close" id="perfDetailClose" aria-label="Hide expanded graph" title="Hide graph">×</button>
+      </div>
+      <div class="perf-detail-canvas" id="perfDetailCanvas"></div>
+    </section>
+
+    <!-- Sustained High-Use Alert Bar (hidden unless sustained >50% CPU for >=30s) -->
+    <section class="perf-alert-bar" id="perfAlertBar" role="alert" hidden>
+      <div class="perf-alert-copy">
+        <span class="perf-alert-dot" aria-hidden="true"></span>
+        <span class="perf-alert-text" id="perfAlertText"></span>
+      </div>
+      <div class="perf-alert-actions" id="perfAlertActions"></div>
+    </section>
+
+    <!-- 3 & 4. Main Content: Process Table + Inspector Side Panel -->
+    <div class="perf-workspace">
+      <section class="perf-table-pane" aria-label="Browser processes">
+        <div class="perf-filter-bar">
+          <div class="perf-filter-input-wrap">
+            <svg class="perf-filter-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
+              <circle cx="11" cy="11" r="8"></circle>
+              <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+            </svg>
+            <input type="search" id="perfFilterInput" class="perf-filter-input" placeholder="Filter processes (⌘F)" spellcheck="false" autocomplete="off" aria-label="Filter processes" />
           </div>
-          <div class="perf-sys-stats">
-            <div class="perf-sys-headline">
-              <span class="perf-kpi-value" id="kpiTabsVal">—</span>
-              <span class="perf-sys-unit" id="kpiTabsUnit">tabs awake</span>
-            </div>
-            <div class="perf-seg-bar" id="kpiTabsBar" title="Awake vs Sleeping vs Internal tabs"></div>
-            <div class="perf-sys-foot">
-              <div class="perf-sys-metric">
-                <span class="perf-sys-k">Disk I/O</span>
-                <span class="perf-sys-v" id="kpiDiskRate">0 B/s</span>
-              </div>
-              <div class="perf-sys-metric">
-                <span class="perf-sys-k">Disk Cache</span>
-                <span class="perf-sys-v" id="kpiCacheVal">—</span>
-              </div>
-            </div>
-          </div>
-        </article>
-      </section>
-
-      <!-- Middle Infographic Band: Allocation Donut + Subsystems -->
-      <section class="perf-mid-grid" aria-label="Memory allocation and browser subsystems">
-        <!-- Left: Allocation Donut & Stacked Breakdown -->
-        <article class="perf-card perf-alloc-card">
-          <div class="perf-card-head">
-            <div>
-              <h2 class="perf-card-title">Memory &amp; Resource Allocation</h2>
-              <p class="perf-card-sub">Deduplicated physical footprint across all browser processes</p>
-            </div>
-            <span class="perf-card-badge" id="allocProcBadge">0 processes</span>
-          </div>
-
-          <div class="perf-alloc-body">
-            <div class="perf-donut-stage">
-              <svg class="perf-donut-svg" id="perfDonutSvg" viewBox="0 0 160 160" role="img" aria-label="Memory breakdown donut chart"></svg>
-              <div class="perf-donut-center">
-                <div class="perf-donut-center-label" id="donutCenterLabel">Total RAM</div>
-                <div class="perf-donut-center-val" id="donutCenterVal">—</div>
-                <div class="perf-donut-center-sub" id="donutCenterSub">100%</div>
-              </div>
-            </div>
-
-            <div class="perf-legend" id="perfLegend"></div>
-          </div>
-
-          <div class="perf-stacked-wrap">
-            <div class="perf-stacked-bar" id="perfStackedBar" aria-hidden="true"></div>
-          </div>
-        </article>
-
-        <!-- Right: Browser Subsystems Grid -->
-        <article class="perf-card perf-subsystems-card">
-          <div class="perf-card-head">
-            <div>
-              <h2 class="perf-card-title">Browser Subsystems</h2>
-              <p class="perf-card-sub">Engine, GPU, Networking, Chrome UI &amp; Extensions</p>
-            </div>
-            <span class="perf-card-badge" id="subExtBadge">0 extensions</span>
-          </div>
-
-          <div class="perf-subsystems-grid" id="perfSubsystemsGrid"></div>
-          <div class="perf-ext-strip" id="perfExtStrip" hidden></div>
-        </article>
-      </section>
-
-      <!-- Bottom Full-Width Panel: Live Per-Tab Consumption -->
-      <section class="perf-card perf-tabs-card" aria-label="Per-tab live consumption">
-        <div class="perf-tabs-toolbar">
-          <div class="perf-tabs-head-left">
-            <h2 class="perf-card-title">Per-Tab Live Consumption</h2>
-            <span class="perf-card-badge" id="perfTabsCountBadge">0 tabs</span>
-          </div>
-
-          <div class="perf-tabs-controls">
-            <div class="perf-pill-group" role="group" aria-label="Filter tabs by state" id="perfFilterGroup">
-              <button type="button" class="perf-pill-btn is-active" data-filter="all">All</button>
-              <button type="button" class="perf-pill-btn" data-filter="awake">Awake</button>
-              <button type="button" class="perf-pill-btn" data-filter="sleeping">Sleeping</button>
-            </div>
-
-            <div class="perf-pill-group" role="group" aria-label="Sort tabs" id="perfSortGroup">
-              <button type="button" class="perf-pill-btn is-active" data-sort="ram">RAM</button>
-              <button type="button" class="perf-pill-btn" data-sort="cpu">CPU</button>
-              <button type="button" class="perf-pill-btn" data-sort="network">Net</button>
-              <button type="button" class="perf-pill-btn" data-sort="dom">DOM</button>
-            </div>
-
-            <div class="perf-search-wrap">
-              <svg class="perf-search-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
-                <circle cx="11" cy="11" r="8"></circle>
-                <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
-              </svg>
-              <input type="search" id="perfTabSearch" class="perf-search-input" placeholder="Filter tabs…" spellcheck="false" autocomplete="off" aria-label="Filter tabs" />
-            </div>
-          </div>
+          <span class="perf-table-meta" id="perfTableMeta">0 processes</span>
+          <span class="perf-freeze-hint" id="perfFreezeHint" hidden>Order held while pointing</span>
         </div>
 
-        <div class="perf-table-head" aria-hidden="true">
-          <span>Tab</span>
-          <span>Memory (RAM)</span>
-          <span>CPU</span>
-          <span>Network</span>
-          <span>DOM</span>
-          <span class="perf-col-right">Actions</span>
+        <div class="perf-table-head" id="perfTableHead" role="row">
+          <button type="button" class="perf-col-btn is-left" data-sort="name">Name</button>
+          <button type="button" class="perf-col-btn is-right is-sorted" data-sort="memory">Memory</button>
+          <button type="button" class="perf-col-btn is-right" data-sort="cpu">CPU</button>
+          <button type="button" class="perf-col-btn is-right" data-sort="network">Network</button>
+          <button type="button" class="perf-col-btn is-left" data-sort="state">State</button>
         </div>
 
-        <div class="perf-tabs-list" id="perfTabsList">
-          <div class="perf-empty" id="perfTabsEmpty" hidden>No tabs match this filter.</div>
+        <div class="perf-table-body" id="perfTableBody" role="grid" tabindex="0" aria-label="Process list">
+          <div class="perf-empty" id="perfTableEmpty" hidden>No matching processes.</div>
         </div>
       </section>
-    </main>
+
+      <!-- 4. Inspector Side Panel -->
+      <aside class="perf-inspector" id="perfInspector" aria-label="Selected process inspector">
+        <div class="perf-inspector-empty" id="perfInspectorEmpty">
+          Select a process or tab to inspect its details, history, and actions.
+        </div>
+
+        <div class="perf-inspector-content" id="perfInspectorContent" hidden>
+          <div class="perf-insp-header">
+            <div class="perf-insp-icon" id="inspIcon" aria-hidden="true"></div>
+            <div class="perf-insp-titles">
+              <h2 class="perf-insp-name" id="inspName">—</h2>
+              <div class="perf-insp-sub" id="inspSub">—</div>
+            </div>
+          </div>
+
+          <div class="perf-insp-warning" id="inspWarning" hidden></div>
+
+          <div class="perf-insp-actions" id="inspActions">
+            <button type="button" class="perf-action-btn" id="inspReloadBtn">Reload</button>
+            <button type="button" class="perf-action-btn" id="inspSleepBtn">Sleep tab</button>
+            <button type="button" class="perf-action-btn is-danger" id="inspEndBtn">End process</button>
+          </div>
+          <div class="perf-insp-note" id="inspActionNote" hidden></div>
+
+          <dl class="perf-insp-kv" id="inspKv">
+            <div class="perf-kv-row">
+              <dt>Process ID</dt>
+              <dd id="inspPid">—</dd>
+            </div>
+            <div class="perf-kv-row">
+              <dt>Memory</dt>
+              <dd id="inspMem">—</dd>
+            </div>
+            <div class="perf-kv-row">
+              <dt>CPU</dt>
+              <dd id="inspCpu">—</dd>
+            </div>
+            <div class="perf-kv-row">
+              <dt>Network</dt>
+              <dd id="inspNet">—</dd>
+            </div>
+            <div class="perf-kv-row">
+              <dt>Disk I/O</dt>
+              <dd id="inspDisk">—</dd>
+            </div>
+            <div class="perf-kv-row">
+              <dt>State</dt>
+              <dd id="inspState">—</dd>
+            </div>
+          </dl>
+
+          <div class="perf-insp-graphs" id="inspGraphs">
+            <div class="perf-insp-graph-block">
+              <div class="perf-insp-graph-head">
+                <span>Memory history</span>
+                <span class="perf-insp-graph-val" id="inspMemHistVal">—</span>
+              </div>
+              <div class="perf-insp-graph-box" id="inspMemGraph"></div>
+            </div>
+            <div class="perf-insp-graph-block">
+              <div class="perf-insp-graph-head">
+                <span>CPU history</span>
+                <span class="perf-insp-graph-val" id="inspCpuHistVal">—</span>
+              </div>
+              <div class="perf-insp-graph-box" id="inspCpuGraph"></div>
+            </div>
+          </div>
+
+          <div class="perf-insp-unavail" id="inspUnavail" hidden></div>
+        </div>
+      </aside>
+    </div>
+
+    <!-- Graph Hover Tooltip -->
+    <div class="perf-tooltip" id="perfTooltip" hidden></div>
+
+    <!-- Confirm End Process Sheet -->
+    <div class="perf-modal-backdrop" id="perfConfirmBackdrop" hidden>
+      <div class="perf-modal" role="dialog" aria-modal="true" aria-labelledby="perfConfirmTitle">
+        <h3 class="perf-modal-title" id="perfConfirmTitle">End process?</h3>
+        <p class="perf-modal-body" id="perfConfirmBody"></p>
+        <div class="perf-modal-actions">
+          <button type="button" class="perf-action-btn" id="perfConfirmCancel">Cancel</button>
+          <button type="button" class="perf-action-btn is-danger-solid" id="perfConfirmOk">End process</button>
+        </div>
+      </div>
+    </div>
 
     <div class="perf-toast" id="perfToast" role="status" aria-live="polite" hidden></div>
   </div>

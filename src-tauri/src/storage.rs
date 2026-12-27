@@ -1,4 +1,4 @@
-use crate::state::BrowserTab;
+use crate::state::{BrowserTab, SplitGroup};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -435,22 +435,336 @@ pub struct BookmarkEntry {
     pub created_at: String,
 }
 
+pub fn normalize_bookmark_folder(raw: &str) -> String {
+    let parts: Vec<String> = raw
+        .split('/')
+        .map(|seg| seg.trim().chars().take(48).collect::<String>())
+        .filter(|seg| !seg.is_empty())
+        .take(4)
+        .collect();
+    if parts.is_empty() {
+        "Bookmarks".to_string()
+    } else {
+        parts.join("/")
+    }
+}
+
 pub struct BookmarkStore {
     path: PathBuf,
+    folders_path: PathBuf,
     entries: RwLock<Vec<BookmarkEntry>>,
+    folders: RwLock<Vec<String>>,
 }
 
 impl BookmarkStore {
     pub fn new(data_dir: &Path) -> Self {
         let path = data_dir.join("bookmarks.json");
+        let folders_path = data_dir.join("bookmark_folders.json");
         let loaded = std::fs::read_to_string(&path)
             .ok()
             .and_then(|raw| serde_json::from_str::<Vec<BookmarkEntry>>(&raw).ok())
             .unwrap_or_default();
+        let mut loaded_folders = std::fs::read_to_string(&folders_path)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<Vec<String>>(&raw).ok())
+            .unwrap_or_default();
+        loaded_folders = Self::merge_folder_list(&loaded_folders, &loaded);
         Self {
             path,
+            folders_path,
             entries: RwLock::new(loaded),
+            folders: RwLock::new(loaded_folders),
         }
+    }
+
+    fn merge_folder_list(explicit: &[String], entries: &[BookmarkEntry]) -> Vec<String> {
+        let mut set = std::collections::BTreeSet::new();
+        set.insert("Bookmarks".to_string());
+        for f in explicit {
+            let norm = normalize_bookmark_folder(f);
+            Self::insert_folder_with_parents(&mut set, &norm);
+        }
+        for e in entries {
+            let norm = normalize_bookmark_folder(&e.folder);
+            Self::insert_folder_with_parents(&mut set, &norm);
+        }
+        let mut out: Vec<String> = Vec::with_capacity(set.len());
+        out.push("Bookmarks".to_string());
+        for f in set {
+            if f != "Bookmarks" {
+                out.push(f);
+            }
+        }
+        out
+    }
+
+    fn insert_folder_with_parents(set: &mut std::collections::BTreeSet<String>, folder: &str) {
+        let mut prefix = String::new();
+        for seg in folder.split('/') {
+            let s = seg.trim();
+            if s.is_empty() {
+                continue;
+            }
+            if !prefix.is_empty() {
+                prefix.push('/');
+            }
+            prefix.push_str(s);
+            set.insert(prefix.clone());
+        }
+    }
+
+    pub fn list_folders(&self) -> Vec<String> {
+        let explicit = self.folders.read().unwrap().clone();
+        let entries = self.entries.read().unwrap().clone();
+        Self::merge_folder_list(&explicit, &entries)
+    }
+
+    pub fn folder_for_url(&self, raw_url: &str) -> Option<String> {
+        let target = normalize_bookmark_url(raw_url);
+        if target.is_empty() {
+            return None;
+        }
+        let entries = self.entries.read().unwrap();
+        entries
+            .iter()
+            .find(|b| normalize_bookmark_url(&b.url) == target)
+            .map(|b| normalize_bookmark_folder(&b.folder))
+    }
+
+    pub fn folders_for_url(&self, raw_url: &str) -> Vec<String> {
+        let target = normalize_bookmark_url(raw_url);
+        if target.is_empty() {
+            return Vec::new();
+        }
+        let entries = self.entries.read().unwrap();
+        let mut out = Vec::new();
+        for b in entries.iter() {
+            if normalize_bookmark_url(&b.url) == target {
+                let f = normalize_bookmark_folder(&b.folder);
+                if !out.contains(&f) {
+                    out.push(f);
+                }
+            }
+        }
+        out
+    }
+
+    pub fn set_url_folders(
+        &self,
+        raw_url: &str,
+        raw_title: Option<&str>,
+        favicon: Option<String>,
+        target_folders: &[String],
+    ) -> Result<Vec<BookmarkEntry>, String> {
+        let parsed = Url::parse(raw_url.trim()).map_err(|_| "Enter a valid URL.".to_string())?;
+        if !matches!(parsed.scheme(), "http" | "https") {
+            return Err("Only HTTP and HTTPS bookmarks are supported.".to_string());
+        }
+        let clean_url = parsed.to_string();
+        let norm_url = normalize_bookmark_url(&clean_url);
+        let clean_title = raw_title
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.chars().take(240).collect::<String>())
+            .unwrap_or_else(|| {
+                parsed
+                    .host_str()
+                    .map(|h| h.strip_prefix("www.").unwrap_or(h).to_string())
+                    .unwrap_or_else(|| clean_url.clone())
+            });
+
+        let mut desired: Vec<String> = Vec::new();
+        for raw_f in target_folders {
+            let nf = normalize_bookmark_folder(raw_f);
+            if !desired.contains(&nf) {
+                desired.push(nf);
+            }
+        }
+
+        let (result_entries, snapshot, folders_snap) = {
+            let mut entries = self.entries.write().unwrap();
+            let mut folders = self.folders.write().unwrap();
+
+            let inherited_favicon = favicon.or_else(|| {
+                entries
+                    .iter()
+                    .find(|b| normalize_bookmark_url(&b.url) == norm_url)
+                    .and_then(|b| b.favicon.clone())
+            });
+
+            // Remove entries for this URL whose folder is no longer checked
+            entries.retain(|b| {
+                if normalize_bookmark_url(&b.url) != norm_url {
+                    return true;
+                }
+                let f = normalize_bookmark_folder(&b.folder);
+                desired.contains(&f)
+            });
+
+            // Update existing checked-folder entries and insert newly checked ones
+            let mut out = Vec::new();
+            for f in &desired {
+                if let Some(existing) = entries.iter_mut().find(|b| {
+                    normalize_bookmark_url(&b.url) == norm_url
+                        && normalize_bookmark_folder(&b.folder) == *f
+                }) {
+                    existing.title = clean_title.clone();
+                    existing.folder = f.clone();
+                    if inherited_favicon.is_some() {
+                        existing.favicon = inherited_favicon.clone();
+                    }
+                    out.push(existing.clone());
+                } else {
+                    let item = BookmarkEntry {
+                        id: uuid::Uuid::new_v4().to_string(),
+                        url: clean_url.clone(),
+                        title: clean_title.clone(),
+                        favicon: inherited_favicon.clone(),
+                        folder: f.clone(),
+                        created_at: chrono::Utc::now().to_rfc3339(),
+                    };
+                    entries.insert(0, item.clone());
+                    out.push(item);
+                }
+            }
+
+            let merged = Self::merge_folder_list(&folders, &entries);
+            *folders = merged.clone();
+            (out, entries.clone(), merged)
+        };
+
+        let _ = write_json_atomic(&self.path, &snapshot);
+        let _ = write_json_atomic(&self.folders_path, &folders_snap);
+        Ok(result_entries)
+    }
+
+    pub fn create_folder(&self, raw_name: &str) -> Result<String, String> {
+        let trimmed = raw_name.trim();
+        if trimmed.is_empty() {
+            return Err("Enter a folder name.".to_string());
+        }
+        let norm = normalize_bookmark_folder(trimmed);
+        let snapshot = {
+            let mut folders = self.folders.write().unwrap();
+            let entries = self.entries.read().unwrap();
+            let mut merged = Self::merge_folder_list(&folders, &entries);
+            if !merged.iter().any(|f| f.eq_ignore_ascii_case(&norm)) {
+                merged.push(norm.clone());
+                merged = Self::merge_folder_list(&merged, &entries);
+            }
+            *folders = merged.clone();
+            merged
+        };
+        let _ = write_json_atomic(&self.folders_path, &snapshot);
+        Ok(norm)
+    }
+
+    pub fn rename_folder(&self, old_raw: &str, new_raw: &str) -> Result<(String, usize), String> {
+        let old_norm = normalize_bookmark_folder(old_raw);
+        if old_norm == "Bookmarks" {
+            return Err("The default Bookmarks folder cannot be renamed.".to_string());
+        }
+        let new_trimmed = new_raw.trim();
+        if new_trimmed.is_empty() {
+            return Err("Enter a new folder name.".to_string());
+        }
+        let new_norm = normalize_bookmark_folder(new_trimmed);
+        if old_norm == new_norm {
+            return Ok((new_norm, 0));
+        }
+        let old_prefix = format!("{old_norm}/");
+        let (updated_count, entries_snap, folders_snap) = {
+            let mut entries = self.entries.write().unwrap();
+            let mut folders = self.folders.write().unwrap();
+            let mut count = 0usize;
+            for entry in entries.iter_mut() {
+                let ef = normalize_bookmark_folder(&entry.folder);
+                if ef == old_norm {
+                    entry.folder = new_norm.clone();
+                    count += 1;
+                } else if let Some(rest) = ef.strip_prefix(&old_prefix) {
+                    entry.folder = normalize_bookmark_folder(&format!("{new_norm}/{rest}"));
+                    count += 1;
+                }
+            }
+            let mut renamed_folders: Vec<String> = Vec::with_capacity(folders.len() + 1);
+            for f in folders.iter() {
+                let fnm = normalize_bookmark_folder(f);
+                if fnm == old_norm {
+                    renamed_folders.push(new_norm.clone());
+                } else if let Some(rest) = fnm.strip_prefix(&old_prefix) {
+                    renamed_folders.push(normalize_bookmark_folder(&format!("{new_norm}/{rest}")));
+                } else {
+                    renamed_folders.push(fnm);
+                }
+            }
+            renamed_folders.push(new_norm.clone());
+            let merged = Self::merge_folder_list(&renamed_folders, &entries);
+            *folders = merged.clone();
+            (count, entries.clone(), merged)
+        };
+        let _ = write_json_atomic(&self.path, &entries_snap);
+        let _ = write_json_atomic(&self.folders_path, &folders_snap);
+        Ok((new_norm, updated_count))
+    }
+
+    pub fn delete_folder(&self, raw_name: &str, delete_bookmarks: bool) -> Result<usize, String> {
+        let norm = normalize_bookmark_folder(raw_name);
+        if norm == "Bookmarks" {
+            return Err("The default Bookmarks folder cannot be deleted.".to_string());
+        }
+        let prefix = format!("{norm}/");
+        let (affected, entries_snap, folders_snap) = {
+            let mut entries = self.entries.write().unwrap();
+            let mut folders = self.folders.write().unwrap();
+            let mut count = 0usize;
+            if delete_bookmarks {
+                let before = entries.len();
+                entries.retain(|e| {
+                    let ef = normalize_bookmark_folder(&e.folder);
+                    ef != norm && !ef.starts_with(&prefix)
+                });
+                count = before.saturating_sub(entries.len());
+            } else {
+                for e in entries.iter_mut() {
+                    let ef = normalize_bookmark_folder(&e.folder);
+                    if ef == norm || ef.starts_with(&prefix) {
+                        e.folder = "Bookmarks".to_string();
+                        count += 1;
+                    }
+                }
+            }
+            let remaining_folders: Vec<String> = folders
+                .iter()
+                .map(|f| normalize_bookmark_folder(f))
+                .filter(|f| f != &norm && !f.starts_with(&prefix))
+                .collect();
+            let merged = Self::merge_folder_list(&remaining_folders, &entries);
+            *folders = merged.clone();
+            (count, entries.clone(), merged)
+        };
+        let _ = write_json_atomic(&self.path, &entries_snap);
+        let _ = write_json_atomic(&self.folders_path, &folders_snap);
+        Ok(affected)
+    }
+
+    pub fn move_to_folder(&self, id: &str, raw_folder: &str) -> Result<BookmarkEntry, String> {
+        let norm_folder = normalize_bookmark_folder(raw_folder);
+        let (updated, entries_snap, folders_snap) = {
+            let mut entries = self.entries.write().unwrap();
+            let mut folders = self.folders.write().unwrap();
+            let Some(item) = entries.iter_mut().find(|b| b.id == id) else {
+                return Err("Bookmark not found.".to_string());
+            };
+            item.folder = norm_folder.clone();
+            let cloned_item = item.clone();
+            let merged = Self::merge_folder_list(&folders, &entries);
+            *folders = merged.clone();
+            (cloned_item, entries.clone(), merged)
+        };
+        let _ = write_json_atomic(&self.path, &entries_snap);
+        let _ = write_json_atomic(&self.folders_path, &folders_snap);
+        Ok(updated)
     }
 
     pub fn is_bookmarked(&self, raw_url: &str) -> bool {
@@ -503,24 +817,22 @@ impl BookmarkStore {
                     .unwrap_or_else(|| clean_url.clone())
             });
         let clean_folder = folder
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(|s| s.chars().take(64).collect::<String>())
+            .map(normalize_bookmark_folder)
             .unwrap_or_else(|| "Bookmarks".to_string());
 
-        let (entry, snapshot) = {
+        let (entry, snapshot, folders_snap) = {
             let mut entries = self.entries.write().unwrap();
-            if let Some(existing) = entries
-                .iter_mut()
-                .find(|b| normalize_bookmark_url(&b.url) == norm_url)
-            {
+            let mut folders = self.folders.write().unwrap();
+            let item = if let Some(existing) = entries.iter_mut().find(|b| {
+                normalize_bookmark_url(&b.url) == norm_url
+                    && normalize_bookmark_folder(&b.folder) == clean_folder
+            }) {
                 existing.title = clean_title;
                 existing.folder = clean_folder;
                 if favicon.is_some() {
                     existing.favicon = favicon;
                 }
-                let cloned = existing.clone();
-                (cloned, entries.clone())
+                existing.clone()
             } else {
                 let item = BookmarkEntry {
                     id: uuid::Uuid::new_v4().to_string(),
@@ -531,10 +843,14 @@ impl BookmarkStore {
                     created_at: chrono::Utc::now().to_rfc3339(),
                 };
                 entries.insert(0, item.clone());
-                (item, entries.clone())
-            }
+                item
+            };
+            let merged = Self::merge_folder_list(&folders, &entries);
+            *folders = merged.clone();
+            (item, entries.clone(), merged)
         };
         let _ = write_json_atomic(&self.path, &snapshot);
+        let _ = write_json_atomic(&self.folders_path, &folders_snap);
         Ok(entry)
     }
 
@@ -561,26 +877,24 @@ impl BookmarkStore {
                 t.chars().take(240).collect()
             }
         };
-        let clean_folder = {
-            let f = raw_folder.trim();
-            if f.is_empty() {
-                "Bookmarks".to_string()
-            } else {
-                f.chars().take(64).collect()
-            }
-        };
+        let clean_folder = normalize_bookmark_folder(raw_folder);
 
-        let (updated, snapshot) = {
+        let (updated, snapshot, folders_snap) = {
             let mut entries = self.entries.write().unwrap();
+            let mut folders = self.folders.write().unwrap();
             let Some(item) = entries.iter_mut().find(|b| b.id == id) else {
                 return Err("Bookmark not found.".to_string());
             };
             item.title = clean_title;
             item.url = clean_url;
             item.folder = clean_folder;
-            (item.clone(), entries.clone())
+            let cloned_item = item.clone();
+            let merged = Self::merge_folder_list(&folders, &entries);
+            *folders = merged.clone();
+            (cloned_item, entries.clone(), merged)
         };
         let _ = write_json_atomic(&self.path, &snapshot);
+        let _ = write_json_atomic(&self.folders_path, &folders_snap);
         Ok(updated)
     }
 
@@ -618,8 +932,10 @@ impl BookmarkStore {
     pub fn clear_all(&self) {
         {
             self.entries.write().unwrap().clear();
+            *self.folders.write().unwrap() = vec!["Bookmarks".to_string()];
         }
         let _ = write_json_atomic(&self.path, &Vec::<BookmarkEntry>::new());
+        let _ = write_json_atomic(&self.folders_path, &vec!["Bookmarks".to_string()]);
     }
 
     /// Exports all bookmarks in standard Netscape Bookmark HTML format (Chrome / Safari / Firefox compatible).
@@ -854,11 +1170,21 @@ pub struct SavedSessionTab {
     pub pinned: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedSplitGroup {
+    pub tab_indices: Vec<usize>,
+    #[serde(default)]
+    pub ratios: Vec<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct SavedSession {
     pub tabs: Vec<SavedSessionTab>,
     pub active_index: usize,
+    #[serde(default)]
+    pub split_groups: Vec<SavedSplitGroup>,
 }
 
 pub fn session_file_path(data_dir: &Path) -> PathBuf {
@@ -874,7 +1200,12 @@ pub fn load_session(data_dir: &Path) -> Option<SavedSession> {
     Some(parsed)
 }
 
-pub fn save_session(data_dir: &Path, tabs: &[BrowserTab], active_tab_id: Option<&str>) {
+pub fn save_session(
+    data_dir: &Path,
+    tabs: &[BrowserTab],
+    active_tab_id: Option<&str>,
+    split_groups: &[SplitGroup],
+) {
     let saved_tabs: Vec<SavedSessionTab> = tabs
         .iter()
         .map(|t| SavedSessionTab {
@@ -887,17 +1218,131 @@ pub fn save_session(data_dir: &Path, tabs: &[BrowserTab], active_tab_id: Option<
     let active_index = active_tab_id
         .and_then(|aid| tabs.iter().position(|t| t.id == aid))
         .unwrap_or(0);
+    let saved_splits: Vec<SavedSplitGroup> = split_groups
+        .iter()
+        .filter_map(|g| {
+            let tab_indices: Vec<usize> = g
+                .tab_ids
+                .iter()
+                .filter_map(|id| tabs.iter().position(|t| &t.id == id))
+                .collect();
+            if tab_indices.len() < 2 {
+                return None;
+            }
+            Some(SavedSplitGroup {
+                tab_indices,
+                ratios: g.ratios.clone(),
+            })
+        })
+        .collect();
     let session = SavedSession {
         tabs: saved_tabs,
         active_index,
+        split_groups: saved_splits,
     };
     let _ = write_json_atomic(&session_file_path(data_dir), &session);
+}
+
+// ── Per-File PDF Viewer State (Last Page & Zoom) ─────────────────────────────
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PdfViewPref {
+    pub page: usize,
+    pub zoom: f64,
+    pub zoom_mode: String,
+    pub updated_at: u64,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct PdfViewPrefsFile {
+    entries: HashMap<String, PdfViewPref>,
+}
+
+pub struct PdfViewPrefsStore {
+    file_path: PathBuf,
+    entries: Mutex<HashMap<String, PdfViewPref>>,
+}
+
+impl PdfViewPrefsStore {
+    pub fn new(data_dir: &Path) -> Self {
+        let file_path = data_dir.join("pdf_view_state.json");
+        let loaded = std::fs::read_to_string(&file_path)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<PdfViewPrefsFile>(&raw).ok())
+            .map(|f| f.entries)
+            .unwrap_or_default();
+        Self {
+            file_path,
+            entries: Mutex::new(loaded),
+        }
+    }
+
+    pub fn canonical_key(raw_url_or_path: &str) -> Option<String> {
+        let trimmed = raw_url_or_path.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let base = trimmed.split('#').next().unwrap_or(trimmed).trim();
+        if base.is_empty() {
+            return None;
+        }
+        Some(base.to_string())
+    }
+
+    pub fn get(&self, key_source: &str) -> Option<PdfViewPref> {
+        let key = Self::canonical_key(key_source)?;
+        self.entries.lock().unwrap().get(&key).cloned()
+    }
+
+    pub fn set(&self, key_source: &str, page: usize, zoom: f64, zoom_mode: &str) {
+        let Some(key) = Self::canonical_key(key_source) else {
+            return;
+        };
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+        let pref = PdfViewPref {
+            page: page.max(1),
+            zoom: zoom.clamp(0.50, 3.00),
+            zoom_mode: zoom_mode.to_string(),
+            updated_at: now_ms,
+        };
+        let snapshot = {
+            let mut map = self.entries.lock().unwrap();
+            let unchanged = map.get(&key).is_some_and(|cur| {
+                cur.page == pref.page
+                    && (cur.zoom - pref.zoom).abs() < 0.005
+                    && cur.zoom_mode == pref.zoom_mode
+            });
+            if unchanged {
+                return;
+            }
+            map.insert(key, pref);
+            // Cap to 200 most recently viewed PDFs
+            if map.len() > 200 {
+                let mut pairs: Vec<(String, u64)> =
+                    map.iter().map(|(k, v)| (k.clone(), v.updated_at)).collect();
+                pairs.sort_by_key(|(_, ts)| *ts);
+                for (old_k, _) in pairs.into_iter().take(map.len() - 200) {
+                    map.remove(&old_k);
+                }
+            }
+            map.clone()
+        };
+        let _ = write_json_atomic(
+            &self.file_path,
+            &PdfViewPrefsFile { entries: snapshot },
+        );
+    }
 }
 
 struct PendingSessionWrite {
     data_dir: PathBuf,
     tabs: Vec<BrowserTab>,
     active_tab_id: Option<String>,
+    split_groups: Vec<SplitGroup>,
 }
 
 struct SessionWriter {
@@ -930,7 +1375,12 @@ impl SessionWriter {
                         guard = g;
                         if let Some(job) = guard.take() {
                             drop(guard);
-                            save_session(&job.data_dir, &job.tabs, job.active_tab_id.as_deref());
+                            save_session(
+                                &job.data_dir,
+                                &job.tabs,
+                                job.active_tab_id.as_deref(),
+                                &job.split_groups,
+                            );
                             guard = bg.pending.lock().unwrap();
                         }
                     }
@@ -940,7 +1390,12 @@ impl SessionWriter {
     }
 }
 
-pub fn schedule_save_session(data_dir: PathBuf, tabs: Vec<BrowserTab>, active_tab_id: Option<String>) {
+pub fn schedule_save_session(
+    data_dir: PathBuf,
+    tabs: Vec<BrowserTab>,
+    active_tab_id: Option<String>,
+    split_groups: Vec<SplitGroup>,
+) {
     let writer = SessionWriter::global();
     {
         let mut guard = writer.pending.lock().unwrap();
@@ -948,6 +1403,7 @@ pub fn schedule_save_session(data_dir: PathBuf, tabs: Vec<BrowserTab>, active_ta
             data_dir,
             tabs,
             active_tab_id,
+            split_groups,
         });
     }
     writer.cv.notify_one();
@@ -957,7 +1413,12 @@ pub fn flush_pending_session() {
     let writer = SessionWriter::global();
     let job = writer.pending.lock().unwrap().take();
     if let Some(job) = job {
-        save_session(&job.data_dir, &job.tabs, job.active_tab_id.as_deref());
+        save_session(
+            &job.data_dir,
+            &job.tabs,
+            job.active_tab_id.as_deref(),
+            &job.split_groups,
+        );
     }
 }
 
@@ -1263,11 +1724,20 @@ mod tests {
         let tabs = vec![
             BrowserTab::for_url("tab-1".to_string(), "https://example.com/"),
             BrowserTab::new_home("tab-2".to_string()),
+            BrowserTab::for_url("tab-3".to_string(), "https://rust-lang.org/"),
         ];
-        save_session(&dir, &tabs, Some("tab-1"));
+        let splits = vec![SplitGroup {
+            id: "split-1".to_string(),
+            tab_ids: vec!["tab-1".to_string(), "tab-3".to_string()],
+            ratios: vec![0.4, 0.6],
+        }];
+        save_session(&dir, &tabs, Some("tab-1"), &splits);
         let loaded = load_session(&dir).unwrap();
-        assert_eq!(loaded.tabs.len(), 2);
+        assert_eq!(loaded.tabs.len(), 3);
         assert_eq!(loaded.active_index, 0);
+        assert_eq!(loaded.split_groups.len(), 1);
+        assert_eq!(loaded.split_groups[0].tab_indices, vec![0, 2]);
+        assert_eq!(loaded.split_groups[0].ratios, vec![0.4, 0.6]);
 
         let perms = SitePermissionStore::new(&dir);
         perms.set("https://meet.example.com/room", "camera", "allow");
@@ -1315,6 +1785,80 @@ mod tests {
     }
 
     #[test]
+    fn bookmark_folders_create_rename_nested_move_and_delete() {
+        let dir = temp_dir("wb-bm-folders");
+        let store = BookmarkStore::new(&dir);
+        assert_eq!(store.list_folders(), vec!["Bookmarks".to_string()]);
+
+        assert_eq!(store.create_folder("Work / Design").unwrap(), "Work/Design");
+        assert!(store.list_folders().contains(&"Work".to_string()));
+        assert!(store.list_folders().contains(&"Work/Design".to_string()));
+
+        let b1 = store
+            .add("https://figma.com", Some("Figma"), None, Some("Work/Design"))
+            .unwrap();
+        assert_eq!(b1.folder, "Work/Design");
+        assert_eq!(
+            store.folder_for_url("https://figma.com").as_deref(),
+            Some("Work/Design")
+        );
+
+        let (renamed, count) = store.rename_folder("Work", "Studio").unwrap();
+        assert_eq!(renamed, "Studio");
+        assert_eq!(count, 1);
+        assert!(store.list_folders().contains(&"Studio/Design".to_string()));
+        assert!(!store.list_folders().contains(&"Work/Design".to_string()));
+
+        let moved = store.move_to_folder(&b1.id, "Reading").unwrap();
+        assert_eq!(moved.folder, "Reading");
+
+        // Deleting folder without deleting bookmarks moves entries back to Bookmarks
+        let affected = store.delete_folder("Reading", false).unwrap();
+        assert_eq!(affected, 1);
+        assert_eq!(store.list(None)[0].folder, "Bookmarks");
+
+        // Persistence round-trip keeps explicit empty folders
+        let reloaded = BookmarkStore::new(&dir);
+        assert!(reloaded.list_folders().contains(&"Studio/Design".to_string()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bookmarks_allow_same_url_in_multiple_folders() {
+        let dir = temp_dir("wb-bm-multi-folder");
+        let store = BookmarkStore::new(&dir);
+        let a = store
+            .add("https://en.wikipedia.org/wiki/Rust", Some("Rust"), None, Some("Bookmarks"))
+            .unwrap();
+        let b = store
+            .add("https://en.wikipedia.org/wiki/Rust", Some("Rust"), None, Some("Study/CS"))
+            .unwrap();
+        assert_ne!(a.id, b.id);
+        assert_eq!(store.list(None).len(), 2);
+        let folders = store.folders_for_url("https://en.wikipedia.org/wiki/Rust");
+        assert!(folders.contains(&"Bookmarks".to_string()));
+        assert!(folders.contains(&"Study/CS".to_string()));
+
+        // set_url_folders replaces the set cleanly and keeps titles in sync
+        let updated = store
+            .set_url_folders(
+                "https://en.wikipedia.org/wiki/Rust",
+                Some("Rust Lang"),
+                None,
+                &["Work".to_string(), "Study/CS".to_string()],
+            )
+            .unwrap();
+        assert_eq!(updated.len(), 2);
+        let next_folders = store.folders_for_url("https://en.wikipedia.org/wiki/Rust");
+        assert!(!next_folders.contains(&"Bookmarks".to_string()));
+        assert!(next_folders.contains(&"Work".to_string()));
+        assert!(next_folders.contains(&"Study/CS".to_string()));
+        assert!(store.list(None).iter().all(|e| e.title == "Rust Lang"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn site_zoom_store_persists_and_steps_cleanly() {
         let dir = temp_dir("wb-zoom-test");
         let store = SiteZoomStore::new(&dir);
@@ -1330,6 +1874,27 @@ mod tests {
 
         reloaded.set_for_url("https://docs.rs/", 1.0, 1.0);
         assert_eq!(reloaded.get_for_url("https://docs.rs/"), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pdf_view_prefs_store_persists_last_page_and_zoom_per_file() {
+        let dir = temp_dir("wb-pdf-prefs-test");
+        let store = PdfViewPrefsStore::new(&dir);
+        assert!(store.get("file:///tmp/report.pdf#page=1").is_none());
+        store.set("file:///tmp/report.pdf#page=1", 14, 1.5, "custom");
+        store.set("https://example.com/spec.pdf", 3, 1.0, "fit-width");
+
+        let reloaded = PdfViewPrefsStore::new(&dir);
+        let p1 = reloaded.get("file:///tmp/report.pdf").unwrap();
+        assert_eq!(p1.page, 14);
+        assert!((p1.zoom - 1.5).abs() < 1e-6);
+        assert_eq!(p1.zoom_mode, "custom");
+
+        let p2 = reloaded.get("https://example.com/spec.pdf#page=9").unwrap();
+        assert_eq!(p2.page, 3);
+        assert_eq!(p2.zoom_mode, "fit-width");
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

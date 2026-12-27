@@ -5,39 +5,47 @@
     ? (event, handler) => currentWebview.listen(event, handler)
     : window.__TAURI__.event.listen;
 
-  const backBtn = document.getElementById('aboutBackToSettingsBtn');
-  const toastEl = document.getElementById('aboutToast');
-  const versionBadge = document.getElementById('aboutVersionBadge');
-  const updateDot = document.getElementById('aboutUpdateDot');
-  const updateTitle = document.getElementById('aboutUpdateTitle');
-  const updateDesc = document.getElementById('aboutUpdateDesc');
-  const checkBtn = document.getElementById('aboutCheckBtn');
-  const installBtn = document.getElementById('aboutInstallBtn');
+  const versionLine = document.getElementById('aboutVersionLine');
+  const archBadge = document.getElementById('aboutArchBadge');
+  const copyBtn = document.getElementById('aboutCopyBtn');
+  const copyLabel = document.getElementById('aboutCopyLabel');
+  const statusBadge = document.getElementById('aboutStatusBadge');
+  const updateStatus = document.getElementById('aboutUpdateStatus');
+  const updateSub = document.getElementById('aboutUpdateSub');
+  const notesToggle = document.getElementById('aboutNotesToggle');
+  const pctPill = document.getElementById('aboutPctPill');
   const progressWrap = document.getElementById('aboutProgressWrap');
   const progressFill = document.getElementById('aboutProgressFill');
   const progressMeta = document.getElementById('aboutProgressMeta');
+  const actionBtn = document.getElementById('aboutActionBtn');
   const releaseNotesWrap = document.getElementById('aboutReleaseNotes');
   const releaseNotesBody = document.getElementById('aboutReleaseNotesBody');
-  const infoVersion = document.getElementById('aboutInfoVersion');
-  const infoArch = document.getElementById('aboutInfoArch');
-  const infoOs = document.getElementById('aboutInfoOs');
-  const infoEngine = document.getElementById('aboutInfoEngine');
-  const infoBundle = document.getElementById('aboutInfoBundle');
-  const infoDataDir = document.getElementById('aboutInfoDataDir');
+  const engineSpec = document.getElementById('aboutEngineSpec');
+  const osSpec = document.getElementById('aboutOsSpec');
   const revealDataBtn = document.getElementById('aboutRevealDataBtn');
 
   let currentSnap = null;
-  let toastTimer = null;
+  let notesOpen = false;
+  let copyTimer = null;
 
-  function showToast(text, isError = false) {
-    if (!toastEl) return;
-    clearTimeout(toastTimer);
-    toastEl.textContent = text;
-    toastEl.classList.toggle('is-error', isError);
-    toastEl.hidden = false;
-    toastTimer = setTimeout(() => {
-      toastEl.hidden = true;
-    }, 3200);
+  const STATUS_ICONS = {
+    up_to_date: `<svg width="14" height="14" viewBox="0 0 16 16" fill="none"><path d="M3.5 8.4L6.6 11.4L12.6 4.8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
+    checking: `<svg class="about-win-spin" width="14" height="14" viewBox="0 0 16 16" fill="none"><circle cx="8" cy="8" r="5.5" stroke="currentColor" stroke-opacity="0.24" stroke-width="1.7"/><path d="M13.5 8A5.5 5.5 0 0 0 8 2.5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>`,
+    available: `<svg width="14" height="14" viewBox="0 0 16 16" fill="none"><path d="M8 3.2V10.6M8 10.6L4.8 7.5M8 10.6L11.2 7.5M3.5 12.8H12.5" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
+    ready: `<svg width="14" height="14" viewBox="0 0 16 16" fill="none"><path d="M12.8 8A4.8 4.8 0 1 1 11.3 4.5M11.3 4.5V2.4M11.3 4.5H9.2" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
+    error: `<svg width="14" height="14" viewBox="0 0 16 16" fill="none"><path d="M8 4.8V8.6M8 11.3H8.01" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>`,
+    idle: `<svg width="14" height="14" viewBox="0 0 16 16" fill="none"><path d="M12.5 8A4.5 4.5 0 1 1 11 4.65M11 4.65V2.7M11 4.65H9.05" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
+  };
+
+  function iconForStatus(status) {
+    if (status === 'up_to_date') return STATUS_ICONS.up_to_date;
+    if (status === 'checking') return STATUS_ICONS.checking;
+    if (status === 'available' || status === 'downloading' || status === 'verifying') {
+      return STATUS_ICONS.available;
+    }
+    if (status === 'ready' || status === 'installing') return STATUS_ICONS.ready;
+    if (status === 'error') return STATUS_ICONS.error;
+    return STATUS_ICONS.idle;
   }
 
   function formatBytes(n) {
@@ -47,135 +55,256 @@
     return `${(num / (1024 * 1024)).toFixed(1)} MB`;
   }
 
-  function formatCheckedTime(iso) {
-    if (!iso) return '';
-    try {
-      const d = new Date(iso);
-      if (Number.isNaN(d.getTime())) return '';
-      return `Last checked ${d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
-    } catch {
-      return '';
+  function compactArch(raw) {
+    const s = String(raw || '');
+    if (s.toLowerCase().includes('apple silicon') || s.toLowerCase().includes('arm64')) {
+      return 'Apple Silicon';
     }
+    if (s.toLowerCase().includes('intel') || s.toLowerCase().includes('x86_64')) {
+      return 'Intel';
+    }
+    return s;
+  }
+
+  function formatRelativeTime(iso) {
+    if (!iso) return '';
+    const ts = Date.parse(iso);
+    if (!Number.isFinite(ts)) return '';
+    const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+    if (diffSec < 45) return 'Checked just now';
+    const diffMin = Math.floor(diffSec / 60);
+    if (diffMin < 60) return `Checked ${diffMin}m ago`;
+    const diffHr = Math.floor(diffMin / 60);
+    if (diffHr < 24) return `Checked ${diffHr}h ago`;
+    return `Checked ${Math.floor(diffHr / 24)}d ago`;
+  }
+
+  function buildCopySummary(snap) {
+    const ver = snap?.currentVersion || '0.1.2';
+    const arch = compactArch(snap?.arch);
+    const engine = snap?.webkitVersion ? `WebKit ${snap.webkitVersion}` : 'WebKit';
+    const os = snap?.osLabel || 'macOS';
+    return `Navigator ${ver}${arch ? ` (${arch})` : ''} · ${engine} · ${os}`;
   }
 
   function renderUpdater(snap) {
     if (!snap) return;
     currentSnap = snap;
-    const ver = snap.currentVersion || '0.1.0';
-    if (versionBadge) versionBadge.textContent = `Version ${ver}`;
-    if (infoVersion) infoVersion.textContent = ver;
-    if (infoArch) infoArch.textContent = snap.arch || '—';
-    if (infoOs) infoOs.textContent = snap.osLabel || 'macOS';
-    if (infoEngine) {
-      infoEngine.textContent = snap.webkitVersion
-        ? `WebKit (Safari ${snap.webkitVersion})`
-        : 'WebKit';
+
+    const ver = snap.currentVersion || '0.1.2';
+    const arch = compactArch(snap.arch);
+    if (versionLine) {
+      versionLine.textContent = `Version ${ver}`;
     }
-    if (infoBundle) {
-      infoBundle.textContent = snap.isBundledApp ? 'Packaged App (.app)' : 'Development Build';
+    if (archBadge) {
+      archBadge.textContent = arch;
+      archBadge.hidden = !arch;
     }
-    if (infoDataDir) infoDataDir.textContent = snap.dataDir || '—';
+    if (engineSpec) {
+      engineSpec.textContent = snap.webkitVersion ? `WebKit ${snap.webkitVersion}` : 'WebKit';
+    }
+    if (osSpec) {
+      osSpec.textContent = snap.osLabel || 'macOS';
+    }
 
     const status = snap.status || 'idle';
-    if (updateDot) {
-      updateDot.className = `about-update-dot status-${status}`;
+    if (statusBadge) {
+      statusBadge.className = `about-win-status-badge status-${status}`;
+      statusBadge.innerHTML = iconForStatus(status);
     }
 
-    const busy = status === 'checking' || status === 'downloading' || status === 'installing';
-    const hasUpdate = status === 'available';
-
-    if (checkBtn) {
-      checkBtn.hidden = hasUpdate || status === 'downloading' || status === 'installing';
-      checkBtn.disabled = busy;
-      checkBtn.textContent = status === 'checking' ? 'Checking…' : 'Check for Updates';
+    const notes = String(snap.releaseNotes || '').trim();
+    const hasNotes = Boolean(notes) && (status === 'available' || status === 'ready');
+    if (notesToggle) {
+      notesToggle.hidden = !hasNotes;
+      notesToggle.textContent = notesOpen ? 'Hide notes' : "What's new";
     }
-    if (installBtn) {
-      installBtn.hidden = !hasUpdate;
-      installBtn.disabled = busy || !snap.downloadUrl;
-      installBtn.textContent = snap.latestVersion
-        ? `Update to v${snap.latestVersion}`
-        : 'Download & Install';
+    if (releaseNotesWrap && releaseNotesBody) {
+      releaseNotesWrap.hidden = !(hasNotes && notesOpen);
+      if (hasNotes) releaseNotesBody.textContent = notes;
     }
 
+    const showProg = status === 'downloading' || status === 'verifying';
+    const pct = Math.round(Math.max(0, Math.min(1, Number(snap.progress) || 0)) * 100);
     if (progressWrap) {
-      const showProg = status === 'downloading' || status === 'installing';
       progressWrap.hidden = !showProg;
       if (showProg) {
-        const pct = Math.round(Math.max(0, Math.min(1, Number(snap.progress) || 0)) * 100);
-        if (progressFill) progressFill.style.width = `${status === 'installing' ? 100 : Math.max(4, pct)}%`;
+        if (progressFill) {
+          progressFill.style.width = `${status === 'verifying' ? 100 : Math.max(4, pct)}%`;
+        }
         if (progressMeta) {
-          if (status === 'installing') {
-            progressMeta.textContent = 'Installing update and relaunching Navigator…';
+          if (status === 'verifying') {
+            progressMeta.textContent = 'Verifying and staging application bundle…';
           } else if (snap.totalBytes) {
-            progressMeta.textContent = `Downloading… ${formatBytes(snap.downloadedBytes)} / ${formatBytes(snap.totalBytes)} (${pct}%)`;
+            progressMeta.textContent = `${formatBytes(snap.downloadedBytes)} of ${formatBytes(snap.totalBytes)}`;
           } else {
-            progressMeta.textContent = `Downloading… ${formatBytes(snap.downloadedBytes)}`;
+            progressMeta.textContent = `${formatBytes(snap.downloadedBytes)} downloaded`;
           }
         }
       }
     }
-
-    if (releaseNotesWrap && releaseNotesBody) {
-      const notes = String(snap.releaseNotes || '').trim();
-      releaseNotesWrap.hidden = !(hasUpdate && notes);
-      if (hasUpdate && notes) {
-        releaseNotesBody.textContent = notes;
+    if (pctPill) {
+      pctPill.hidden = !showProg;
+      if (showProg) {
+        pctPill.textContent = status === 'verifying' ? 'Verifying…' : `${pct}%`;
       }
     }
 
-    const checkedStr = formatCheckedTime(snap.lastCheckedAt);
-    if (status === 'available') {
-      if (updateTitle) updateTitle.textContent = `Navigator v${snap.latestVersion || ''} is available`;
-      if (updateDesc) {
-        updateDesc.textContent = snap.isBundledApp
-          ? 'Click Update to download, verify, and relaunch automatically.'
-          : 'A new version is available. Automatic installation runs inside the packaged Navigator app.';
+    if (actionBtn) {
+      actionBtn.classList.remove('is-primary', 'is-restart');
+      actionBtn.disabled = false;
+      actionBtn.hidden = false;
+    }
+
+    let titleText = 'Check for software updates';
+    let subText = 'Automatic checks run in the background';
+
+    if (status === 'checking') {
+      titleText = 'Checking for updates…';
+      subText = 'Contacting update server';
+      if (actionBtn) {
+        actionBtn.textContent = 'Checking…';
+        actionBtn.disabled = true;
+      }
+    } else if (status === 'available') {
+      titleText = snap.latestVersion
+        ? `Navigator ${snap.latestVersion} is available`
+        : 'A new update is available';
+      subText = !snap.isBundledApp
+        ? 'Dev build — in-app install requires packaged app'
+        : 'Ready to download in the background';
+      if (actionBtn) {
+        actionBtn.textContent = snap.latestVersion ? `Update` : 'Download';
+        actionBtn.classList.add('is-primary');
+        actionBtn.disabled = !snap.downloadUrl;
+      }
+    } else if (status === 'downloading') {
+      titleText = snap.latestVersion
+        ? `Downloading Navigator ${snap.latestVersion}…`
+        : 'Downloading update…';
+      subText = 'You can keep browsing while this finishes';
+      if (actionBtn) actionBtn.hidden = true;
+    } else if (status === 'verifying') {
+      titleText = 'Preparing update…';
+      subText = 'Checking integrity before restart';
+      if (actionBtn) actionBtn.hidden = true;
+    } else if (status === 'ready') {
+      titleText = snap.latestVersion
+        ? `Navigator ${snap.latestVersion} is ready`
+        : 'Update is ready to install';
+      subText = 'Restart Navigator to finish updating';
+      if (actionBtn) {
+        actionBtn.textContent = 'Restart to Update';
+        actionBtn.classList.add('is-restart');
+      }
+    } else if (status === 'installing') {
+      titleText = 'Restarting Navigator…';
+      subText = 'Applying update and relaunching';
+      if (actionBtn) {
+        actionBtn.textContent = 'Restarting…';
+        actionBtn.disabled = true;
+        actionBtn.classList.add('is-restart');
       }
     } else if (status === 'up_to_date') {
-      if (updateTitle) updateTitle.textContent = 'Navigator is up to date';
-      if (updateDesc) {
-        updateDesc.textContent = checkedStr
-          ? `You are on the latest version (${ver}). ${checkedStr}.`
-          : `You are on the latest version (${ver}).`;
+      titleText = 'Navigator is up to date';
+      subText = formatRelativeTime(snap.lastCheckedAt) || 'Running the latest release';
+      if (actionBtn) {
+        actionBtn.textContent = 'Check Again';
       }
-    } else if (status === 'checking') {
-      if (updateTitle) updateTitle.textContent = 'Checking for updates…';
-      if (updateDesc) updateDesc.textContent = 'Looking for the latest version of Navigator…';
-    } else if (status === 'downloading') {
-      if (updateTitle) updateTitle.textContent = `Downloading Navigator v${snap.latestVersion || ''}…`;
-      if (updateDesc) updateDesc.textContent = 'You can keep browsing while the update downloads.';
-    } else if (status === 'installing') {
-      if (updateTitle) updateTitle.textContent = 'Installing update…';
-      if (updateDesc) updateDesc.textContent = 'Navigator will restart automatically in a moment.';
     } else if (status === 'error') {
-      if (updateTitle) updateTitle.textContent = 'Unable to check for updates';
-      if (updateDesc) updateDesc.textContent = snap.error || 'Could not reach the update server.';
-    } else {
-      if (updateTitle) updateTitle.textContent = 'Check for updates';
-      if (updateDesc) {
-        updateDesc.textContent = 'Keep Navigator up to date with the latest features and fixes.';
+      titleText = 'Update check failed';
+      subText = snap.error || 'Unable to reach update server';
+      if (actionBtn) {
+        actionBtn.textContent = 'Try Again';
       }
+    } else {
+      if (actionBtn) {
+        actionBtn.textContent = 'Check for Updates';
+      }
+    }
+
+    if (updateStatus) updateStatus.textContent = titleText;
+    if (updateSub) {
+      updateSub.textContent = subText;
+      updateSub.title = subText;
     }
   }
 
-  backBtn?.addEventListener('click', () => {
-    void invoke('chrome_open_internal_page', { page: 'settings' }).catch(() => {});
+  async function copyVersionInfo() {
+    const text = buildCopySummary(currentSnap);
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+      } else {
+        throw new Error('Clipboard unavailable');
+      }
+    } catch {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      ta.remove();
+    }
+    if (copyBtn && copyLabel) {
+      copyBtn.classList.add('is-copied');
+      copyLabel.textContent = 'Copied';
+      if (copyTimer) clearTimeout(copyTimer);
+      copyTimer = setTimeout(() => {
+        copyBtn.classList.remove('is-copied');
+        copyLabel.textContent = 'Copy Info';
+      }, 1500);
+    }
+  }
+
+  copyBtn?.addEventListener('click', () => {
+    void copyVersionInfo();
   });
 
-  checkBtn?.addEventListener('click', () => {
+  actionBtn?.addEventListener('click', () => {
+    const status = currentSnap?.status || 'idle';
+    if (status === 'ready') {
+      void invoke('chrome_apply_update')
+        .then(renderUpdater)
+        .catch(err => {
+          if (updateSub) updateSub.textContent = String(err);
+        });
+      return;
+    }
+    if (status === 'available') {
+      void invoke('chrome_install_update')
+        .then(renderUpdater)
+        .catch(err => {
+          if (updateSub) updateSub.textContent = String(err);
+        });
+      return;
+    }
     void invoke('chrome_check_for_updates')
       .then(renderUpdater)
-      .catch(err => showToast(String(err), true));
+      .catch(err => {
+        if (updateSub) updateSub.textContent = String(err);
+      });
   });
 
-  installBtn?.addEventListener('click', () => {
-    void invoke('chrome_install_update')
-      .then(renderUpdater)
-      .catch(err => showToast(String(err), true));
+  notesToggle?.addEventListener('click', () => {
+    notesOpen = !notesOpen;
+    if (currentSnap) renderUpdater(currentSnap);
   });
 
   revealDataBtn?.addEventListener('click', () => {
-    void invoke('chrome_reveal_data_folder').catch(err => showToast(String(err), true));
+    void invoke('chrome_reveal_data_folder').catch(() => {});
+  });
+
+  window.addEventListener('keydown', e => {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      const curWin = window.__TAURI__.window?.getCurrentWindow?.();
+      if (curWin?.hide) {
+        void curWin.hide().catch(() => {});
+      }
+    }
   });
 
   void listen('updater-state-changed', event => renderUpdater(event.payload));
