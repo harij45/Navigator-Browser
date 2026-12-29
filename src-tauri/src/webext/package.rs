@@ -807,6 +807,9 @@ fn finalize_unpacked_extension_dir(
         has_options_page,
         pinned: false,
         allowed_in_private: false,
+        host_access_mode: "all_sites".to_string(),
+        allowed_hosts: Vec::new(),
+        custom_shortcuts: std::collections::HashMap::new(),
         normalized_notes,
     })
 }
@@ -1173,6 +1176,212 @@ pub fn remove_web_extension_package(data_dir: &Path, stored_rel: &str) {
                 let _ = std::fs::remove_dir_all(unpacked);
             }
         }
+    }
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtensionUpdateCandidate {
+    pub id: String,
+    pub store_source: String,
+    pub store_id: String,
+    pub current_version: String,
+    pub latest_version: String,
+    pub download_url: String,
+}
+
+pub fn is_newer_extension_version(current: &str, candidate: &str) -> bool {
+    let parse = |s: &str| -> Vec<u64> {
+        s.trim()
+            .trim_start_matches(['v', 'V'])
+            .split('.')
+            .map(|p| {
+                let digits: String = p.chars().take_while(|c| c.is_ascii_digit()).collect();
+                digits.parse::<u64>().unwrap_or(0)
+            })
+            .collect()
+    };
+    let c = parse(current);
+    let l = parse(candidate);
+    let max_len = c.len().max(l.len());
+    for i in 0..max_len {
+        let cv = c.get(i).copied().unwrap_or(0);
+        let lv = l.get(i).copied().unwrap_or(0);
+        if lv > cv {
+            return true;
+        }
+        if lv < cv {
+            return false;
+        }
+    }
+    false
+}
+
+fn extract_xml_attr(tag: &str, attr: &str) -> Option<String> {
+    let needle = format!("{attr}=\"");
+    let start = tag.find(&needle)? + needle.len();
+    let rest = &tag[start..];
+    let end = rest.find('"')?;
+    Some(
+        rest[..end]
+            .replace("&amp;", "&")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&quot;", "\""),
+    )
+}
+
+pub fn parse_chrome_updatecheck_xml(xml: &str) -> Option<(String, String)> {
+    let idx = xml.find("<updatecheck")?;
+    let rest = &xml[idx..];
+    let end = rest.find('>')?;
+    let tag = &rest[..=end];
+    let status = extract_xml_attr(tag, "status").unwrap_or_default();
+    if status != "ok" {
+        return None;
+    }
+    let version = extract_xml_attr(tag, "version")?;
+    let codebase = extract_xml_attr(tag, "codebase")?;
+    if version.trim().is_empty() || !codebase.starts_with("https://") {
+        return None;
+    }
+    Some((version, codebase))
+}
+
+pub async fn check_extension_update(
+    ext: &WebExtensionRecord,
+) -> Option<ExtensionUpdateCandidate> {
+    let store_id = ext.store_id.trim();
+    if store_id.is_empty() {
+        return None;
+    }
+    let client = reqwest::Client::builder()
+        .user_agent("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36")
+        .timeout(std::time::Duration::from_secs(15))
+        .build()
+        .ok()?;
+
+    if ext.store_source == "firefox" {
+        let api_url = format!("https://addons.mozilla.org/api/v5/addons/addon/{store_id}/");
+        let resp = client.get(&api_url).send().await.ok()?;
+        if !resp.status().is_success() {
+            return None;
+        }
+        let val: serde_json::Value = resp.json().await.ok()?;
+        let latest = val
+            .get("current_version")
+            .and_then(|v| v.get("version"))
+            .and_then(|v| v.as_str())?
+            .trim()
+            .to_string();
+        let dl_url = val
+            .get("current_version")
+            .and_then(|v| v.get("file"))
+            .and_then(|v| v.get("url"))
+            .and_then(|v| v.as_str())?
+            .trim()
+            .to_string();
+        if !dl_url.starts_with("https://") || !is_newer_extension_version(&ext.version, &latest) {
+            return None;
+        }
+        return Some(ExtensionUpdateCandidate {
+            id: ext.id.clone(),
+            store_source: ext.store_source.clone(),
+            store_id: store_id.to_string(),
+            current_version: ext.version.clone(),
+            latest_version: latest,
+            download_url: dl_url,
+        });
+    }
+
+    if ext.store_source == "chrome" && store_id.len() == 32 {
+        let check_url = format!(
+            "https://clients2.google.com/service/update2/crx?response=updatecheck&prodversion=134.0.6998.166&acceptformat=crx2,crx3&x=id%3D{store_id}%26uc"
+        );
+        let resp = client.get(&check_url).send().await.ok()?;
+        if !resp.status().is_success() {
+            return None;
+        }
+        let body = resp.text().await.ok()?;
+        let (latest, dl_url) = parse_chrome_updatecheck_xml(&body)?;
+        if !is_newer_extension_version(&ext.version, &latest) {
+            return None;
+        }
+        return Some(ExtensionUpdateCandidate {
+            id: ext.id.clone(),
+            store_source: ext.store_source.clone(),
+            store_id: store_id.to_string(),
+            current_version: ext.version.clone(),
+            latest_version: latest,
+            download_url: dl_url,
+        });
+    }
+
+    None
+}
+
+pub async fn upgrade_installed_extension_in_place(
+    data_dir: PathBuf,
+    existing: WebExtensionRecord,
+    download_url: String,
+) -> Result<WebExtensionRecord, String> {
+    let client = reqwest::Client::builder()
+        .user_agent("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36")
+        .redirect(reqwest::redirect::Policy::limited(10))
+        .timeout(std::time::Duration::from_secs(45))
+        .build()
+        .map_err(|e| format!("HTTP client error: {e}"))?;
+
+    let bytes = fetch_bytes_checked(&client, &download_url).await?;
+    let existing_clone = existing.clone();
+    let data_dir_c = data_dir.clone();
+    let mut updated = tokio::task::spawn_blocking(move || {
+        install_web_extension_bytes(
+            &data_dir_c,
+            &bytes,
+            &existing_clone.name,
+            &existing_clone.store_source,
+            &existing_clone.store_id,
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+
+    // Preserve user identity and preferences across the in-place upgrade.
+    updated.id = existing.id;
+    updated.enabled = existing.enabled;
+    updated.pinned = existing.pinned;
+    updated.allowed_in_private = existing.allowed_in_private;
+    updated.host_access_mode = existing.host_access_mode;
+    updated.allowed_hosts = existing.allowed_hosts;
+    updated.custom_shortcuts = existing.custom_shortcuts;
+    Ok(updated)
+}
+
+#[cfg(test)]
+mod update_tests {
+    use super::*;
+
+    #[test]
+    fn extension_version_comparison_handles_multi_segment() {
+        assert!(is_newer_extension_version("1.2.3", "1.2.4"));
+        assert!(is_newer_extension_version("1.2.3", "1.2.3.1"));
+        assert!(is_newer_extension_version("1.9.0", "1.10.0"));
+        assert!(!is_newer_extension_version("2.0.0", "1.99.99"));
+        assert!(!is_newer_extension_version("1.2.3", "1.2.3"));
+    }
+
+    #[test]
+    fn parses_chrome_updatecheck_xml_response() {
+        let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<gupdate protocol="2.0"><app appid="abcd"><updatecheck codebase="https://clients2.googleusercontent.com/crx/blobs/test.crx?a=1&amp;b=2" status="ok" version="2.4.1"/></app></gupdate>"#;
+        let parsed = parse_chrome_updatecheck_xml(xml).unwrap();
+        assert_eq!(parsed.0, "2.4.1");
+        assert_eq!(
+            parsed.1,
+            "https://clients2.googleusercontent.com/crx/blobs/test.crx?a=1&b=2"
+        );
+        assert!(parse_chrome_updatecheck_xml(r#"<updatecheck status="noupdate"/>"#).is_none());
     }
 }
 

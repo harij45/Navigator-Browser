@@ -43,6 +43,94 @@ fn core_data_time_to_rfc3339(secs_since_2001: f64) -> String {
         .to_rfc3339()
 }
 
+fn firefox_time_to_rfc3339(micros_since_unix: i64) -> String {
+    let unix_secs = micros_since_unix / 1_000_000;
+    chrono::DateTime::from_timestamp(unix_secs, 0)
+        .unwrap_or_else(chrono::Utc::now)
+        .to_rfc3339()
+}
+
+pub fn parse_firefox_default_profile_path(ini: &str, firefox_dir: &Path) -> Option<PathBuf> {
+    // Prefer `[Install...]` Default= entry, else first section with Default=1, else first Path=
+    let mut section = String::new();
+    let mut install_default: Option<String> = None;
+    let mut cur_path: Option<String> = None;
+    let mut cur_rel = true;
+    let mut cur_is_default = false;
+    let mut flagged_default: Option<(String, bool)> = None;
+    let mut first_profile: Option<(String, bool)> = None;
+
+    let flush = |cur_path: &mut Option<String>,
+                 cur_rel: &mut bool,
+                 cur_is_default: &mut bool,
+                 flagged_default: &mut Option<(String, bool)>,
+                 first_profile: &mut Option<(String, bool)>| {
+        if let Some(p) = cur_path.take() {
+            if *cur_is_default && flagged_default.is_none() {
+                *flagged_default = Some((p.clone(), *cur_rel));
+            }
+            if first_profile.is_none() {
+                *first_profile = Some((p, *cur_rel));
+            }
+        }
+        *cur_rel = true;
+        *cur_is_default = false;
+    };
+
+    for raw in ini.lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
+            continue;
+        }
+        if line.starts_with('[') && line.ends_with(']') {
+            if section.starts_with("Profile") {
+                flush(&mut cur_path, &mut cur_rel, &mut cur_is_default, &mut flagged_default, &mut first_profile);
+            }
+            section = line[1..line.len() - 1].trim().to_string();
+            continue;
+        }
+        let Some((k, v)) = line.split_once('=') else {
+            continue;
+        };
+        let key = k.trim();
+        let val = v.trim();
+        if section.starts_with("Install") && key == "Default" && !val.is_empty() {
+            install_default = Some(val.to_string());
+        } else if section.starts_with("Profile") {
+            match key {
+                "Path" if !val.is_empty() => cur_path = Some(val.to_string()),
+                "IsRelative" => cur_rel = val != "0",
+                "Default" => cur_is_default = val == "1",
+                _ => {}
+            }
+        }
+    }
+    if section.starts_with("Profile") {
+        flush(&mut cur_path, &mut cur_rel, &mut cur_is_default, &mut flagged_default, &mut first_profile);
+    }
+
+    if let Some(p) = install_default {
+        return Some(firefox_dir.join(p));
+    }
+    if let Some((p, is_rel)) = flagged_default.or(first_profile) {
+        return Some(if is_rel {
+            firefox_dir.join(p)
+        } else {
+            PathBuf::from(p)
+        });
+    }
+    None
+}
+
+fn find_firefox_places_db() -> Option<PathBuf> {
+    let home = home_dir()?;
+    let ff_dir = home.join("Library/Application Support/Firefox");
+    let ini_path = ff_dir.join("profiles.ini");
+    let ini = std::fs::read_to_string(&ini_path).ok()?;
+    let profile_dir = parse_firefox_default_profile_path(&ini, &ff_dir)?;
+    Some(profile_dir.join("places.sqlite"))
+}
+
 fn browser_paths(id: &str) -> Option<(&'static str, PathBuf, PathBuf)> {
     let home = home_dir()?;
     match id {
@@ -62,6 +150,14 @@ fn browser_paths(id: &str) -> Option<(&'static str, PathBuf, PathBuf)> {
             let base = home.join("Library/Application Support/Arc/User Data/Default");
             Some(("Arc", base.join("Bookmarks"), base.join("History")))
         }
+        "edge" => {
+            let base = home.join("Library/Application Support/Microsoft Edge/Default");
+            Some(("Microsoft Edge", base.join("Bookmarks"), base.join("History")))
+        }
+        "firefox" => {
+            let places = find_firefox_places_db()?;
+            Some(("Firefox", places.clone(), places))
+        }
         _ => None,
     }
 }
@@ -76,7 +172,7 @@ fn file_is_readable(path: &Path) -> (bool, bool) {
 
 pub fn detect_importable_browsers() -> Vec<DetectedBrowser> {
     let mut out = Vec::new();
-    for id in ["safari", "chrome", "brave", "arc"] {
+    for id in ["safari", "chrome", "brave", "arc", "edge", "firefox"] {
         let Some((name, bm_path, hist_path)) = browser_paths(id) else {
             continue;
         };
@@ -279,6 +375,81 @@ fn read_safari_history(db_path: &Path) -> Result<Vec<(String, String, u32, Strin
     Ok(out)
 }
 
+fn read_firefox_bookmarks(db_path: &Path, default_folder: &str) -> Result<Vec<(String, String, String)>, String> {
+    let tmp = copy_sqlite_temp(db_path)?;
+    let query = "SELECT p.url, COALESCE(b.title, '') AS title, COALESCE(parent.title, '') AS folder \
+                 FROM moz_bookmarks b \
+                 JOIN moz_places p ON p.id = b.fk \
+                 LEFT JOIN moz_bookmarks parent ON parent.id = b.parent \
+                 WHERE b.type = 1 AND (p.url LIKE 'http://%' OR p.url LIKE 'https://%');";
+    let output = Command::new("/usr/bin/sqlite3")
+        .args(["-readonly", "-json"])
+        .arg(&tmp)
+        .arg(query)
+        .output();
+    cleanup_sqlite_temp(&tmp);
+    let output = output.map_err(|e| format!("Failed to run sqlite3: {e}"))?;
+    if !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
+    }
+    let rows: Vec<Value> = serde_json::from_slice(&output.stdout).unwrap_or_default();
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        let Some(url) = row.get("url").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let title = row.get("title").and_then(|v| v.as_str()).unwrap_or("");
+        let folder_raw = row.get("folder").and_then(|v| v.as_str()).unwrap_or("").trim();
+        let folder = if folder_raw.is_empty()
+            || matches!(folder_raw, "toolbar" | "menu" | "unfiled" | "mobile")
+        {
+            default_folder
+        } else {
+            folder_raw
+        };
+        out.push((url.to_string(), title.to_string(), folder.to_string()));
+    }
+    Ok(out)
+}
+
+fn read_firefox_history(db_path: &Path) -> Result<Vec<(String, String, u32, String)>, String> {
+    let tmp = copy_sqlite_temp(db_path)?;
+    let query = "SELECT url, COALESCE(title, '') AS title, visit_count, last_visit_date \
+                 FROM moz_places \
+                 WHERE hidden = 0 AND last_visit_date IS NOT NULL \
+                 AND (url LIKE 'http://%' OR url LIKE 'https://%') \
+                 ORDER BY last_visit_date DESC LIMIT 2000;";
+    let output = Command::new("/usr/bin/sqlite3")
+        .args(["-readonly", "-json"])
+        .arg(&tmp)
+        .arg(query)
+        .output();
+    cleanup_sqlite_temp(&tmp);
+    let output = output.map_err(|e| format!("Failed to run sqlite3: {e}"))?;
+    if !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
+    }
+    let rows: Vec<Value> = serde_json::from_slice(&output.stdout).unwrap_or_default();
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        let Some(url) = row.get("url").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let title = row.get("title").and_then(|v| v.as_str()).unwrap_or("");
+        let visits = row
+            .get("visit_count")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(1) as u32;
+        let ts = row
+            .get("last_visit_date")
+            .and_then(|v| v.as_i64())
+            .map(firefox_time_to_rfc3339)
+            .unwrap_or_else(|| chrono::Utc::now().to_rfc3339());
+        out.push((url.to_string(), title.to_string(), visits, ts));
+    }
+    Ok(out)
+}
+
 pub fn import_browser_data(
     state: &AppState,
     browser_id: &str,
@@ -314,6 +485,14 @@ pub fn import_browser_data(
                 }
                 Err(e) => warnings.push(format!("plutil failed: {e}")),
             }
+        } else if browser_id == "firefox" {
+            match read_firefox_bookmarks(&bm_path, &folder) {
+                Ok(entries) => {
+                    let (added, _) = state.bookmarks.import_entries(entries);
+                    bookmarks_imported = added;
+                }
+                Err(e) => warnings.push(format!("Could not read Firefox bookmarks: {e}")),
+            }
         } else {
             match std::fs::read_to_string(&bm_path) {
                 Ok(raw) => {
@@ -329,6 +508,8 @@ pub fn import_browser_data(
     if do_history && hist_path.exists() {
         let res = if browser_id == "safari" {
             read_safari_history(&hist_path)
+        } else if browser_id == "firefox" {
+            read_firefox_history(&hist_path)
         } else {
             read_chromium_history(&hist_path)
         };
@@ -420,5 +601,27 @@ mod tests {
         assert!(chrome_time_to_rfc3339(chrome_ts).starts_with("2024-01-01T00:00:00"));
         let core_ts = (1_704_067_200i64 - 978_307_200i64) as f64;
         assert!(core_data_time_to_rfc3339(core_ts).starts_with("2024-01-01T00:00:00"));
+        let ff_ts = 1_704_067_200i64 * 1_000_000i64;
+        assert!(firefox_time_to_rfc3339(ff_ts).starts_with("2024-01-01T00:00:00"));
+    }
+
+    #[test]
+    fn parses_firefox_profiles_ini_prefers_install_default() {
+        let ini = r#"
+[Install2656FF1E876E9973]
+Default=Profiles/abc123.default-release
+Locked=1
+
+[Profile0]
+Name=default
+IsRelative=1
+Path=Profiles/old.default
+Default=1
+"#;
+        let base = PathBuf::from("/Users/test/Library/Application Support/Firefox");
+        assert_eq!(
+            parse_firefox_default_profile_path(ini, &base),
+            Some(base.join("Profiles/abc123.default-release"))
+        );
     }
 }

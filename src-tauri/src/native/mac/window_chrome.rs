@@ -13,8 +13,8 @@ use objc2_app_kit::{
     NSWindowWillEnterFullScreenNotification, NSWindowWillExitFullScreenNotification,
 };
 use objc2_foundation::{
-    NSArray, NSNotification, NSNotificationCenter, NSNumber, NSOperationQueue, NSPoint, NSRect,
-    NSSize, NSString, NSURL,
+    NSArray, NSNotification, NSNotificationCenter, NSNumber, NSObjectProtocol, NSOperationQueue,
+    NSPoint, NSRect, NSSize, NSString, NSURL,
 };
 use objc2_quartz_core::{
     kCACornerCurveContinuous, kCAFillModeBackwards, CABasicAnimation, CALayer, CAMediaTiming,
@@ -355,11 +355,24 @@ unsafe fn card_border_color_for_view(view_ref: &NSView, border_alpha: f64) -> Re
     }
 }
 
+unsafe fn is_ns_view_in_webkit_fullscreen(view_ref: &NSView) -> bool {
+    if view_ref.respondsToSelector(sel!(fullscreenState)) {
+        let st: isize = msg_send![view_ref, fullscreenState];
+        return st != 0;
+    }
+    false
+}
+
 pub(super) unsafe fn style_ns_view_card_on_main(
     view_ref: &NSView,
     corner_radius: f64,
     border_alpha: f64,
 ) {
+    let (corner_radius, border_alpha) = if is_ns_view_in_webkit_fullscreen(view_ref) {
+        (0.0, 0.0)
+    } else {
+        (corner_radius, border_alpha)
+    };
     view_ref.setWantsLayer(true);
     let Some(layer) = view_ref.layer() else {
         return;
@@ -404,6 +417,11 @@ pub fn animate_webview_card_appearance(
             return;
         }
         let view_ref = &*ns_view;
+        let (corner_radius, border_alpha) = if is_ns_view_in_webkit_fullscreen(view_ref) {
+            (0.0, 0.0)
+        } else {
+            (corner_radius, border_alpha)
+        };
         view_ref.setWantsLayer(true);
         let Some(layer) = view_ref.layer() else {
             return;
@@ -453,6 +471,11 @@ pub fn set_webview_border_alpha(webview: &tauri::Webview, border_alpha: f64) {
             return;
         }
         let view_ref = &*ns_view;
+        let border_alpha = if is_ns_view_in_webkit_fullscreen(view_ref) {
+            0.0
+        } else {
+            border_alpha
+        };
         let Some(layer) = view_ref.layer() else {
             return;
         };
@@ -468,6 +491,77 @@ pub fn set_webview_border_alpha(webview: &tauri::Webview, border_alpha: f64) {
     });
 }
 
+unsafe extern "C" fn compare_subviews_by_rank(
+    a: *const NSView,
+    b: *const NSView,
+    ctx: *mut std::ffi::c_void,
+) -> isize {
+    let ranks = &*(ctx as *const Vec<(usize, usize)>);
+    let ra = ranks
+        .iter()
+        .find(|(ptr, _)| *ptr == a as usize)
+        .map(|(_, r)| *r)
+        .unwrap_or(usize::MAX / 2);
+    let rb = ranks
+        .iter()
+        .find(|(ptr, _)| *ptr == b as usize)
+        .map(|(_, r)| *r)
+        .unwrap_or(usize::MAX / 2);
+    match ra.cmp(&rb) {
+        std::cmp::Ordering::Less => -1,    // NSOrderedAscending
+        std::cmp::Ordering::Equal => 0,    // NSOrderedSame
+        std::cmp::Ordering::Greater => 1,  // NSOrderedDescending
+    }
+}
+
+/// Reorders `view_ref` to the front or back of `superview` **in place** using
+/// `sortSubviewsUsingFunction:context:` so AppKit never detaches the `WKWebView`
+/// from its `NSWindow` (calling `addSubview:` on an existing subview triggers
+/// `viewDidMoveToWindow` with `nil`, which causes WebKit to pause playing videos).
+unsafe fn reorder_subview_in_place(superview: &NSView, target: *const NSView, to_front: bool) {
+    let subviews = superview.subviews();
+    let count = subviews.count();
+    if count <= 1 {
+        return;
+    }
+    let already_there = if to_front {
+        subviews
+            .lastObject()
+            .map(|last| std::ptr::eq(&*last as *const NSView, target))
+            .unwrap_or(false)
+    } else {
+        subviews
+            .firstObject()
+            .map(|first| std::ptr::eq(&*first as *const NSView, target))
+            .unwrap_or(false)
+    };
+    if already_there {
+        return;
+    }
+    let mut ranks: Vec<(usize, usize)> = Vec::with_capacity(count);
+    for i in 0..count {
+        let sub = subviews.objectAtIndex(i);
+        let ptr = &*sub as *const NSView as usize;
+        let rank = if ptr == target as usize {
+            if to_front {
+                usize::MAX
+            } else {
+                0
+            }
+        } else {
+            i + 1
+        };
+        ranks.push((ptr, rank));
+    }
+    let cmp: unsafe extern "C" fn(*const NSView, *const NSView, *mut std::ffi::c_void) -> isize =
+        compare_subviews_by_rank;
+    let _: () = msg_send![
+        superview,
+        sortSubviewsUsingFunction: cmp,
+        context: (&ranks as *const Vec<(usize, usize)> as *mut std::ffi::c_void)
+    ];
+}
+
 pub fn bring_webview_to_front(webview: &tauri::Webview) {
     let _ = webview.with_webview(move |pv| unsafe {
         let ns_view = pv.inner() as *const NSView;
@@ -476,14 +570,7 @@ pub fn bring_webview_to_front(webview: &tauri::Webview) {
         }
         let view_ref = &*ns_view;
         if let Some(superview) = view_ref.superview() {
-            let subviews = superview.subviews();
-            let already_front = subviews
-                .lastObject()
-                .map(|last| std::ptr::eq(&*last as *const NSView, ns_view))
-                .unwrap_or(false);
-            if !already_front {
-                let _: () = msg_send![&superview, addSubview: view_ref];
-            }
+            reorder_subview_in_place(&superview, ns_view, true);
         }
     });
 }
@@ -496,20 +583,7 @@ pub fn send_webview_to_back(webview: &tauri::Webview) {
         }
         let view_ref = &*ns_view;
         if let Some(superview) = view_ref.superview() {
-            let subviews = superview.subviews();
-            let already_back = subviews
-                .firstObject()
-                .map(|first| std::ptr::eq(&*first as *const NSView, ns_view))
-                .unwrap_or(false);
-            if !already_back {
-                // NSWindowOrderingMode::Below (-1) with nil relativeTo places the view at index 0.
-                let _: () = msg_send![
-                    &superview,
-                    addSubview: view_ref,
-                    positioned: -1isize,
-                    relativeTo: std::ptr::null::<NSView>()
-                ];
-            }
+            reorder_subview_in_place(&superview, ns_view, false);
         }
     });
 }
@@ -1028,6 +1102,87 @@ pub fn pick_import_bookmarks_html_native(
             }
             let modal = panel.runModal();
             if modal == 1 {
+                panel
+                    .URL()
+                    .and_then(|u| u.path())
+                    .map(|p| PathBuf::from(p.to_string()))
+            } else {
+                None
+            }
+        });
+        if let Some(sender) = tx_cell.lock().unwrap().take() {
+            let _ = sender.send(res);
+        }
+    });
+    if scheduled.is_err() {
+        if let Some(sender) = tx_fallback.lock().unwrap().take() {
+            let _ = sender.send(None);
+        }
+    }
+    rx
+}
+
+pub fn pick_import_csv_native(
+    app: &tauri::AppHandle,
+) -> tokio::sync::oneshot::Receiver<Option<PathBuf>> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let tx_cell = Arc::new(Mutex::new(Some(tx)));
+    let tx_fallback = tx_cell.clone();
+    let scheduled = app.run_on_main_thread(move || {
+        let res = MainThreadMarker::new().and_then(|mtm| {
+            let panel = NSOpenPanel::openPanel(mtm);
+            panel.setCanChooseFiles(true);
+            panel.setCanChooseDirectories(false);
+            panel.setCanCreateDirectories(false);
+            panel.setAllowsMultipleSelection(false);
+            panel.setTitle(Some(&NSString::from_str("Import Passwords CSV")));
+            panel.setPrompt(Some(&NSString::from_str("Import")));
+            #[allow(deprecated)]
+            {
+                let exts = NSArray::from_slice(&[&*NSString::from_str("csv")]);
+                panel.setAllowedFileTypes(Some(&exts));
+            }
+            if panel.runModal() == 1 {
+                panel
+                    .URL()
+                    .and_then(|u| u.path())
+                    .map(|p| PathBuf::from(p.to_string()))
+            } else {
+                None
+            }
+        });
+        if let Some(sender) = tx_cell.lock().unwrap().take() {
+            let _ = sender.send(res);
+        }
+    });
+    if scheduled.is_err() {
+        if let Some(sender) = tx_fallback.lock().unwrap().take() {
+            let _ = sender.send(None);
+        }
+    }
+    rx
+}
+
+pub fn pick_export_csv_native(
+    app: &tauri::AppHandle,
+    default_name: String,
+) -> tokio::sync::oneshot::Receiver<Option<PathBuf>> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let tx_cell = Arc::new(Mutex::new(Some(tx)));
+    let tx_fallback = tx_cell.clone();
+    let scheduled = app.run_on_main_thread(move || {
+        let res = MainThreadMarker::new().and_then(|mtm| {
+            let panel = NSSavePanel::savePanel(mtm);
+            panel.setCanCreateDirectories(true);
+            panel.setTitle(Some(&NSString::from_str("Export Passwords CSV")));
+            panel.setPrompt(Some(&NSString::from_str("Export")));
+            panel.setNameFieldStringValue(&NSString::from_str(&default_name));
+            #[allow(deprecated)]
+            {
+                let exts = NSArray::from_slice(&[&*NSString::from_str("csv")]);
+                panel.setAllowedFileTypes(Some(&exts));
+            }
+            if panel.runModal() == 1 {
                 panel
                     .URL()
                     .and_then(|u| u.path())
@@ -1621,6 +1776,11 @@ pub fn animate_webview_border_alpha_native(
             return;
         }
         let view_ref = &*ns_view;
+        let border_alpha = if is_ns_view_in_webkit_fullscreen(view_ref) {
+            0.0
+        } else {
+            border_alpha
+        };
         view_ref.setWantsLayer(true);
         let Some(layer) = view_ref.layer() else {
             return;

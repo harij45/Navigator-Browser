@@ -1,4 +1,4 @@
-use super::{ExtensionDiagnosticEntry, MenuExtensionItem};
+use super::{ExtensionCommandInfo, ExtensionDiagnosticEntry, MenuExtensionItem};
 use crate::native::WebExtensionRuntimeStatus;
 use crate::settings::WebExtensionRecord;
 use crate::state::AppState;
@@ -91,6 +91,19 @@ pub fn get_extension_diagnostics_native(
     _ext_id: Option<&str>,
 ) -> HashMap<String, Vec<ExtensionDiagnosticEntry>> {
     HashMap::new()
+}
+
+pub fn list_extension_commands_native(_app: &AppHandle, _ext_id: &str) -> Vec<ExtensionCommandInfo> {
+    Vec::new()
+}
+
+pub fn set_extension_command_shortcut_native(
+    _app: &AppHandle,
+    _ext_id: &str,
+    _command_id: &str,
+    _shortcut: &str,
+) -> Result<(), String> {
+    Err("Web extensions are only supported on macOS 15.4+.".to_string())
 }
 
 pub fn clear_extension_diagnostics_native(_ext_id: &str) {}

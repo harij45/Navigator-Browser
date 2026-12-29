@@ -1027,9 +1027,9 @@
 }
 
 .tab-search-row-icon {
-  width: 18px;
-  height: 18px;
-  border-radius: 4px;
+  width: 20px;
+  height: 20px;
+  border-radius: 5px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -1037,11 +1037,22 @@
   color: var(--text-muted);
 }
 
+.tab-search-row-icon.has-favicon {
+  background: rgba(255, 255, 255, 0.92);
+  padding: 2px;
+  box-shadow: inset 0 0 0 0.5px rgba(0, 0, 0, 0.14);
+}
+
+.tab-search-row-icon.is-action {
+  background: rgba(96, 165, 250, 0.14);
+  color: #93c5fd;
+}
+
 .tab-search-row-icon img {
-  width: 15px;
-  height: 15px;
-  border-radius: 3px;
-  object-fit: cover;
+  width: 14px;
+  height: 14px;
+  border-radius: 2px;
+  object-fit: contain;
 }
 
 .tab-search-row-copy {
@@ -1098,6 +1109,25 @@
 .tab-search-badge.is-sleeping {
   background: rgba(148, 163, 184, 0.16);
   color: #cbd5e1;
+}
+
+.tab-search-badge.is-action {
+  background: rgba(96, 165, 250, 0.18);
+  color: #93c5fd;
+}
+
+.tab-search-badge.is-bookmark {
+  background: rgba(251, 191, 36, 0.16);
+  color: #fcd34d;
+  max-width: 120px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tab-search-badge.is-history {
+  background: rgba(167, 139, 250, 0.16);
+  color: #c4b5fd;
 }
 
 .tab-search-close-btn {

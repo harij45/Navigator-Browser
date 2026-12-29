@@ -262,9 +262,16 @@ pub(crate) fn chrome_reopen_closed_tab(
     app: AppHandle,
     webview: tauri::Webview,
     state: State<'_, Arc<AppState>>,
+    closed_index: Option<usize>,
 ) -> Result<ChromeStateSnapshot, String> {
     let win_id = window_id_for_webview(&webview, state.inner());
-    reopen_closed_tab_in_window(&app, state.inner(), &win_id)
+    let snap = if let Some(idx) = closed_index {
+        reopen_closed_tab_at_index_in_window(&app, state.inner(), &win_id, &win_id, idx)?
+    } else {
+        reopen_closed_tab_in_window(&app, state.inner(), &win_id)?
+    };
+    emit_to_all_windows_chrome(&app, state.inner(), "browser-history", "history-updated", ());
+    Ok(snap)
 }
 
 #[tauri::command]
@@ -1708,14 +1715,49 @@ pub(crate) async fn chrome_find_step(
     .or_else(|_| Ok(json!({ "ok": true, "total": 0, "activeIndex": 0 })))
 }
 
+fn history_csv_escape(field: &str) -> String {
+    if field.contains(',') || field.contains('"') || field.contains('\n') || field.contains('\r') {
+        format!("\"{}\"", field.replace('"', "\"\""))
+    } else {
+        field.to_string()
+    }
+}
+
+fn format_history_csv(entries: &[crate::storage::HistoryEntry]) -> String {
+    let mut out = String::from("title,url,visited_at,visit_count\n");
+    for e in entries {
+        out.push_str(&history_csv_escape(&e.title));
+        out.push(',');
+        out.push_str(&history_csv_escape(&e.url));
+        out.push(',');
+        out.push_str(&history_csv_escape(&e.visited_at));
+        out.push(',');
+        out.push_str(&e.visit_count.to_string());
+        out.push('\n');
+    }
+    out
+}
+
 #[tauri::command]
 pub(crate) fn chrome_get_history(
     state: State<'_, Arc<AppState>>,
     query: Option<String>,
+    domain: Option<String>,
+    offset: Option<usize>,
     limit: Option<usize>,
 ) -> Value {
-    let entries = state.history.query(query.as_deref(), limit.unwrap_or(500));
-    json!({ "entries": entries })
+    let off = offset.unwrap_or(0);
+    let lim = limit.unwrap_or(500).clamp(1, 2_000);
+    let (entries, total) = state
+        .history
+        .query_page(query.as_deref(), domain.as_deref(), off, lim);
+    let has_more = off.saturating_add(entries.len()) < total;
+    json!({
+        "entries": entries,
+        "total": total,
+        "hasMore": has_more,
+        "offset": off,
+    })
 }
 
 #[tauri::command]
@@ -1724,9 +1766,57 @@ pub(crate) fn chrome_delete_history_entry(
     state: State<'_, Arc<AppState>>,
     id: String,
 ) -> Value {
-    let deleted = state.history.delete(&id);
+    let deleted_entries = state.history.delete_many(&[id]);
+    let deleted = !deleted_entries.is_empty();
     emit_to_all_windows_chrome(&app, state.inner(), "browser-history", "history-updated", ());
-    json!({ "ok": true, "deleted": deleted })
+    json!({ "ok": true, "deleted": deleted, "deletedEntries": deleted_entries })
+}
+
+#[tauri::command]
+pub(crate) fn chrome_delete_history_entries(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    ids: Vec<String>,
+) -> Value {
+    let deleted_entries = state.history.delete_many(&ids);
+    emit_to_all_windows_chrome(&app, state.inner(), "browser-history", "history-updated", ());
+    json!({
+        "ok": true,
+        "deletedCount": deleted_entries.len(),
+        "deletedEntries": deleted_entries,
+    })
+}
+
+#[tauri::command]
+pub(crate) fn chrome_delete_history_domain(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    domain: String,
+) -> Value {
+    let deleted_entries = state.history.delete_domain_returning(&domain);
+    emit_to_all_windows_chrome(&app, state.inner(), "browser-history", "history-updated", ());
+    json!({
+        "ok": true,
+        "deletedCount": deleted_entries.len(),
+        "deletedEntries": deleted_entries,
+    })
+}
+
+#[tauri::command]
+pub(crate) fn chrome_restore_history_entries(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    entries: Vec<crate::storage::HistoryEntry>,
+) -> Value {
+    let restored = state.history.restore_entries(&entries);
+    emit_to_all_windows_chrome(&app, state.inner(), "browser-history", "history-updated", ());
+    json!({ "ok": true, "restored": restored })
+}
+
+#[tauri::command]
+pub(crate) fn chrome_copy_text(text: String) -> Value {
+    crate::native::copy_text_to_clipboard_native(&text);
+    json!({ "ok": true })
 }
 
 #[tauri::command]
@@ -1738,6 +1828,164 @@ pub(crate) fn chrome_clear_history(
     state.history.clear(range.as_deref());
     emit_to_all_windows_chrome(&app, state.inner(), "browser-history", "history-updated", ());
     json!({ "ok": true })
+}
+
+#[tauri::command]
+pub(crate) async fn chrome_clear_browsing_data(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    range: String,
+    clear_history: bool,
+    clear_cookies: bool,
+    clear_cache: bool,
+) -> Result<Value, String> {
+    let range_norm = match range.as_str() {
+        "hour" | "today" | "today_and_yesterday" | "day" | "week" | "all" => range.as_str(),
+        _ => "all",
+    };
+    if clear_history {
+        state.history.clear(Some(range_norm));
+        emit_to_all_windows_chrome(&app, state.inner(), "browser-history", "history-updated", ());
+    }
+    if clear_cookies || clear_cache {
+        let since_unix = crate::storage::history_clear_cutoff_utc(Some(range_norm))
+            .map(|dt| dt.timestamp());
+        let rx = crate::native::clear_browsing_data_native(
+            &app,
+            clear_cookies,
+            clear_cache,
+            since_unix,
+        );
+        let _ = rx.await;
+    }
+    Ok(json!({
+        "ok": true,
+        "clearedHistory": clear_history,
+        "clearedCookies": clear_cookies,
+        "clearedCache": clear_cache,
+        "range": range_norm,
+    }))
+}
+
+#[tauri::command]
+pub(crate) fn chrome_get_recently_closed(
+    webview: tauri::Webview,
+    state: State<'_, Arc<AppState>>,
+) -> Value {
+    let win_id = window_id_for_webview(&webview, state.inner());
+    let guard = state.inner.read().unwrap();
+    if guard.window(&win_id).is_some_and(|w| w.is_private) {
+        return json!({ "tabs": [], "windows": [] });
+    }
+    let tabs: Vec<Value> = guard
+        .window(&win_id)
+        .map(|w| {
+            w.closed_tabs
+                .iter()
+                .enumerate()
+                .rev()
+                .take(15)
+                .map(|(idx, ct)| {
+                    json!({
+                        "closedIndex": idx,
+                        "url": ct.url,
+                        "title": ct.title,
+                        "favicon": ct.favicon,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let windows: Vec<Value> = guard
+        .closed_windows
+        .iter()
+        .rev()
+        .take(10)
+        .map(|cw| {
+            json!({
+                "id": cw.id,
+                "closedAt": cw.closed_at,
+                "tabCount": cw.tabs.len(),
+                "tabs": cw.tabs,
+            })
+        })
+        .collect();
+    json!({ "tabs": tabs, "windows": windows })
+}
+
+#[tauri::command]
+pub(crate) fn chrome_reopen_closed_window(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    window_id: String,
+) -> Result<Value, String> {
+    let closed_win = {
+        let mut guard = state.inner.write().unwrap();
+        let Some(pos) = guard.closed_windows.iter().position(|w| w.id == window_id) else {
+            return Err("Closed window is no longer available.".to_string());
+        };
+        guard.closed_windows.remove(pos)
+    };
+    let Some(first) = closed_win.tabs.first() else {
+        return Err("Closed window has no tabs.".to_string());
+    };
+    let new_wid = create_browser_window(
+        &app,
+        state.inner(),
+        false,
+        Some(&first.url),
+        None,
+        None,
+        false,
+    )?;
+    for tab in closed_win.tabs.iter().skip(1) {
+        let _ = open_url_in_new_tab_in_window(
+            &app,
+            state.inner(),
+            &new_wid,
+            &tab.url,
+            false,
+            None,
+        );
+    }
+    emit_to_all_windows_chrome(&app, state.inner(), "browser-history", "history-updated", ());
+    Ok(json!({ "ok": true, "windowId": new_wid }))
+}
+
+#[tauri::command]
+pub(crate) async fn chrome_export_history(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    format: String,
+    query: Option<String>,
+    domain: Option<String>,
+) -> Result<Value, String> {
+    let is_csv = format.eq_ignore_ascii_case("csv");
+    let suggested = if is_csv {
+        "navigator-history.csv".to_string()
+    } else {
+        "navigator-history.json".to_string()
+    };
+    let rx = crate::native::pick_save_path_native(&app, None, suggested);
+    let Some(path) = rx.await.ok().flatten() else {
+        return Ok(json!({ "ok": true, "canceled": true }));
+    };
+    let entries = state
+        .history
+        .export_entries(query.as_deref(), domain.as_deref());
+    let count = entries.len();
+    let payload = if is_csv {
+        format_history_csv(&entries)
+    } else {
+        serde_json::to_string_pretty(&entries).map_err(|e| e.to_string())?
+    };
+    std::fs::write(&path, payload.as_bytes()).map_err(|e| e.to_string())?;
+    Ok(json!({
+        "ok": true,
+        "canceled": false,
+        "count": count,
+        "path": path.to_string_lossy(),
+    }))
 }
 
 #[tauri::command]
@@ -1844,13 +2092,12 @@ pub(crate) fn chrome_bulk_bookmarks_action(
 
     match action.trim() {
         "delete" => {
-            for b in &selected {
-                if state.bookmarks.remove(&b.id) {
-                    affected += 1;
-                }
-            }
+            let target_ids: Vec<String> = selected.iter().map(|b| b.id.clone()).collect();
+            let deleted = state.bookmarks.remove_returning(&target_ids);
+            affected = deleted.len();
             emit_bookmarks_updated(&app, state.inner());
             emit_chrome_state_all_windows(&app, state.inner());
+            return Ok(json!({ "ok": true, "affected": affected, "deletedEntries": deleted }));
         }
         "move" => {
             let target = folder.as_deref().unwrap_or("Bookmarks");
@@ -2098,10 +2345,25 @@ pub(crate) fn chrome_remove_bookmark(
     state: State<'_, Arc<AppState>>,
     id_or_url: String,
 ) -> Value {
-    let removed = state.bookmarks.remove(&id_or_url);
+    let deleted = state.bookmarks.remove_returning(&[id_or_url]);
+    let removed = !deleted.is_empty();
     emit_bookmarks_updated(&app, state.inner());
     emit_chrome_state_all_windows(&app, state.inner());
-    json!({ "ok": true, "removed": removed })
+    json!({ "ok": true, "removed": removed, "deletedEntries": deleted })
+}
+
+#[tauri::command]
+pub(crate) fn chrome_restore_bookmarks(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    entries: Vec<crate::storage::BookmarkEntry>,
+) -> Value {
+    let restored = state.bookmarks.restore_entries(&entries);
+    if restored > 0 {
+        emit_bookmarks_updated(&app, state.inner());
+        emit_chrome_state_all_windows(&app, state.inner());
+    }
+    json!({ "ok": true, "restored": restored })
 }
 
 #[tauri::command]
@@ -3114,13 +3376,54 @@ pub(crate) fn chrome_hide_tab_search(
 pub(crate) fn chrome_get_tab_search_items(
     webview: tauri::Webview,
     state: State<'_, Arc<AppState>>,
+    query: Option<String>,
 ) -> Value {
     let win_id = window_id_for_webview(&webview, state.inner());
-    build_tab_search_payload(state.inner(), &win_id)
+    let mut payload = build_tab_search_payload(state.inner(), &win_id);
+    let trimmed = query.as_deref().unwrap_or("").trim();
+    if !trimmed.is_empty() && !trimmed.starts_with('>') {
+        let is_private = state.is_window_private(&win_id);
+        let bookmarks: Vec<Value> = state
+            .bookmarks
+            .list(Some(trimmed))
+            .into_iter()
+            .take(40)
+            .map(|b| {
+                json!({
+                    "id": b.id,
+                    "title": b.title,
+                    "url": b.url,
+                    "favicon": b.favicon,
+                    "folder": b.folder,
+                })
+            })
+            .collect();
+        let history: Vec<Value> = if is_private {
+            Vec::new()
+        } else {
+            let (rows, _total) = state.history.query_page(Some(trimmed), None, 0, 40);
+            rows.into_iter()
+                .map(|h| {
+                    json!({
+                        "id": h.id,
+                        "title": h.title,
+                        "url": h.url,
+                        "favicon": h.favicon,
+                        "visitedAt": h.visited_at,
+                    })
+                })
+                .collect()
+        };
+        if let Some(obj) = payload.as_object_mut() {
+            obj.insert("bookmarks".to_string(), json!(bookmarks));
+            obj.insert("history".to_string(), json!(history));
+        }
+    }
+    payload
 }
 
 #[tauri::command]
-pub(crate) fn chrome_tab_search_pick(
+pub(crate) async fn chrome_tab_search_pick(
     app: AppHandle,
     webview: tauri::Webview,
     state: State<'_, Arc<AppState>>,
@@ -3128,6 +3431,8 @@ pub(crate) fn chrome_tab_search_pick(
     tab_id: Option<String>,
     window_id: Option<String>,
     closed_index: Option<usize>,
+    url: Option<String>,
+    action: Option<String>,
 ) -> Result<Value, String> {
     let cur_win_id = window_id_for_webview(&webview, state.inner());
     hide_tab_search_popover_now(&app, &cur_win_id);
@@ -3136,6 +3441,105 @@ pub(crate) fn chrome_tab_search_pick(
         let src_win = window_id.unwrap_or_else(|| cur_win_id.clone());
         let idx = closed_index.ok_or_else(|| "Missing closedIndex.".to_string())?;
         let _ = reopen_closed_tab_at_index_in_window(&app, state.inner(), &src_win, &cur_win_id, idx)?;
+        return Ok(json!({ "ok": true }));
+    }
+
+    if kind == "bookmark" || kind == "history" {
+        let target_url = url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "Missing url.".to_string())?;
+        let _ = open_url_in_new_tab_in_window(&app, state.inner(), &cur_win_id, target_url, true, None)?;
+        return Ok(json!({ "ok": true }));
+    }
+
+    if kind == "action" {
+        let act = action.as_deref().unwrap_or("").trim();
+        let active_tab_id = state
+            .inner
+            .read()
+            .unwrap()
+            .window(&cur_win_id)
+            .and_then(|w| w.active_tab_id.clone());
+        match act {
+            "new_tab" => {
+                let _ = create_new_home_tab_in_window(&app, state.inner(), &cur_win_id);
+            }
+            "new_window" => {
+                let _ = create_browser_window(&app, state.inner(), false, None, None, None, false)?;
+            }
+            "new_private_window" => {
+                let _ = create_browser_window(&app, state.inner(), true, None, None, None, false)?;
+            }
+            "split_tab" => {
+                let _ = split_with_new_tab_in_window(&app, state.inner(), &cur_win_id)?;
+            }
+            "unsplit_tab" => {
+                if let Some(tid) = active_tab_id.as_deref() {
+                    let _ = unsplit_tab_in_window(&app, state.inner(), &cur_win_id, tid, false)?;
+                }
+            }
+            "toggle_reader" => {
+                let _ = toggle_reader_mode_in_window(&app, state.inner(), &cur_win_id).await?;
+            }
+            "toggle_pip" => {
+                if let Some(tid) = active_tab_id.as_deref() {
+                    if let Some(wv) = app.get_webview(tid) {
+                        crate::native::toggle_picture_in_picture_native(&wv);
+                    }
+                }
+            }
+            "toggle_bookmarks_bar" => {
+                let _ = toggle_bookmarks_bar(&app, state.inner())?;
+            }
+            "open_history" => {
+                let _ = open_or_focus_internal_page_in_window(&app, state.inner(), &cur_win_id, InternalPage::History)?;
+            }
+            "open_bookmarks" => {
+                let _ = open_or_focus_internal_page_in_window(&app, state.inner(), &cur_win_id, InternalPage::Bookmarks)?;
+            }
+            "open_downloads" => {
+                open_or_focus_downloads_window(&app, state.inner())?;
+            }
+            "open_passwords" => {
+                let _ = open_or_focus_internal_page_in_window(&app, state.inner(), &cur_win_id, InternalPage::Passwords)?;
+            }
+            "open_extensions" => {
+                let _ = open_or_focus_internal_page_in_window(&app, state.inner(), &cur_win_id, InternalPage::Extensions)?;
+            }
+            "open_settings" => {
+                let _ = open_or_focus_internal_page_in_window(&app, state.inner(), &cur_win_id, InternalPage::Settings)?;
+            }
+            "open_performance" => {
+                open_or_focus_performance_window(&app)?;
+            }
+            "toggle_theme" => {
+                let updated = {
+                    let mut guard = state.inner.write().unwrap();
+                    let is_light = resolve_effective_is_light(&guard.browser_settings.theme);
+                    let next_theme = if is_light { "dark" } else { "light" };
+                    guard.browser_settings.theme = next_theme.to_string();
+                    guard.browser_settings.sanitize();
+                    guard.browser_settings.clone()
+                };
+                apply_browser_settings_live(&app, state.inner());
+                let _ = save_browser_settings(&state.data_dir, &updated);
+            }
+            "clear_cache" => {
+                let rx = crate::native::clear_browsing_data_native(&app, false, true, None);
+                let _ = rx.await;
+            }
+            "hard_reload" => {
+                if let Some(tid) = active_tab_id.as_deref() {
+                    let _ = hard_reload_tab_by_id(&app, state.inner(), tid)?;
+                }
+            }
+            "open_devtools" => {
+                open_devtools_in_window(&app, state.inner(), &cur_win_id);
+            }
+            _ => return Err(format!("Unknown command palette action: {act}")),
+        }
         return Ok(json!({ "ok": true }));
     }
 
@@ -3532,7 +3936,19 @@ pub(crate) async fn chrome_get_site_info(
         "microphone": perm_val("microphone"),
         "location": perm_val("location"),
         "notifications": perm_val("notifications"),
+        "autoplay": perm_val("autoplay"),
+        "popups": perm_val("popups"),
+        "clipboard": perm_val("clipboard"),
+        "screen_capture": perm_val("screen_capture"),
     });
+
+    let blocked_count = state
+        .blocked_counts
+        .lock()
+        .unwrap()
+        .get(&tab.id)
+        .copied()
+        .unwrap_or(0);
 
     let host_for_kc = host.clone();
     let saved_credentials = tokio::task::spawn_blocking(move || {
@@ -3555,6 +3971,10 @@ pub(crate) async fn chrome_get_site_info(
             "microphone": p.microphone,
             "location": p.location,
             "notifications": p.notifications,
+            "autoplay": p.autoplay,
+            "popups": p.popups,
+            "clipboard": p.clipboard,
+            "screen_capture": p.screen_capture,
         });
         (enabled, paused, defs)
     };
@@ -3575,6 +3995,7 @@ pub(crate) async fn chrome_get_site_info(
         "savedCredentials": saved_credentials,
         "contentBlockerEnabled": content_blocker_enabled,
         "contentBlockerPaused": content_blocker_paused,
+        "blockedCount": blocked_count,
     }))
 }
 
@@ -3665,7 +4086,8 @@ pub(crate) fn chrome_set_site_permission(
 ) -> Value {
     let win_id = window_id_for_webview(&webview, state.inner());
     let dec = decision.trim().to_ascii_lowercase();
-    if dec == "allow" || dec == "deny" {
+    let is_autoplay_mute = permission.eq_ignore_ascii_case("autoplay") && dec == "mute";
+    if dec == "allow" || dec == "deny" || is_autoplay_mute {
         state.set_site_permission(&win_id, &origin, &permission, &dec);
     } else {
         state.remove_site_permission(&win_id, &origin, &permission);
@@ -3880,12 +4302,146 @@ pub(crate) async fn chrome_reveal_credential(
     host: String,
     username: String,
 ) -> Result<String, String> {
+    crate::native::authenticate_local_user_native(
+        "Authenticate to view saved password".to_string(),
+    )
+    .await
+    .map_err(|_| "Authentication canceled.".to_string())??;
     tokio::task::spawn_blocking(move || {
         crate::native::keychain_get_credential_password_native(&host, &username)
             .ok_or_else(|| "Password not found in Keychain.".to_string())
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub(crate) async fn chrome_copy_credential_password(
+    host: String,
+    username: String,
+) -> Result<Value, String> {
+    crate::native::authenticate_local_user_native(
+        "Authenticate to copy saved password".to_string(),
+    )
+    .await
+    .map_err(|_| "Authentication canceled.".to_string())??;
+    let pw = tokio::task::spawn_blocking(move || {
+        crate::native::keychain_get_credential_password_native(&host, &username)
+            .ok_or_else(|| "Password not found in Keychain.".to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    crate::native::copy_secret_to_clipboard_native(&pw, 45);
+    Ok(json!({ "ok": true, "clearAfterSecs": 45 }))
+}
+
+#[tauri::command]
+pub(crate) fn chrome_lock_passwords() -> Value {
+    crate::native::lock_passwords_auth_native();
+    json!({ "ok": true, "unlocked": false })
+}
+
+#[tauri::command]
+pub(crate) async fn chrome_import_credentials_csv(app: AppHandle) -> Result<Value, String> {
+    let Some(path) = crate::native::pick_import_csv_native(&app)
+        .await
+        .map_err(|_| "File picker canceled.".to_string())?
+    else {
+        return Ok(json!({ "canceled": true, "imported": 0, "skipped": 0 }));
+    };
+    tokio::task::spawn_blocking(move || {
+        let raw = std::fs::read_to_string(&path)
+            .map_err(|e| format!("Could not read CSV file: {e}"))?;
+        let rows = crate::passwords_csv::parse_credentials_csv(&raw);
+        let mut imported = 0usize;
+        let mut skipped = 0usize;
+        for row in rows {
+            if crate::native::keychain_save_credential_native(
+                &row.host,
+                &row.username,
+                &row.password,
+                row.is_https,
+            )
+            .is_ok()
+            {
+                imported += 1;
+            } else {
+                skipped += 1;
+            }
+        }
+        Ok(json!({ "canceled": false, "imported": imported, "skipped": skipped }))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub(crate) async fn chrome_export_credentials_csv(app: AppHandle) -> Result<Value, String> {
+    crate::native::authenticate_local_user_native(
+        "Authenticate to export saved passwords".to_string(),
+    )
+    .await
+    .map_err(|_| "Authentication canceled.".to_string())??;
+    let Some(path) =
+        crate::native::pick_export_csv_native(&app, "navigator-passwords.csv".to_string())
+            .await
+            .map_err(|_| "Save dialog canceled.".to_string())?
+    else {
+        return Ok(json!({ "canceled": true, "exported": 0 }));
+    };
+    tokio::task::spawn_blocking(move || {
+        let summaries = crate::native::keychain_list_all_credentials_native();
+        let mut creds = Vec::with_capacity(summaries.len());
+        for s in summaries {
+            if let Some(pw) =
+                crate::native::keychain_get_credential_password_native(&s.host, &s.username)
+            {
+                creds.push(crate::native::SavedCredential {
+                    host: s.host,
+                    username: s.username,
+                    password: pw,
+                });
+            }
+        }
+        let csv = crate::passwords_csv::format_credentials_csv(&creds);
+        std::fs::write(&path, csv.as_bytes())
+            .map_err(|e| format!("Could not write CSV file: {e}"))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+        }
+        Ok(json!({
+            "canceled": false,
+            "exported": creds.len(),
+            "path": path.to_string_lossy().to_string(),
+        }))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub(crate) fn chrome_get_autofill_profiles(
+    state: State<'_, Arc<AppState>>,
+) -> Vec<crate::storage::AutofillProfile> {
+    state.autofill.list()
+}
+
+#[tauri::command]
+pub(crate) fn chrome_save_autofill_profile(
+    state: State<'_, Arc<AppState>>,
+    profile: crate::storage::AutofillProfile,
+) -> crate::storage::AutofillProfile {
+    state.autofill.save(profile)
+}
+
+#[tauri::command]
+pub(crate) fn chrome_delete_autofill_profile(
+    state: State<'_, Arc<AppState>>,
+    id: String,
+) -> bool {
+    state.autofill.delete(&id)
 }
 
 #[tauri::command]
@@ -3917,6 +4473,11 @@ pub(crate) async fn chrome_update_credential(
     username: String,
     password: String,
 ) -> Result<(), String> {
+    crate::native::authenticate_local_user_native(
+        "Authenticate to update saved password".to_string(),
+    )
+    .await
+    .map_err(|_| "Authentication canceled.".to_string())??;
     let clean_host = host
         .trim()
         .trim_start_matches("http://")
@@ -4184,6 +4745,29 @@ pub(crate) fn chrome_resume_download(
 ) -> Result<DownloadsSnapshot, String> {
     crate::downloader::resume_http_download(app.clone(), state.inner().clone(), id)?;
     Ok(state.downloads_snapshot())
+}
+
+#[tauri::command]
+pub(crate) fn chrome_start_download_drag(
+    webview: tauri::Webview,
+    state: State<'_, Arc<AppState>>,
+    id: String,
+) -> Result<Value, String> {
+    let path_opt = {
+        let items = state.downloads.items.lock().unwrap();
+        items
+            .iter()
+            .find(|i| i.id == id && i.state == DownloadState::Completed)
+            .map(|i| std::path::PathBuf::from(&i.path))
+    };
+    let Some(path) = path_opt else {
+        return Ok(json!({ "ok": false, "started": false }));
+    };
+    if !path.is_file() {
+        return Ok(json!({ "ok": false, "started": false }));
+    }
+    let started = crate::native::start_file_drag_native(&webview, path);
+    Ok(json!({ "ok": true, "started": started }))
 }
 
 #[tauri::command]
@@ -5609,3 +6193,342 @@ pub(crate) fn chrome_resolve_confirm_dialog(
     .map_err(|e| e.to_string())
 }
 
+#[tauri::command]
+pub(crate) async fn chrome_set_extension_host_access(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    id: String,
+    host_access_mode: String,
+    allowed_hosts: Vec<String>,
+) -> Result<Value, String> {
+    let updated = {
+        let mut guard = state.inner.write().unwrap();
+        let Some(ext) = guard
+            .browser_settings
+            .extensions
+            .web_extensions
+            .iter_mut()
+            .find(|e| e.id == id)
+        else {
+            return Err("Extension not found.".to_string());
+        };
+        ext.host_access_mode = host_access_mode;
+        ext.allowed_hosts = allowed_hosts;
+        guard.browser_settings.sanitize();
+        guard.browser_settings.clone()
+    };
+    save_browser_settings(&state.data_dir, &updated)?;
+    let _ = crate::webext::unload_extension_context_native(&app, id);
+    sync_web_extensions_async(app, state.inner().clone()).await;
+    Ok(json!({ "ok": true }))
+}
+
+#[tauri::command]
+pub(crate) async fn chrome_check_extension_updates(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+) -> Result<Value, String> {
+    let exts = state
+        .inner
+        .read()
+        .unwrap()
+        .browser_settings
+        .extensions
+        .web_extensions
+        .clone();
+    let mut found = Vec::new();
+    for ext in &exts {
+        if let Some(cand) = crate::webext::check_extension_update(ext).await {
+            found.push(cand);
+        }
+    }
+    {
+        let mut map = state.extension_updates.lock().unwrap();
+        map.clear();
+        for c in &found {
+            map.insert(c.id.clone(), c.clone());
+        }
+    }
+    emit_extensions_updated(&app, state.inner());
+    Ok(json!({ "updates": found }))
+}
+
+#[tauri::command]
+pub(crate) async fn chrome_update_web_extension(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    id: String,
+) -> Result<Value, String> {
+    let cand = state
+        .extension_updates
+        .lock()
+        .unwrap()
+        .get(&id)
+        .cloned()
+        .ok_or_else(|| "No update available for this extension.".to_string())?;
+    let existing = state
+        .inner
+        .read()
+        .unwrap()
+        .browser_settings
+        .extensions
+        .web_extensions
+        .iter()
+        .find(|e| e.id == id)
+        .cloned()
+        .ok_or_else(|| "Extension not found.".to_string())?;
+    let old_path = existing.path.clone();
+    let upgraded = crate::webext::upgrade_installed_extension_in_place(
+        state.data_dir.clone(),
+        existing,
+        cand.download_url,
+    )
+    .await?;
+    let updated_settings = {
+        let mut guard = state.inner.write().unwrap();
+        if let Some(slot) = guard
+            .browser_settings
+            .extensions
+            .web_extensions
+            .iter_mut()
+            .find(|e| e.id == id)
+        {
+            *slot = upgraded.clone();
+        }
+        guard.browser_settings.sanitize();
+        guard.browser_settings.clone()
+    };
+    save_browser_settings(&state.data_dir, &updated_settings)?;
+    state.extension_updates.lock().unwrap().remove(&id);
+    let _ = crate::webext::unload_extension_context_native(&app, id);
+    sync_web_extensions_async(app, state.inner().clone()).await;
+    if old_path != upgraded.path {
+        crate::webext::remove_web_extension_package(&state.data_dir, &old_path);
+    }
+    Ok(json!({ "ok": true, "extension": upgraded }))
+}
+
+#[tauri::command]
+pub(crate) async fn chrome_get_extension_commands(
+    app: AppHandle,
+    id: String,
+) -> Vec<crate::webext::ExtensionCommandInfo> {
+    tokio::task::spawn_blocking(move || crate::webext::list_extension_commands_native(&app, &id))
+        .await
+        .unwrap_or_default()
+}
+
+#[tauri::command]
+pub(crate) async fn chrome_set_extension_command_shortcut(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    id: String,
+    command_id: String,
+    shortcut: String,
+) -> Result<Value, String> {
+    let app_c = app.clone();
+    let id_c = id.clone();
+    let cmd_c = command_id.clone();
+    let sc_c = shortcut.clone();
+    tokio::task::spawn_blocking(move || {
+        crate::webext::set_extension_command_shortcut_native(&app_c, &id_c, &cmd_c, &sc_c)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    let updated = {
+        let mut guard = state.inner.write().unwrap();
+        let Some(ext) = guard
+            .browser_settings
+            .extensions
+            .web_extensions
+            .iter_mut()
+            .find(|e| e.id == id)
+        else {
+            return Err("Extension not found.".to_string());
+        };
+        if shortcut.trim().is_empty() {
+            ext.custom_shortcuts.remove(&command_id);
+        } else {
+            ext.custom_shortcuts.insert(command_id, shortcut.trim().to_string());
+        }
+        guard.browser_settings.sanitize();
+        guard.browser_settings.clone()
+    };
+    save_browser_settings(&state.data_dir, &updated)?;
+    Ok(json!({ "ok": true }))
+}
+
+#[tauri::command]
+pub(crate) fn chrome_get_crash_recovery_state(state: State<'_, Arc<AppState>>) -> Value {
+    let guard = state.pending_crash_recovery.lock().unwrap();
+    if let Some(ref saved) = *guard {
+        let web_count = saved
+            .tabs
+            .iter()
+            .filter(|t| {
+                let u = t.url.trim();
+                u.starts_with("http://") || u.starts_with("https://")
+            })
+            .count();
+        json!({
+            "pending": true,
+            "tabCount": saved.tabs.len(),
+            "webTabCount": web_count,
+        })
+    } else {
+        json!({ "pending": false, "tabCount": 0, "webTabCount": 0 })
+    }
+}
+
+#[tauri::command]
+pub(crate) fn chrome_resolve_crash_recovery(
+    app: AppHandle,
+    webview: tauri::Webview,
+    state: State<'_, Arc<AppState>>,
+    restore: bool,
+) -> ChromeStateSnapshot {
+    let win_id = window_id_for_webview(&webview, state.inner());
+    let saved_opt = state.pending_crash_recovery.lock().unwrap().take();
+    if !restore {
+        state.persist_session_for_window(&win_id);
+        return state.snapshot_for_window(&win_id);
+    }
+    let Some(saved) = saved_opt else {
+        return state.snapshot_for_window(&win_id);
+    };
+
+    let (active_tab_id, active_url) = {
+        let mut guard = state.inner.write().unwrap();
+        let default_zoom = guard.browser_settings.default_zoom;
+        let mut restored = Vec::with_capacity(saved.tabs.len());
+        for st in saved.tabs {
+            let id = guard.allocate_tab_id();
+            let url = st.url.trim();
+            let mut tab = if url.is_empty() {
+                BrowserTab::new_home(id)
+            } else if let Some(page) = InternalPage::from_url(url) {
+                BrowserTab::for_internal(id, page)
+            } else if Url::parse(url)
+                .map(|u| matches!(u.scheme(), "http" | "https"))
+                .unwrap_or(false)
+            {
+                let mut t = BrowserTab::for_url(id, url);
+                if !st.title.trim().is_empty() {
+                    t.title = st.title;
+                }
+                t.favicon = st.favicon;
+                t.pinned = st.pinned;
+                t.zoom = state.site_zoom.get_for_url(url).unwrap_or(default_zoom);
+                t.loading = false;
+                t.progress = 0.0;
+                t
+            } else {
+                BrowserTab::new_home(id)
+            };
+            tab.loading = false;
+            tab.progress = 0.0;
+            restored.push(tab);
+        }
+        if restored.is_empty() {
+            (None, None)
+        } else {
+            let idx = saved.active_index.min(restored.len() - 1);
+            let act_id = restored[idx].id.clone();
+            let act_url = restored[idx]
+                .is_web()
+                .then(|| restored[idx].url.clone());
+            if let Some(win) = guard.window_mut(&win_id) {
+                win.tabs = restored;
+                win.active_tab_id = Some(act_id.clone());
+                win.split_groups = saved
+                    .split_groups
+                    .into_iter()
+                    .filter_map(|sg| {
+                        let tab_ids: Vec<String> = sg
+                            .tab_indices
+                            .into_iter()
+                            .filter_map(|i| win.tabs.get(i).map(|t| t.id.clone()))
+                            .collect();
+                        if tab_ids.len() < 2 {
+                            return None;
+                        }
+                        let even = 1.0 / (tab_ids.len() as f64);
+                        let ratios = if sg.ratios.len() == tab_ids.len() {
+                            sg.ratios
+                        } else {
+                            vec![even; tab_ids.len()]
+                        };
+                        Some(crate::state::SplitGroup {
+                            id: format!("split-{}", uuid::Uuid::new_v4().simple()),
+                            tab_ids,
+                            ratios,
+                        })
+                    })
+                    .collect();
+                win.normalize_split_groups();
+            }
+            (Some(act_id), act_url)
+        }
+    };
+
+    if let (Some(tid), Some(url)) = (active_tab_id, active_url) {
+        let _ = ensure_tab_webview(&app, state.inner(), &tid, &url, true);
+    }
+    apply_layout_for_window(&app, state.inner(), &win_id);
+    state.persist_session_for_window(&win_id);
+    let snap = state.snapshot_for_window(&win_id);
+    crate::bridge::emit_chrome_state_snapshot(&app, state.inner(), &snap);
+    snap
+}
+
+#[tauri::command]
+pub(crate) fn chrome_get_filter_lists_status(state: State<'_, Arc<AppState>>) -> Value {
+    let guard = state.inner.read().unwrap();
+    let fl = &guard.browser_settings.filter_lists;
+    json!({
+        "adsAndTrackers": fl.ads_and_trackers,
+        "cookieAnnoyances": fl.cookie_annoyances,
+        "customRuleCount": fl.custom_rules.len(),
+        "lastUpdatedUnix": fl.last_updated_unix,
+    })
+}
+
+#[tauri::command]
+pub(crate) async fn chrome_refresh_filter_lists(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+) -> Result<Value, String> {
+    let ts = crate::content_filters::refresh_filter_lists_in_background(&state.data_dir).await?;
+    let updated = {
+        let mut guard = state.inner.write().unwrap();
+        guard.browser_settings.filter_lists.last_updated_unix = ts;
+        guard.browser_settings.clone()
+    };
+    save_browser_settings(&state.data_dir, &updated)?;
+    apply_browser_settings_live(&app, state.inner());
+    Ok(json!({
+        "ok": true,
+        "lastUpdatedUnix": ts,
+    }))
+}
+
+
+#[cfg(test)]
+mod history_export_tests {
+    use super::*;
+
+    #[test]
+    fn format_history_csv_escapes_commas_quotes_and_newlines() {
+        let entries = vec![crate::storage::HistoryEntry {
+            id: "1".into(),
+            url: "https://example.com/watch?a=1&b=2".into(),
+            title: "Hello, \"World\"\nLine 2".into(),
+            favicon: None,
+            visited_at: "2026-12-29T10:00:00Z".into(),
+            visit_count: 3,
+        }];
+        let csv = format_history_csv(&entries);
+        assert!(csv.starts_with("title,url,visited_at,visit_count\n"));
+        assert!(csv.contains("\"Hello, \"\"World\"\"\nLine 2\",https://example.com/watch?a=1&b=2,2026-12-29T10:00:00Z,3\n"));
+    }
+}

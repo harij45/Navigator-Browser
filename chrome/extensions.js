@@ -5,6 +5,7 @@
   const toastEl = document.getElementById('extPageToast');
   const searchInput = document.getElementById('extSearchInput');
   const addFileBtn = document.getElementById('extAddFileBtn');
+  const checkUpdatesBtn = document.getElementById('extCheckUpdatesBtn');
   const masterSwitch = document.getElementById('extMasterSwitch');
   const runtimeStatusEl = document.getElementById('extRuntimeStatus');
   const storeUrlInput = document.getElementById('extStoreUrlInput');
@@ -33,9 +34,12 @@
     runtime: {},
     menuItems: [],
     diagnostics: {},
+    availableUpdates: [],
   };
   let toastTimer = null;
   const openDiagnosticsIds = new Set();
+  const openShortcutsIds = new Set();
+  const loadedCommandsCache = new Map();
 
   function showToast(msg, isError = false) {
     if (!toastEl) return;
@@ -91,6 +95,10 @@
     const diagMap = currentState.diagnostics && typeof currentState.diagnostics === 'object'
       ? currentState.diagnostics
       : {};
+    const updateMap = new Map();
+    for (const u of Array.isArray(currentState.availableUpdates) ? currentState.availableUpdates : []) {
+      if (u && u.id) updateMap.set(u.id, u);
+    }
 
     if (listHeader && listCountEl) {
       listHeader.hidden = allExts.length === 0;
@@ -408,8 +416,166 @@
           });
       });
 
+      const availUpd = updateMap.get(ext.id);
+      if (availUpd) {
+        const updBtn = document.createElement('button');
+        updBtn.type = 'button';
+        updBtn.className = 'dl-win-btn primary';
+        updBtn.textContent = `Update to v${availUpd.latestVersion}`;
+        updBtn.addEventListener('click', () => {
+          updBtn.disabled = true;
+          updBtn.textContent = 'Updating…';
+          void invoke('chrome_update_web_extension', { id: ext.id })
+            .then(() => {
+              showToast(`Updated ${ext.name || 'extension'} to v${availUpd.latestVersion}`);
+              void loadState();
+            })
+            .catch(err => {
+              showToast(String(err), true);
+              updBtn.disabled = false;
+              updBtn.textContent = `Update to v${availUpd.latestVersion}`;
+            });
+        });
+        leftActions.appendChild(updBtn);
+      }
+
+      if (isLoaded) {
+        const scBtn = document.createElement('button');
+        scBtn.type = 'button';
+        scBtn.className = 'dl-win-btn';
+        scBtn.textContent = 'Shortcuts';
+        scBtn.addEventListener('click', () => {
+          if (openShortcutsIds.has(ext.id)) {
+            openShortcutsIds.delete(ext.id);
+            render();
+          } else {
+            openShortcutsIds.add(ext.id);
+            void invoke('chrome_get_extension_commands', { id: ext.id })
+              .then(cmds => {
+                loadedCommandsCache.set(ext.id, Array.isArray(cmds) ? cmds : []);
+                render();
+              })
+              .catch(() => {
+                loadedCommandsCache.set(ext.id, []);
+                render();
+              });
+          }
+        });
+        leftActions.appendChild(scBtn);
+      }
+
+      // Per-site host access control
+      const hostSel = document.createElement('select');
+      hostSel.className = 'settings-select';
+      hostSel.style.cssText = 'height:26px;font-size:11.5px;padding:0 6px;';
+      hostSel.setAttribute('aria-label', `Site access for ${ext.name || 'extension'}`);
+      for (const [val, lbl] of [
+        ['all_sites', 'On all sites'],
+        ['on_click', 'On click'],
+        ['specific_sites', 'On specific sites'],
+      ]) {
+        const opt = document.createElement('option');
+        opt.value = val;
+        opt.textContent = lbl;
+        if ((ext.hostAccessMode || 'all_sites') === val) opt.selected = true;
+        hostSel.appendChild(opt);
+      }
+      hostSel.addEventListener('change', () => {
+        const mode = hostSel.value;
+        let hosts = Array.isArray(ext.allowedHosts) ? ext.allowedHosts : [];
+        if (mode === 'specific_sites' && hosts.length === 0) {
+          const entered = window.prompt('Enter allowed hostnames (comma-separated, e.g. github.com, docs.rs):', '');
+          if (entered === null) {
+            hostSel.value = ext.hostAccessMode || 'all_sites';
+            return;
+          }
+          hosts = entered.split(',').map(s => s.trim()).filter(Boolean);
+        }
+        void invoke('chrome_set_extension_host_access', {
+          id: ext.id,
+          hostAccessMode: mode,
+          allowedHosts: hosts,
+        })
+          .then(() => {
+            showToast('Site access updated');
+            void loadState();
+          })
+          .catch(err => showToast(String(err), true));
+      });
+      leftActions.appendChild(hostSel);
+
       footer.append(leftActions, removeBtn);
       card.append(top, footer);
+
+      if (openShortcutsIds.has(ext.id)) {
+        const scPanel = document.createElement('div');
+        scPanel.className = 'ext-diag-panel';
+        const cmds = loadedCommandsCache.get(ext.id) || [];
+        if (cmds.length === 0) {
+          const empty = document.createElement('div');
+          empty.className = 'ext-card-status';
+          empty.textContent = 'No keyboard shortcuts declared by this extension.';
+          scPanel.appendChild(empty);
+        } else {
+          for (const cmd of cmds) {
+            const row = document.createElement('div');
+            row.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;padding:4px 0;';
+            const lbl = document.createElement('span');
+            lbl.style.fontSize = '12px';
+            lbl.textContent = cmd.description || cmd.identifier;
+            const input = document.createElement('button');
+            input.type = 'button';
+            input.className = 'dl-win-btn';
+            input.textContent = cmd.shortcut || 'Not set';
+            input.title = 'Click and press a new key combination (Esc to clear)';
+            input.addEventListener('click', () => {
+              input.textContent = 'Press keys…';
+              const onKey = ev => {
+                ev.preventDefault();
+                ev.stopPropagation();
+                window.removeEventListener('keydown', onKey, true);
+                if (ev.key === 'Escape') {
+                  void invoke('chrome_set_extension_command_shortcut', {
+                    id: ext.id,
+                    commandId: cmd.identifier,
+                    shortcut: '',
+                  }).then(() => {
+                    cmd.shortcut = '';
+                    showToast('Shortcut cleared');
+                    render();
+                  }).catch(err => showToast(String(err), true));
+                  return;
+                }
+                const parts = [];
+                if (ev.ctrlKey) parts.push('Ctrl');
+                if (ev.altKey) parts.push('Option');
+                if (ev.shiftKey) parts.push('Shift');
+                if (ev.metaKey) parts.push('Cmd');
+                const k = String(ev.key || '');
+                if (['Control', 'Alt', 'Shift', 'Meta'].includes(k) || !k) {
+                  render();
+                  return;
+                }
+                parts.push(k.toUpperCase());
+                const spec = parts.join('+');
+                void invoke('chrome_set_extension_command_shortcut', {
+                  id: ext.id,
+                  commandId: cmd.identifier,
+                  shortcut: spec,
+                }).then(() => {
+                  cmd.shortcut = spec;
+                  showToast(`Shortcut set to ${spec}`);
+                  render();
+                }).catch(err => showToast(String(err), true));
+              };
+              window.addEventListener('keydown', onKey, true);
+            });
+            row.append(lbl, input);
+            scPanel.appendChild(row);
+          }
+        }
+        card.appendChild(scPanel);
+      }
 
       if (diagEntries.length > 0 && openDiagnosticsIds.has(ext.id)) {
         const panel = document.createElement('div');
@@ -486,6 +652,22 @@
       .catch(err => {
         showToast(String(err), true);
         void loadState();
+      });
+  });
+
+  checkUpdatesBtn?.addEventListener('click', () => {
+    checkUpdatesBtn.disabled = true;
+    checkUpdatesBtn.textContent = 'Checking…';
+    void invoke('chrome_check_extension_updates')
+      .then(res => {
+        const count = Array.isArray(res?.updates) ? res.updates.length : 0;
+        showToast(count > 0 ? `${count} update${count === 1 ? '' : 's'} available` : 'All extensions are up to date');
+        void loadState();
+      })
+      .catch(err => showToast(String(err), true))
+      .finally(() => {
+        checkUpdatesBtn.disabled = false;
+        checkUpdatesBtn.textContent = 'Check Updates';
       });
   });
 

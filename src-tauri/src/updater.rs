@@ -8,6 +8,24 @@ use tauri::AppHandle;
 /// Set this to your public repo (or a public releases-only repo like `"yourname/navigator-releases"`),
 /// or configure it live from `navigator://about`.
 pub const DEFAULT_UPDATE_REPO: &str = "harij45/Navigator-Browser";
+/// Optional pinned Ed25519 public key (base64, raw 32-byte key) for update signature verification.
+/// Leave empty for unsigned/ad-hoc personal builds; override at build time via `NAVIGATOR_UPDATE_PUBKEY`.
+pub const UPDATE_SIGNING_PUBLIC_KEY_B64: &str = "";
+
+fn effective_update_pubkey_b64() -> Option<String> {
+    if let Some(env_key) = option_env!("NAVIGATOR_UPDATE_PUBKEY") {
+        let k = env_key.trim();
+        if !k.is_empty() {
+            return Some(k.to_string());
+        }
+    }
+    let k = UPDATE_SIGNING_PUBLIC_KEY_B64.trim();
+    if k.is_empty() {
+        None
+    } else {
+        Some(k.to_string())
+    }
+}
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -19,6 +37,8 @@ pub struct UpdaterSnapshot {
     pub release_url: Option<String>,
     pub download_url: Option<String>,
     pub expected_sha256: Option<String>,
+    pub expected_signature: Option<String>,
+    pub verified_method: Option<String>,
     pub downloaded_bytes: u64,
     pub total_bytes: Option<u64>,
     pub progress: f64,
@@ -80,6 +100,8 @@ impl UpdaterState {
                 release_url: None,
                 download_url: None,
                 expected_sha256: None,
+                expected_signature: None,
+                verified_method: None,
                 downloaded_bytes: 0,
                 total_bytes: None,
                 progress: 0.0,
@@ -276,6 +298,7 @@ struct LatestManifest {
 struct ManifestPlatform {
     url: String,
     sha256: Option<String>,
+    signature: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -299,6 +322,7 @@ struct ResolvedRelease {
     release_url: String,
     download_url: Option<String>,
     expected_sha256: Option<String>,
+    expected_signature: Option<String>,
 }
 
 fn current_platform_keys() -> &'static [&'static str] {
@@ -384,11 +408,13 @@ async fn fetch_latest_release(repo: &str) -> Result<ResolvedRelease, String> {
             if let Ok(manifest) = resp.json::<LatestManifest>().await {
                 let mut dl_url = None;
                 let mut sha256 = None;
+                let mut signature = None;
                 if let Some(platforms) = manifest.platforms {
                     for key in current_platform_keys() {
                         if let Some(p) = platforms.get(*key) {
                             dl_url = Some(p.url.clone());
                             sha256 = p.sha256.clone();
+                            signature = p.signature.clone();
                             break;
                         }
                     }
@@ -399,6 +425,7 @@ async fn fetch_latest_release(repo: &str) -> Result<ResolvedRelease, String> {
                     release_url: releases_page,
                     download_url: dl_url,
                     expected_sha256: sha256,
+                    expected_signature: signature,
                 });
             }
         }
@@ -433,6 +460,7 @@ async fn fetch_latest_release(repo: &str) -> Result<ResolvedRelease, String> {
         release_url: gh.html_url.unwrap_or(releases_page),
         download_url: dl_url,
         expected_sha256: None,
+        expected_signature: None,
     })
 }
 
@@ -502,6 +530,8 @@ pub async fn check_for_updates(app: AppHandle, state: Arc<AppState>) -> UpdaterS
                 st.release_url = Some(rel.release_url.clone());
                 st.download_url = rel.download_url.clone();
                 st.expected_sha256 = rel.expected_sha256.clone();
+                st.expected_signature = rel.expected_signature.clone();
+                st.verified_method = None;
                 st.error = None;
                 st.downloaded_bytes = 0;
                 st.total_bytes = None;
@@ -556,22 +586,109 @@ fn find_app_bundle_in_dir(dir: &Path) -> Option<PathBuf> {
     None
 }
 
-fn verify_sha256_file(path: &Path, expected_hex: &str) -> Result<(), String> {
-    let out = std::process::Command::new("/usr/bin/shasum")
-        .args(["-a", "256"])
-        .arg(path)
+fn compute_sha256_digest(path: &Path) -> Result<[u8; 32], String> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    let mut file = std::fs::File::open(path).map_err(|e| format!("Could not read update file: {e}"))?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = file.read(&mut buf).map_err(|e| format!("Failed hashing update: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    let out = hasher.finalize();
+    let mut digest = [0u8; 32];
+    digest.copy_from_slice(&out);
+    Ok(digest)
+}
+
+fn bytes_to_hex(bytes: &[u8]) -> String {
+    let mut s = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        use std::fmt::Write;
+        let _ = write!(&mut s, "{b:02x}");
+    }
+    s
+}
+
+fn verify_ed25519_digest(digest: &[u8; 32], sig_b64: &str, pubkey_b64: &str) -> Result<(), String> {
+    use base64::Engine as _;
+    let pk_bytes = base64::engine::general_purpose::STANDARD
+        .decode(pubkey_b64.trim())
+        .map_err(|_| "Invalid pinned update public key encoding.".to_string())?;
+    let sig_bytes = base64::engine::general_purpose::STANDARD
+        .decode(sig_b64.trim())
+        .map_err(|_| "Invalid update signature encoding.".to_string())?;
+    let key = ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, &pk_bytes);
+    key.verify(digest, &sig_bytes)
+        .map_err(|_| "Update cryptographic signature verification failed. Aborting install.".to_string())
+}
+
+fn parse_team_identifier(codesign_output: &str) -> Option<String> {
+    for line in codesign_output.lines() {
+        let trimmed = line.trim();
+        if let Some(val) = trimmed.strip_prefix("TeamIdentifier=") {
+            let clean = val.trim();
+            if !clean.is_empty() && !clean.eq_ignore_ascii_case("not set") {
+                return Some(clean.to_string());
+            }
+            return None;
+        }
+    }
+    None
+}
+
+fn verify_extracted_app_bundle(new_app: &Path, current_app: &Path) -> Result<(), String> {
+    // 1. Verify bundle code signature integrity (works for both Developer ID and ad-hoc builds).
+    let verify_out = std::process::Command::new("/usr/bin/codesign")
+        .args(["--verify", "--deep", "--strict"])
+        .arg(new_app)
         .output()
-        .map_err(|e| format!("Could not run shasum: {e}"))?;
-    if !out.status.success() {
-        return Err("Failed to compute SHA-256 checksum.".to_string());
+        .map_err(|e| format!("Could not run codesign: {e}"))?;
+    if !verify_out.status.success() {
+        return Err("Downloaded app bundle failed codesign verification. Aborting install.".to_string());
     }
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    let actual = stdout.split_whitespace().next().unwrap_or("");
-    if actual.eq_ignore_ascii_case(expected_hex.trim()) {
-        Ok(())
-    } else {
-        Err("Downloaded update checksum mismatch. Aborting install.".to_string())
+
+    // 2. Verify CFBundleIdentifier matches Navigator.
+    let plist = new_app.join("Contents/Info.plist");
+    let id_out = std::process::Command::new("/usr/bin/plutil")
+        .args(["-extract", "CFBundleIdentifier", "raw", "-o", "-"])
+        .arg(&plist)
+        .output()
+        .map_err(|e| format!("Could not inspect bundle identifier: {e}"))?;
+    if !id_out.status.success() {
+        return Err("Could not read bundle identifier from update.".to_string());
     }
+    let bundle_id = String::from_utf8_lossy(&id_out.stdout).trim().to_string();
+    if bundle_id != "com.navigator.desktop" {
+        return Err(format!("Unexpected update bundle identifier ({bundle_id}). Aborting install."));
+    }
+
+    // 3. Enforce matching TeamIdentifier only when the currently running app is non-adhoc signed.
+    if let Ok(cur_dv) = std::process::Command::new("/usr/bin/codesign")
+        .args(["-dvv"])
+        .arg(current_app)
+        .output()
+    {
+        let cur_stderr = String::from_utf8_lossy(&cur_dv.stderr);
+        if let Some(cur_team) = parse_team_identifier(&cur_stderr) {
+            let new_dv = std::process::Command::new("/usr/bin/codesign")
+                .args(["-dvv"])
+                .arg(new_app)
+                .output()
+                .map_err(|e| format!("Could not inspect update TeamIdentifier: {e}"))?;
+            let new_stderr = String::from_utf8_lossy(&new_dv.stderr);
+            let new_team = parse_team_identifier(&new_stderr);
+            if new_team.as_deref() != Some(cur_team.as_str()) {
+                return Err("Update TeamIdentifier does not match the installed app. Aborting install.".to_string());
+            }
+        }
+    }
+
+    Ok(())
 }
 
 fn fail_update(app: &AppHandle, state: &AppState, msg: String) -> Result<UpdaterSnapshot, String> {
@@ -703,12 +820,43 @@ pub async fn install_available_update(
     });
     emit_updater_state(&app, &state, &verify_snap);
 
+    let digest = match compute_sha256_digest(&archive_path) {
+        Ok(d) => d,
+        Err(err) => {
+            let _ = std::fs::remove_file(&archive_path);
+            return fail_update(&app, &state, err);
+        }
+    };
+    let actual_hex = bytes_to_hex(&digest);
+    let mut sha_checked = false;
     if let Some(ref expected) = snap.expected_sha256 {
         if !expected.trim().is_empty() {
-            if let Err(err) = verify_sha256_file(&archive_path, expected) {
-                return fail_update(&app, &state, err);
+            if !actual_hex.eq_ignore_ascii_case(expected.trim()) {
+                let _ = std::fs::remove_file(&archive_path);
+                return fail_update(
+                    &app,
+                    &state,
+                    "Downloaded update checksum mismatch. Aborting install.".to_string(),
+                );
             }
+            sha_checked = true;
         }
+    }
+    let mut sig_checked = false;
+    if let Some(pubkey_b64) = effective_update_pubkey_b64() {
+        let Some(ref sig_b64) = snap.expected_signature else {
+            let _ = std::fs::remove_file(&archive_path);
+            return fail_update(
+                &app,
+                &state,
+                "Update manifest is missing required Ed25519 signature. Aborting install.".to_string(),
+            );
+        };
+        if let Err(err) = verify_ed25519_digest(&digest, sig_b64, &pubkey_b64) {
+            let _ = std::fs::remove_file(&archive_path);
+            return fail_update(&app, &state, err);
+        }
+        sig_checked = true;
     }
 
     let extract_ok = if is_zip {
@@ -738,6 +886,7 @@ pub async fn install_available_update(
     }
 
     let Some(new_app) = find_app_bundle_in_dir(&staging_dir) else {
+        let _ = std::fs::remove_dir_all(&staging_dir);
         return fail_update(
             &app,
             &state,
@@ -745,7 +894,24 @@ pub async fn install_available_update(
         );
     };
 
-    // Strip any quarantine attribute on the extracted bundle before swapping.
+    if let Err(err) = verify_extracted_app_bundle(&new_app, &target_app) {
+        let _ = std::fs::remove_dir_all(&staging_dir);
+        let _ = std::fs::remove_file(&archive_path);
+        return fail_update(&app, &state, err);
+    }
+
+    let verified_method = if sig_checked && sha_checked {
+        "Ed25519 + SHA-256 + Bundle Check"
+    } else if sig_checked {
+        "Ed25519 + Bundle Check"
+    } else if sha_checked {
+        "SHA-256 + Bundle Check"
+    } else {
+        "Bundle Check"
+    }
+    .to_string();
+
+    // Strip any quarantine attribute on the extracted bundle ONLY after verification succeeds.
     let _ = std::process::Command::new("/usr/bin/xattr")
         .args(["-dr", "com.apple.quarantine"])
         .arg(&new_app)
@@ -765,6 +931,7 @@ pub async fn install_available_update(
 
     let ready_snap = state.updater.update(|s| {
         s.status = "ready".to_string();
+        s.verified_method = Some(verified_method.clone());
         s.error = None;
         s.progress = 1.0;
     });
@@ -864,6 +1031,7 @@ rm -rf "$STAGING" "$ARCHIVE"
 
     // Bypass any multi-tab exit confirmation since the user explicitly requested restart-to-update.
     crate::set_bypass_quit_confirm(true);
+    crate::storage::mark_session_clean_shutdown(&state.data_dir);
 
     // Exit cleanly so the helper script can swap the bundle and relaunch Navigator.
     let app_exit = app.clone();
@@ -921,6 +1089,37 @@ mod tests {
         assert_eq!(
             pick_github_asset_url(&assets).as_deref(),
             Some("https://example.com/app.tar.gz")
+        );
+    }
+
+    #[test]
+    fn ed25519_digest_verification_and_team_id_parsing() {
+        use base64::Engine as _;
+        use ring::rand::SystemRandom;
+        use ring::signature::{Ed25519KeyPair, KeyPair};
+
+        let rng = SystemRandom::new();
+        let pkcs8 = Ed25519KeyPair::generate_pkcs8(&rng).unwrap();
+        let key_pair = Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).unwrap();
+        let pub_b64 = base64::engine::general_purpose::STANDARD.encode(key_pair.public_key().as_ref());
+
+        let digest = [0x42u8; 32];
+        let sig = key_pair.sign(&digest);
+        let sig_b64 = base64::engine::general_purpose::STANDARD.encode(sig.as_ref());
+        assert!(verify_ed25519_digest(&digest, &sig_b64, &pub_b64).is_ok());
+
+        let tampered = [0x43u8; 32];
+        assert!(verify_ed25519_digest(&tampered, &sig_b64, &pub_b64).is_err());
+
+        let wrong_pkcs8 = Ed25519KeyPair::generate_pkcs8(&rng).unwrap();
+        let wrong_kp = Ed25519KeyPair::from_pkcs8(wrong_pkcs8.as_ref()).unwrap();
+        let wrong_pub_b64 = base64::engine::general_purpose::STANDARD.encode(wrong_kp.public_key().as_ref());
+        assert!(verify_ed25519_digest(&digest, &sig_b64, &wrong_pub_b64).is_err());
+
+        assert_eq!(parse_team_identifier("Signature=adhoc\nTeamIdentifier=not set\n"), None);
+        assert_eq!(
+            parse_team_identifier("Authority=Developer ID\nTeamIdentifier=ABCDE12345\n").as_deref(),
+            Some("ABCDE12345")
         );
     }
 }

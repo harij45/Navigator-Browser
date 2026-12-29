@@ -34,6 +34,10 @@
     { key: 'microphone', label: 'Microphone' },
     { key: 'location', label: 'Location' },
     { key: 'notifications', label: 'Notifications' },
+    { key: 'autoplay', label: 'Autoplay', extra: [['mute', 'Mute']] },
+    { key: 'popups', label: 'Pop-ups' },
+    { key: 'clipboard', label: 'Clipboard' },
+    { key: 'screen_capture', label: 'Screen Sharing' },
   ];
 
   let currentInfo = null;
@@ -81,13 +85,21 @@
       select.className = 'site-info-perm-select';
       select.setAttribute('aria-label', `${def.label} permission`);
       const currentVal = String(perms[def.key] || 'default').toLowerCase();
-      const globalDefault = String(defaultPerms[def.key] || 'ask').toLowerCase();
-      const defaultLabel = globalDefault === 'deny' ? 'Deny (default)' : 'Ask (default)';
-      for (const [val, text] of [
+      const globalDefault = String(defaultPerms[def.key] || (def.key === 'popups' ? 'block' : (def.key === 'autoplay' ? 'allow' : 'ask'))).toLowerCase();
+      const defaultLabel = globalDefault === 'deny' || globalDefault === 'block'
+        ? 'Block (default)'
+        : globalDefault === 'mute'
+          ? 'Mute (default)'
+          : globalDefault === 'allow'
+            ? 'Allow (default)'
+            : 'Ask (default)';
+      const opts = [
         ['default', defaultLabel],
         ['allow', 'Allow'],
+        ...(Array.isArray(def.extra) ? def.extra : []),
         ['deny', 'Block'],
-      ]) {
+      ];
+      for (const [val, text] of opts) {
         const opt = document.createElement('option');
         opt.value = val;
         opt.textContent = text;
@@ -177,7 +189,10 @@
         shieldToggleBtn.hidden = false;
         shieldToggleBtn.textContent = 'Resume blocking';
       } else {
-        shieldStatusText.textContent = 'Blocking ads & trackers';
+        const blockedCount = Number(info.blockedCount || 0);
+        shieldStatusText.textContent = blockedCount > 0
+          ? `Blocking ads & trackers (${blockedCount} blocked)`
+          : 'Blocking ads & trackers';
         shieldToggleBtn.hidden = false;
         shieldToggleBtn.textContent = 'Pause on this site';
       }

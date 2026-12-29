@@ -7,6 +7,7 @@
   <link rel="stylesheet" href="styles/tokens.css" />
   <link rel="stylesheet" href="styles/bookmarks.css" />
   <script src="lib/theme.js"></script>
+  <script src="lib/bookmarks-utils.js"></script>
 </head>
 <body class="bm-body">
   <div class="bm-shell">
@@ -33,6 +34,7 @@
             </svg>
           </button>
           <div class="bm-menu" id="bmOverflowMenu" role="menu" hidden>
+            <button type="button" class="bm-menu-item" role="menuitem" id="findDuplicatesBtn">Find Duplicates…</button>
             <button type="button" class="bm-menu-item" role="menuitem" id="importBookmarksBtn">Import HTML…</button>
             <button type="button" class="bm-menu-item" role="menuitem" id="exportBookmarksBtn">Export HTML…</button>
           </div>
@@ -87,6 +89,7 @@
           <button type="button" class="bm-col-btn is-left is-sorted" data-sort="title">Name</button>
           <button type="button" class="bm-col-btn is-left" data-sort="url">Address</button>
           <button type="button" class="bm-col-btn is-left" data-sort="folder">Folder</button>
+          <span class="bm-head-action-spacer" aria-hidden="true"></span>
         </div>
 
         <div class="bm-table-body" id="bookmarksList" role="grid" tabindex="0" aria-label="Bookmarks">
@@ -198,6 +201,29 @@
           <button type="button" class="bm-action-btn is-danger-solid" id="bmConfirmOk">Delete</button>
         </div>
       </div>
+    </div>
+
+    <!-- Modal Sheet: Find Duplicates -->
+    <div class="bm-modal-backdrop" id="bmDupModalBackdrop" hidden>
+      <div class="bm-modal bm-dup-modal" role="dialog" aria-modal="true" aria-labelledby="bmDupTitle">
+        <h3 class="bm-modal-title" id="bmDupTitle">Duplicate bookmarks</h3>
+        <p class="bm-modal-body" id="bmDupSummary"></p>
+        <div class="bm-dup-list" id="bmDupList"></div>
+        <div class="bm-modal-actions">
+          <button type="button" class="bm-action-btn" id="bmDupCloseBtn">Close</button>
+          <button type="button" class="bm-action-btn is-danger-solid" id="bmDupRemoveBtn" hidden>Remove duplicates</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Context Menu for rows / three-dot button -->
+    <div class="bm-context-menu" id="bmContextMenu" role="menu" hidden></div>
+
+    <!-- Floating Undo Bar -->
+    <div class="bm-undo-bar" id="bmUndoBar" role="status" aria-live="polite" hidden>
+      <span id="bmUndoText">Deleted bookmark</span>
+      <button type="button" class="bm-undo-btn" id="bmUndoBtn">Undo</button>
+      <button type="button" class="bm-undo-dismiss" id="bmUndoDismissBtn" aria-label="Dismiss">×</button>
     </div>
 
     <div class="bm-toast" id="bookmarksToast" role="status" aria-live="polite" hidden></div>

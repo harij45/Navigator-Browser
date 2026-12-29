@@ -273,14 +273,53 @@ hdiutil convert "$TMP_RW_DMG" -format UDZO -imagekey zlib-level=9 -o "$DMG_PATH"
 echo "==> Creating .app.zip archive..."
 ditto -c -k --sequesterRsrc --keepParent "$APP_BUNDLE" "$ZIP_PATH"
 
+TAR_PATH="$DIST_DIR/${SAFE_NAME}-${VERSION}-${ARCH}.app.tar.gz"
+echo "==> Creating .app.tar.gz archive (for in-app updater)..."
+tar -czf "$TAR_PATH" -C "$DIST_DIR" "${PRODUCT_NAME}.app"
+
+# Optional Apple notarization (only runs when signing with a real Developer ID and NOTARY_PROFILE is set)
+if [[ "$SIGN_IDENTITY" != "-" && -n "${NOTARY_PROFILE:-}" ]]; then
+  echo "==> Submitting DMG for Apple notarization (profile: ${NOTARY_PROFILE})..."
+  xcrun notarytool submit "$DMG_PATH" --keychain-profile "$NOTARY_PROFILE" --wait
+  xcrun stapler staple "$DMG_PATH"
+  xcrun stapler staple "$APP_BUNDLE"
+else
+  echo "==> Skipping Apple notarization (ad-hoc build or NOTARY_PROFILE unset)."
+fi
+
 echo "==> Writing SHA-256 checksums..."
 (
   cd "$DIST_DIR"
-  shasum -a 256 "$(basename "$DMG_PATH")" "$(basename "$ZIP_PATH")" > "$CHECKSUMS_PATH"
+  shasum -a 256 "$(basename "$DMG_PATH")" "$(basename "$ZIP_PATH")" "$(basename "$TAR_PATH")" > "$CHECKSUMS_PATH"
 )
+
+TAR_SHA256="$(shasum -a 256 "$TAR_PATH" | awk '{print $1}')"
+TAR_SIG=""
+if [[ -n "${UPDATE_SIGN_KEY_PATH:-}" && -f "$UPDATE_SIGN_KEY_PATH" ]]; then
+  echo "==> Signing update digest with Ed25519 key..."
+  TMP_DIGEST="$(mktemp /tmp/navigator-digest.XXXXXX)"
+  printf '%s' "$TAR_SHA256" | xxd -r -p > "$TMP_DIGEST"
+  TAR_SIG="$(openssl pkeyutl -sign -inkey "$UPDATE_SIGN_KEY_PATH" -rawin -in "$TMP_DIGEST" | base64 | tr -d '\n')"
+  rm -f "$TMP_DIGEST"
+fi
+
+PLATFORM_KEY="darwin-aarch64"
+if [[ "$ARCH" == "x86_64" ]]; then
+  PLATFORM_KEY="darwin-x86_64"
+fi
+RELEASE_URL_BASE="${RELEASE_URL_BASE:-https://github.com/harij45/Navigator-Browser/releases/download/v${VERSION}}"
+LATEST_JSON_PATH="$DIST_DIR/latest.json"
+node -e '
+  const fs = require("fs");
+  const [outPath, version, platformKey, url, sha256, sig, notes] = process.argv.slice(1);
+  const entry = { url, sha256 };
+  if (sig) entry.signature = sig;
+  const manifest = { version, notes: notes || "", platforms: { [platformKey]: entry } };
+  fs.writeFileSync(outPath, JSON.stringify(manifest, null, 2) + "\n");
+' "$LATEST_JSON_PATH" "$VERSION" "$PLATFORM_KEY" "${RELEASE_URL_BASE}/$(basename "$TAR_PATH")" "$TAR_SHA256" "$TAR_SIG" "${RELEASE_NOTES:-}"
 
 echo ""
 echo "==> Release artifacts ready in $DIST_DIR:"
-ls -lh "$APP_BUNDLE" "$DMG_PATH" "$ZIP_PATH" "$CHECKSUMS_PATH"
+ls -lh "$APP_BUNDLE" "$DMG_PATH" "$ZIP_PATH" "$TAR_PATH" "$LATEST_JSON_PATH" "$CHECKSUMS_PATH"
 echo ""
 cat "$CHECKSUMS_PATH"

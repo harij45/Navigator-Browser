@@ -90,10 +90,11 @@ pub fn reveal_path_in_file_manager(path: &std::path::Path) -> Result<(), String>
 
 pub fn emit_chrome_state_snapshot_for_window(
     app: &AppHandle,
-    _state: &AppState,
+    state: &AppState,
     win_id: &str,
     snapshot: &ChromeStateSnapshot,
 ) {
+    crate::refresh_native_browser_tabs_menu(app, state);
     let _ = app.emit_to(win_wv_label(win_id, "browser-bar"), "chrome-state", snapshot.clone());
     let any_home_visible = if let Some(group) = snapshot
         .active_tab
@@ -379,7 +380,43 @@ pub async fn tab_bridge_request(
             crate::native::escape_back_trap_webview_native(&webview, trapped_url, via_url);
             Ok(json!({ "ok": true }))
         }
+        "TAB_BLOCKED_COUNT" => {
+            let host = message
+                .get("host")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            if !host.is_empty() && crate::content_filters::is_known_tracker_host(host) {
+                let mut map = state.blocked_counts.lock().unwrap();
+                let c = map.entry(tab_id.clone()).or_insert(0);
+                *c = c.saturating_add(1);
+            }
+            Ok(json!({ "ok": true }))
+        }
+        "SCREEN_SHARING_STATE" => {
+            let active = message
+                .get("active")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let changed = {
+                let mut guard = state.inner.write().unwrap();
+                if let Some(tab) = guard.tab_by_id_mut(&tab_id) {
+                    if tab.screen_sharing != active {
+                        tab.screen_sharing = active;
+                        true
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                }
+            };
+            if changed {
+                emit_chrome_state_for_window(&app, &state, &win_id);
+            }
+            Ok(json!({ "ok": true }))
+        }
         "PAGE_NAVIGATED" => {
+            state.blocked_counts.lock().unwrap().remove(&tab_id);
             let reported_url = message
                 .get("url")
                 .and_then(|v| v.as_str())
@@ -456,7 +493,7 @@ pub async fn tab_bridge_request(
                 crate::native::set_webview_page_zoom_native(&webview, z);
             }
             if let Some((h_url, h_title, h_fav)) = history_payload {
-                if state.record_history_visit_for_window(&win_id, &h_url, &h_title, h_fav) {
+                if state.record_history_visit_for_tab(&win_id, Some(&tab_id), &h_url, &h_title, h_fav) {
                     crate::emit_to_all_windows_chrome(&app, &state, "browser-history", "history-updated", ());
                 }
             }
@@ -472,6 +509,24 @@ pub async fn tab_bridge_request(
             }
             crate::native::sync_webview_nav_state_native(&webview);
             Ok(json!({ "ok": true, "muted": is_muted }))
+        }
+        "QUERY_AUTOFILL_PROFILES" => {
+            let ok_origin = webview
+                .url()
+                .ok()
+                .is_some_and(|u| {
+                    u.scheme() == "https"
+                        || (u.scheme() == "http"
+                            && matches!(
+                                u.host_str().unwrap_or(""),
+                                "localhost" | "127.0.0.1" | "::1"
+                            ))
+                });
+            if !ok_origin {
+                return Ok(json!({ "ok": true, "profiles": [] }));
+            }
+            let profiles = state.autofill.list();
+            Ok(json!({ "ok": true, "profiles": profiles }))
         }
         "QUERY_SITE_PERMISSION" => {
             let raw_perm = message
@@ -505,6 +560,8 @@ pub async fn tab_bridge_request(
                 "microphone" => "microphone",
                 "location" | "geolocation" => "location",
                 "notifications" | "notification" => "notifications",
+                "clipboard" => "clipboard",
+                "screen_capture" | "screencapture" | "display" => "screen_capture",
                 _ => "",
             };
             // Always derive origin from authoritative WKWebView URL rather than trusting page JS

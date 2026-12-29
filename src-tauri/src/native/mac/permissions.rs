@@ -81,6 +81,10 @@ pub(crate) fn normalize_perm_key(perm: &str) -> &'static str {
         "microphone" | "mic" | "audio" | "audio_capture" => "microphone",
         "location" | "geolocation" => "location",
         "notifications" | "notification" => "notifications",
+        "autoplay" => "autoplay",
+        "popups" | "popup" => "popups",
+        "clipboard" => "clipboard",
+        "screen_capture" | "screencapture" | "display" => "screen_capture",
         _ => "",
     }
 }

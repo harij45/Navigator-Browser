@@ -920,6 +920,37 @@
   void invoke('chrome_get_state')
     .then(snap => handleChromeState(snap))
     .catch(() => {});
+
+  const crashBanner = document.getElementById('crashRecoveryBanner');
+  const crashText = document.getElementById('crashRecoveryText');
+  const crashRestoreBtn = document.getElementById('crashRestoreBtn');
+  const crashDismissBtn = document.getElementById('crashDismissBtn');
+  if (crashBanner && !isPrivateMode) {
+    void invoke('chrome_get_crash_recovery_state')
+      .then(st => {
+        if (st?.pending) {
+          const n = Number(st.webTabCount || st.tabCount || 0);
+          if (crashText) {
+            crashText.textContent = n > 0
+              ? `Navigator closed unexpectedly. Restore your previous session (${n} tab${n === 1 ? '' : 's'})?`
+              : 'Navigator closed unexpectedly. Restore your previous session?';
+          }
+          crashBanner.hidden = false;
+        } else {
+          crashBanner.hidden = true;
+        }
+      })
+      .catch(() => {});
+    crashRestoreBtn?.addEventListener('click', () => {
+      crashRestoreBtn.disabled = true;
+      crashBanner.hidden = true;
+      void invoke('chrome_resolve_crash_recovery', { restore: true }).catch(() => {});
+    });
+    crashDismissBtn?.addEventListener('click', () => {
+      crashBanner.hidden = true;
+      void invoke('chrome_resolve_crash_recovery', { restore: false }).catch(() => {});
+    });
+  }
   setInterval(() => {
     if (!isPrivateMode) updateGreeting();
   }, 60 * 1000);

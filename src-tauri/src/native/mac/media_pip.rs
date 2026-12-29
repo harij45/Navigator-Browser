@@ -158,6 +158,48 @@ pub fn is_webview_in_pip_native_sync(webview: &tauri::Webview) -> bool {
     flag.load(Ordering::SeqCst)
 }
 
+/// Synchronously checks WebKit's own media state on the main thread (covers
+/// cross-origin iframe video players, Web Audio, and instant post-play tab switches
+/// before the JS heartbeat fires).
+pub fn is_webview_playing_media_native_sync(webview: &tauri::Webview) -> bool {
+    let flag = Arc::new(AtomicBool::new(false));
+    let flag_c = flag.clone();
+    if MainThreadMarker::new().is_some() {
+        let _ = webview.with_webview(move |pv| unsafe {
+            let wk = pv.inner() as *const WKWebView;
+            if wk.is_null() {
+                return;
+            }
+            let wk_ref = &*wk;
+            let playing_audio: bool = if wk_ref.respondsToSelector(sel!(_isPlayingAudio)) {
+                msg_send![wk_ref, _isPlayingAudio]
+            } else {
+                false
+            };
+            let in_pip: bool = if wk_ref.respondsToSelector(sel!(_isPictureInPictureActive)) {
+                msg_send![wk_ref, _isPictureInPictureActive]
+            } else {
+                false
+            };
+            let now_playing: bool = if wk_ref.respondsToSelector(sel!(hasActiveNowPlayingSession)) {
+                msg_send![wk_ref, hasActiveNowPlayingSession]
+            } else {
+                false
+            };
+            let in_fs: bool = if wk_ref.respondsToSelector(sel!(fullscreenState)) {
+                let st: isize = msg_send![wk_ref, fullscreenState];
+                st != 0
+            } else {
+                false
+            };
+            if playing_audio || in_pip || now_playing || in_fs {
+                flag_c.store(true, Ordering::SeqCst);
+            }
+        });
+    }
+    flag.load(Ordering::SeqCst)
+}
+
 pub fn register_shift_escape_monitor<F: Fn() -> bool + Send + Sync + 'static>(
     on_shift_esc: F,
 ) {

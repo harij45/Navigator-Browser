@@ -376,6 +376,14 @@ html[data-theme="light"] body:not([data-private="true"]).dl-body {
   background: var(--dl-selected);
 }
 
+.dl-row.is-draggable {
+  cursor: grab;
+}
+
+.dl-row.is-draggable:active {
+  cursor: grabbing;
+}
+
 .dl-name-cell {
   display: flex;
   align-items: center;

@@ -3,15 +3,16 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Search Tabs</title>
+  <title>Command Palette</title>
   <link rel="stylesheet" href="styles/tokens.css" />
   <link rel="stylesheet" href="styles/popovers.css" />
   <link rel="stylesheet" href="styles/overrides.css" />
   <link rel="stylesheet" href="styles/light-theme.css" />
   <script src="lib/theme.js"></script>
+  <script src="lib/command-palette-utils.js"></script>
 </head>
 <body class="tab-search-body">
-  <div class="tab-search-shell" id="tabSearchShell" role="dialog" aria-label="Search Tabs">
+  <div class="tab-search-shell" id="tabSearchShell" role="dialog" aria-label="Command Palette">
     <div class="tab-search-input-row">
       <svg class="tab-search-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
         <circle cx="11" cy="11" r="7.5"></circle>
@@ -21,20 +22,21 @@
         type="text"
         id="tabSearchInput"
         class="tab-search-input"
-        placeholder="Search open &amp; recently closed tabs…"
+        placeholder="Search tabs, bookmarks, history, or type &gt; for commands…"
         spellcheck="false"
         autocomplete="off"
         autocapitalize="none"
-        aria-label="Search tabs"
+        aria-label="Search tabs, bookmarks, history, or commands"
       />
       <kbd class="tab-search-kbd">Esc</kbd>
     </div>
 
-    <div class="tab-search-list" id="tabSearchList" role="listbox" aria-label="Matching tabs"></div>
+    <div class="tab-search-list" id="tabSearchList" role="listbox" aria-label="Command palette results"></div>
 
     <div class="tab-search-footer">
       <span><kbd>↑</kbd><kbd>↓</kbd> Navigate</span>
-      <span><kbd>↵</kbd> Switch / Reopen</span>
+      <span><kbd>↵</kbd> Open / Run</span>
+      <span><kbd>&gt;</kbd> Commands</span>
       <span><kbd>⌘⌫</kbd> Close tab</span>
     </div>
   </div>

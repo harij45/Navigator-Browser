@@ -2,10 +2,17 @@ use crate::settings::PermissionSettings;
 use std::sync::OnceLock;
 
 const CONTEXT_MENU_HELPERS_JS: &str = include_str!("tab_scripts/context_menu_helpers.js");
+const FIND_IN_PAGE_HELPERS_JS: &str = include_str!("tab_scripts/find_in_page.js");
+const LINK_PREVIEW_HELPERS_JS: &str = include_str!("tab_scripts/link_preview.js");
+const MEDIA_PIP_HELPERS_JS: &str = include_str!("tab_scripts/media_pip.js");
 const MEDIA_REMUX_HELPERS_JS: &str = include_str!("tab_scripts/media_remux_helpers.js");
+const NAVIGATION_HELPERS_JS: &str = include_str!("tab_scripts/navigation.js");
+const PASSWORD_MANAGER_HELPERS_JS: &str = include_str!("tab_scripts/password_manager.js");
+const PERMISSION_HELPERS_JS: &str = include_str!("tab_scripts/permissions.js");
 const READER_MODE_JS: &str = include_str!("tab_scripts/reader_mode.js");
 const STORE_EXT_HELPER_JS: &str = include_str!("tab_scripts/store_ext_helper.js");
 const TAB_INIT_TEMPLATE: &str = include_str!("tab_scripts/tab_init.js");
+const TELEMETRY_HELPERS_JS: &str = include_str!("tab_scripts/telemetry.js");
 
 /// Safely strips full-line `//` comments and leading/trailing horizontal whitespace
 /// without modifying strings, URLs, regexes, or template literals.
@@ -26,8 +33,15 @@ fn cached_tab_init_base() -> &'static str {
     static BASE: OnceLock<String> = OnceLock::new();
     BASE.get_or_init(|| {
         let combined = TAB_INIT_TEMPLATE
+            .replace("__TELEMETRY_HELPERS__", TELEMETRY_HELPERS_JS)
+            .replace("__PERMISSION_HELPERS__", PERMISSION_HELPERS_JS)
             .replace("__CONTEXT_MENU_HELPERS__", CONTEXT_MENU_HELPERS_JS)
-            .replace("__MEDIA_REMUX_HELPERS__", MEDIA_REMUX_HELPERS_JS);
+            .replace("__MEDIA_REMUX_HELPERS__", MEDIA_REMUX_HELPERS_JS)
+            .replace("__FIND_IN_PAGE_HELPERS__", FIND_IN_PAGE_HELPERS_JS)
+            .replace("__NAVIGATION_HELPERS__", NAVIGATION_HELPERS_JS)
+            .replace("__MEDIA_PIP_HELPERS__", MEDIA_PIP_HELPERS_JS)
+            .replace("__PASSWORD_MANAGER_HELPERS__", PASSWORD_MANAGER_HELPERS_JS)
+            .replace("__LINK_PREVIEW_HELPERS__", LINK_PREVIEW_HELPERS_JS);
         compact_js_lines(&combined)
     })
 }
@@ -89,6 +103,8 @@ mod tests {
         assert!(tab_script.contains("installMediaRemuxSupport"));
         assert!(tab_script.contains("TOGGLE_READER_MODE"));
         assert!(tab_script.contains("isYouTubeHost"));
+        assert!(tab_script.contains("__wb_yt_vol_slider_fix"));
+        assert!(tab_script.contains("ytp-volume-slider-handle"));
         assert!(tab_script.contains("__wb_net_metrics_v1"));
         assert!(tab_script.contains("SourceBuffer.prototype"));
         assert!(tab_script.contains("HTMLVideoElement.prototype.setAttribute"));

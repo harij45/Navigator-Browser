@@ -56,6 +56,10 @@
   const openPasswordsPageBtn = document.getElementById('openPasswordsPageBtn');
   const cbAllowWrap = document.getElementById('contentBlockerAllowlistWrap');
   const cbAllowList = document.getElementById('contentBlockerAllowlist');
+  const filterListsStatusDesc = document.getElementById('filterListsStatusDesc');
+  const refreshFilterListsBtn = document.getElementById('refreshFilterListsBtn');
+  const customFilterRulesInput = document.getElementById('customFilterRulesInput');
+  const saveCustomFilterRulesBtn = document.getElementById('saveCustomFilterRulesBtn');
   const importBrowserSel = document.getElementById('importBrowserSel');
   const importBmChk = document.getElementById('importBmChk');
   const importHistChk = document.getElementById('importHistChk');
@@ -112,6 +116,17 @@
     if (tabSleepSel) tabSleepSel.value = String(s.tabSleepMinutes ?? 0);
     if (cacheLimitSel) cacheLimitSel.value = String(s.cacheSizeLimitMb ?? 500);
     if (toastAutoHideSel) toastAutoHideSel.value = String(s.downloads?.toastAutoHideSecs ?? 5);
+    if (customFilterRulesInput && document.activeElement !== customFilterRulesInput) {
+      customFilterRulesInput.value = Array.isArray(s.filterLists?.customRules)
+        ? s.filterLists.customRules.join('\n')
+        : '';
+    }
+    if (filterListsStatusDesc) {
+      const ts = Number(s.filterLists?.lastUpdatedUnix || 0);
+      filterListsStatusDesc.textContent = ts > 0
+        ? `Blocks third-party ads, trackers, and cookie banners natively inside WebKit · Updated ${new Date(ts * 1000).toLocaleDateString()}.`
+        : 'Blocks third-party ads, trackers, and cookie banners natively inside WebKit.';
+    }
 
     if (downloadDirDesc && payload.effectiveDownloadDir) {
       downloadDirDesc.textContent = payload.effectiveDownloadDir;
@@ -913,7 +928,7 @@
 
   function renderAboutCardUpdater(snap) {
     if (!snap) return;
-    const ver = snap.currentVersion || '0.1.3';
+    const ver = snap.currentVersion || '0.1.4';
     const isReady = snap.status === 'ready';
     const hasUpdate = snap.status === 'available' || isReady;
     if (openAboutPageBtn) {
@@ -1028,6 +1043,37 @@
         importBrowserBtn.disabled = false;
         importBrowserBtn.textContent = 'Import';
       });
+  });
+
+  refreshFilterListsBtn?.addEventListener('click', () => {
+    refreshFilterListsBtn.disabled = true;
+    refreshFilterListsBtn.textContent = 'Updating…';
+    void invoke('chrome_refresh_filter_lists')
+      .then(res => {
+        showToast('Filter lists updated');
+        if (filterListsStatusDesc && res?.lastUpdatedUnix) {
+          filterListsStatusDesc.textContent =
+            `Blocks third-party ads, trackers, and cookie banners natively inside WebKit · Updated ${new Date(res.lastUpdatedUnix * 1000).toLocaleDateString()}.`;
+        }
+      })
+      .catch(err => showToast(String(err), true))
+      .finally(() => {
+        refreshFilterListsBtn.disabled = false;
+        refreshFilterListsBtn.textContent = 'Update lists';
+      });
+  });
+
+  saveCustomFilterRulesBtn?.addEventListener('click', () => {
+    const lines = String(customFilterRulesInput?.value || '')
+      .split(/\r?\n/)
+      .map(l => l.trim())
+      .filter(Boolean);
+    void invoke('chrome_update_settings', { patch: { filterLists: { customRules: lines } } })
+      .then(payload => {
+        if (payload) renderSettingsPayload(payload);
+        showToast(`Saved ${lines.length} custom rule${lines.length === 1 ? '' : 's'}`);
+      })
+      .catch(err => showToast(String(err), true));
   });
 
   void invoke('chrome_get_settings').then(renderSettingsPayload).catch(() => {});

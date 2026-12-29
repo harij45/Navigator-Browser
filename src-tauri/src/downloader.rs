@@ -844,34 +844,213 @@ pub fn start_http_download(
             .await
         };
 
-        match result {
-            StreamOutcome::Completed(downloaded) => {
-                let _ = tokio::fs::rename(&part_path, &dest_path).await;
-                state.downloads.finish_item(
-                    &id,
-                    DownloadState::Completed,
-                    Some(dest_path),
-                    Some(downloaded),
-                    None,
+        let final_outcome = finalize_or_retry_failed_stream(
+            result,
+            &url,
+            &ua,
+            referer.as_deref(),
+            cookie_header.as_deref(),
+            &part_path,
+            &id,
+            total_bytes,
+            accepts_ranges,
+            &cancel_flag,
+            &pause_flag,
+            &app,
+            &state,
+        )
+        .await;
+
+        apply_stream_outcome(
+            final_outcome,
+            &part_path,
+            &dest_path,
+            &id,
+            total_bytes,
+            accepts_ranges,
+            &app,
+            &state,
+        )
+        .await;
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn finalize_or_retry_failed_stream(
+    initial: StreamOutcome,
+    url: &Url,
+    ua: &str,
+    referer: Option<&str>,
+    cookie_header: Option<&str>,
+    part_path: &Path,
+    id: &str,
+    total_bytes: Option<u64>,
+    accepts_ranges: bool,
+    cancel_flag: &Arc<std::sync::atomic::AtomicBool>,
+    pause_flag: &Arc<std::sync::atomic::AtomicBool>,
+    app: &AppHandle,
+    state: &Arc<AppState>,
+) -> StreamOutcome {
+    const RETRY_DELAYS_MS: [u64; 2] = [1500, 3000];
+    let mut outcome = initial;
+    if !accepts_ranges {
+        return outcome;
+    }
+
+    for delay_ms in RETRY_DELAYS_MS {
+        let err_msg = match &outcome {
+            StreamOutcome::Failed(dl, msg)
+                if *dl > 0 && msg.starts_with("Network error:") && part_path.is_file() =>
+            {
+                msg.clone()
+            }
+            _ => return outcome,
+        };
+        if cancel_flag.load(Ordering::SeqCst) {
+            let dl = tokio::fs::metadata(part_path).await.map(|m| m.len()).unwrap_or(0);
+            return StreamOutcome::Canceled(dl);
+        }
+        if pause_flag.load(Ordering::SeqCst) {
+            let dl = tokio::fs::metadata(part_path).await.map(|m| m.len()).unwrap_or(0);
+            return StreamOutcome::Paused(dl);
+        }
+
+        // Brief interruptible backoff before retrying via HTTP Range.
+        let mut waited = 0u64;
+        while waited < delay_ms {
+            tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+            waited += 150;
+            if cancel_flag.load(Ordering::SeqCst) {
+                let dl = tokio::fs::metadata(part_path).await.map(|m| m.len()).unwrap_or(0);
+                return StreamOutcome::Canceled(dl);
+            }
+            if pause_flag.load(Ordering::SeqCst) {
+                let dl = tokio::fs::metadata(part_path).await.map(|m| m.len()).unwrap_or(0);
+                return StreamOutcome::Paused(dl);
+            }
+        }
+
+        let offset = tokio::fs::metadata(part_path).await.map(|m| m.len()).unwrap_or(0);
+        if offset == 0 {
+            return outcome;
+        }
+        let mut req = state
+            .download_client
+            .get(url.clone())
+            .header("User-Agent", ua)
+            .header("Accept", "*/*")
+            .header("Range", format!("bytes={offset}-"));
+        if let Some(ref_url) = referer {
+            if ref_url.starts_with("http://") || ref_url.starts_with("https://") {
+                req = req.header("Referer", ref_url);
+            }
+        }
+        if let Some(cookie) = cookie_header {
+            if !cookie.is_empty() {
+                req = req.header("Cookie", cookie);
+            }
+        }
+
+        let resp = match req.send().await {
+            Ok(r) if r.status() == reqwest::StatusCode::PARTIAL_CONTENT => r,
+            Ok(r) => {
+                outcome = StreamOutcome::Failed(
+                    offset,
+                    format!("Network error: retry returned HTTP {}", r.status()),
                 );
+                continue;
             }
-            StreamOutcome::Paused(downloaded) => {
-                state.downloads.mark_paused(&id, downloaded, total_bytes);
+            Err(err) => {
+                outcome = StreamOutcome::Failed(offset, format!("Network error: {err}"));
+                continue;
             }
-            StreamOutcome::Canceled(downloaded) => {
-                let _ = tokio::fs::remove_file(&part_path).await;
+        };
+
+        let merged_total = resp
+            .content_length()
+            .map(|rem| offset.saturating_add(rem))
+            .or(total_bytes);
+        outcome = stream_single_response_buffered(
+            resp,
+            part_path,
+            id,
+            merged_total,
+            offset,
+            cancel_flag,
+            pause_flag,
+            app,
+            state,
+        )
+        .await;
+        if matches!(outcome, StreamOutcome::Failed(_, _)) {
+            let _ = err_msg;
+            continue;
+        }
+        return outcome;
+    }
+
+    outcome
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn apply_stream_outcome(
+    outcome: StreamOutcome,
+    part_path: &Path,
+    dest_path: &Path,
+    id: &str,
+    total_bytes: Option<u64>,
+    accepts_ranges: bool,
+    app: &AppHandle,
+    state: &Arc<AppState>,
+) {
+    match outcome {
+        StreamOutcome::Completed(downloaded) => {
+            let _ = tokio::fs::rename(part_path, dest_path).await;
+            state.downloads.set_transfer_paths(id, None, accepts_ranges);
+            state.downloads.finish_item(
+                id,
+                DownloadState::Completed,
+                Some(dest_path.to_path_buf()),
+                Some(downloaded),
+                None,
+            );
+        }
+        StreamOutcome::Paused(downloaded) => {
+            state.downloads.mark_paused(id, downloaded, total_bytes);
+        }
+        StreamOutcome::Canceled(downloaded) => {
+            let _ = tokio::fs::remove_file(part_path).await;
+            state.downloads.set_transfer_paths(id, None, accepts_ranges);
+            state.downloads.finish_item(
+                id,
+                DownloadState::Canceled,
+                None,
+                Some(downloaded),
+                None,
+            );
+        }
+        StreamOutcome::Failed(downloaded, err_msg) => {
+            let keep_part = accepts_ranges && downloaded > 0 && part_path.is_file();
+            if keep_part {
+                let on_disk = tokio::fs::metadata(part_path)
+                    .await
+                    .map(|m| m.len())
+                    .unwrap_or(downloaded);
+                state
+                    .downloads
+                    .set_transfer_paths(id, Some(part_path), true);
                 state.downloads.finish_item(
-                    &id,
-                    DownloadState::Canceled,
+                    id,
+                    DownloadState::Failed,
                     None,
-                    Some(downloaded),
-                    None,
+                    Some(on_disk),
+                    Some(err_msg),
                 );
-            }
-            StreamOutcome::Failed(downloaded, err_msg) => {
-                let _ = tokio::fs::remove_file(&part_path).await;
+            } else {
+                let _ = tokio::fs::remove_file(part_path).await;
+                state.downloads.set_transfer_paths(id, None, accepts_ranges);
                 state.downloads.finish_item(
-                    &id,
+                    id,
                     DownloadState::Failed,
                     None,
                     Some(downloaded),
@@ -879,9 +1058,9 @@ pub fn start_http_download(
                 );
             }
         }
-        emit_downloads_state(&app, &state);
-        schedule_download_toast_auto_hide(&app, &state);
-    });
+    }
+    emit_downloads_state(app, state);
+    schedule_download_toast_auto_hide(app, state);
 }
 
 pub fn resume_http_download(
@@ -980,6 +1159,14 @@ pub fn resume_http_download(
             return;
         };
 
+        let accepts_ranges = resp.status() == reqwest::StatusCode::PARTIAL_CONTENT
+            || resp
+                .headers()
+                .get(reqwest::header::ACCEPT_RANGES)
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|v| v.eq_ignore_ascii_case("bytes"))
+            || item.accepts_ranges;
+
         let outcome = stream_single_response_buffered(
             resp,
             &part_path,
@@ -993,43 +1180,34 @@ pub fn resume_http_download(
         )
         .await;
 
-        match outcome {
-            StreamOutcome::Completed(downloaded) => {
-                let _ = tokio::fs::rename(&part_path, &dest_path).await;
-                state.downloads.finish_item(
-                    &id,
-                    DownloadState::Completed,
-                    Some(dest_path),
-                    Some(downloaded),
-                    None,
-                );
-            }
-            StreamOutcome::Paused(downloaded) => {
-                state.downloads.mark_paused(&id, downloaded, total_bytes);
-            }
-            StreamOutcome::Canceled(downloaded) => {
-                let _ = tokio::fs::remove_file(&part_path).await;
-                state.downloads.finish_item(
-                    &id,
-                    DownloadState::Canceled,
-                    None,
-                    Some(downloaded),
-                    None,
-                );
-            }
-            StreamOutcome::Failed(downloaded, err_msg) => {
-                let _ = tokio::fs::remove_file(&part_path).await;
-                state.downloads.finish_item(
-                    &id,
-                    DownloadState::Failed,
-                    None,
-                    Some(downloaded),
-                    Some(err_msg),
-                );
-            }
-        }
-        emit_downloads_state(&app, &state);
-        schedule_download_toast_auto_hide(&app, &state);
+        let final_outcome = finalize_or_retry_failed_stream(
+            outcome,
+            &parsed_url,
+            &ua,
+            None,
+            cookie_header.as_deref(),
+            &part_path,
+            &id,
+            total_bytes,
+            accepts_ranges,
+            &cancel_flag,
+            &pause_flag,
+            &app,
+            &state,
+        )
+        .await;
+
+        apply_stream_outcome(
+            final_outcome,
+            &part_path,
+            &dest_path,
+            &id,
+            total_bytes,
+            accepts_ranges,
+            &app,
+            &state,
+        )
+        .await;
     });
     Ok(())
 }

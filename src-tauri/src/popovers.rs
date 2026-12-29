@@ -1166,11 +1166,47 @@ pub(crate) fn build_tab_search_payload(state: &AppState, current_win_id: &str) -
         }
     }
 
+    let bookmarks: Vec<Value> = state
+        .bookmarks
+        .list(None)
+        .into_iter()
+        .take(60)
+        .map(|b| {
+            json!({
+                "id": b.id,
+                "title": b.title,
+                "url": b.url,
+                "favicon": b.favicon,
+                "folder": b.folder,
+            })
+        })
+        .collect();
+
+    let history: Vec<Value> = if current_is_private {
+        Vec::new()
+    } else {
+        let (rows, _total) = state.history.query_page(None, None, 0, 60);
+        rows.into_iter()
+            .map(|h| {
+                json!({
+                    "id": h.id,
+                    "title": h.title,
+                    "url": h.url,
+                    "favicon": h.favicon,
+                    "visitedAt": h.visited_at,
+                })
+            })
+            .collect()
+    };
+
     json!({
         "currentWindowId": current_win_id,
         "windowCount": window_count,
+        "isPrivate": current_is_private,
         "openTabs": open_tabs,
         "closedTabs": closed_tabs,
+        "bookmarks": bookmarks,
+        "history": history,
     })
 }
 
@@ -1203,8 +1239,8 @@ pub(crate) fn position_tab_search_popover(
     let win_h = logical.height.max(360.0);
     let top_h = top_chrome_height(state);
 
-    let pop_w = 488.0_f64.min((win_w - 32.0).max(300.0));
-    let pop_h = 420.0_f64.min((win_h - top_h - 32.0).max(200.0));
+    let pop_w = 516.0_f64.min((win_w - 32.0).max(300.0));
+    let pop_h = 460.0_f64.min((win_h - top_h - 32.0).max(200.0));
     let x = ((win_w - pop_w) * 0.5).max(16.0);
     let y = top_h + 12.0;
 

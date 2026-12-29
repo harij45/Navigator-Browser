@@ -20,9 +20,11 @@ pub use native_messaging::{
     NATIVE_MSG_MAX_FROM_HOST, NATIVE_MSG_MAX_TO_HOST,
 };
 pub use package::{
-    download_and_install_store_extension, extract_crx_zip_payload, install_web_extension_bytes,
-    install_web_extension_package, normalize_manifest_for_wkwebextension, parse_store_install_input,
-    remove_web_extension_package, resolve_extension_resource_dir, validate_zip_bytes_safety,
+    check_extension_update, download_and_install_store_extension, extract_crx_zip_payload,
+    install_web_extension_bytes, install_web_extension_package, is_newer_extension_version,
+    normalize_manifest_for_wkwebextension, parse_chrome_updatecheck_xml, parse_store_install_input,
+    remove_web_extension_package, resolve_extension_resource_dir,
+    upgrade_installed_extension_in_place, validate_zip_bytes_safety, ExtensionUpdateCandidate,
     StoreInstallTarget,
 };
 
@@ -32,12 +34,14 @@ pub use mac::{
     collect_extension_context_menu_groups_on_main, confirm_remove_web_extension_native,
     create_tab_webview_configuration_native,
     get_extension_diagnostics_native, get_web_extension_runtime_status_native,
-    init_web_extension_host, is_web_extension_supported_native, list_menu_extensions_native,
+    init_web_extension_host, is_web_extension_supported_native, list_extension_commands_native,
+    list_menu_extensions_native,
     notify_tab_activated_native, notify_tab_closed_native, notify_tab_opened_native,
     notify_tab_properties_changed_native, notify_tab_webview_detached_native,
     notify_window_closed_native, notify_window_focus_native,
     notify_window_opened_native, open_extension_options_native, open_extension_popup_native,
-    pick_web_extension_source_native, refresh_menu_extensions_native, sync_web_extensions_native,
+    pick_web_extension_source_native, refresh_menu_extensions_native,
+    set_extension_command_shortcut_native, sync_web_extensions_native,
     unload_extension_context_native, ExtensionContextMenuGroup,
 };
 
@@ -46,12 +50,13 @@ pub use stub::{
     cached_menu_extensions, clear_extension_diagnostics_native,
     confirm_remove_web_extension_native, get_extension_diagnostics_native,
     get_web_extension_runtime_status_native, init_web_extension_host,
-    is_web_extension_supported_native, list_menu_extensions_native, notify_tab_activated_native,
+    is_web_extension_supported_native, list_extension_commands_native,
+    list_menu_extensions_native, notify_tab_activated_native,
     notify_tab_closed_native, notify_tab_opened_native, notify_tab_properties_changed_native,
     notify_window_closed_native, notify_window_focus_native, notify_window_opened_native,
     open_extension_options_native, open_extension_popup_native, pick_web_extension_source_native,
-    refresh_menu_extensions_native, sync_web_extensions_native,
-    unload_extension_context_native,
+    refresh_menu_extensions_native, set_extension_command_shortcut_native,
+    sync_web_extensions_native, unload_extension_context_native,
 };
 
 use serde::Serialize;
@@ -70,6 +75,14 @@ pub struct MenuExtensionItem {
     pub pinned: bool,
     pub allowed_in_private: bool,
     pub icon_data_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtensionCommandInfo {
+    pub identifier: String,
+    pub description: String,
+    pub shortcut: String,
 }
 
 #[derive(Debug, Clone, Serialize)]

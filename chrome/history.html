@@ -11,6 +11,7 @@
   <link rel="stylesheet" href="styles/overrides.css" />
   <link rel="stylesheet" href="styles/light-theme.css" />
   <script src="lib/theme.js"></script>
+  <script src="lib/history-utils.js"></script>
 </head>
 <body class="internal-page-body">
   <div class="internal-page-shell">
@@ -22,6 +23,7 @@
             <polyline points="12 7 12 12 15.5 14"></polyline>
           </svg>
           <h1 class="internal-page-title">History</h1>
+          <span class="history-count-pill" id="historyCountPill" hidden></span>
           <span class="settings-toast-pill" id="historyToast" hidden></span>
         </div>
 
@@ -33,20 +35,60 @@
             </svg>
             <input type="search" id="historySearchInput" class="dl-win-search" placeholder="Search history…" spellcheck="false" autocomplete="off" aria-label="Search history" />
           </div>
-          <select class="settings-select internal-compact-select" id="historyClearRange" aria-label="Clear history range">
-            <option value="hour">Last hour</option>
-            <option value="day">Last 24 hours</option>
-            <option value="week">Last 7 days</option>
-            <option value="all" selected>All time</option>
-          </select>
-          <button type="button" class="dl-win-btn danger" id="clearHistoryBtn">Clear</button>
+
+          <div class="history-export-wrap">
+            <button type="button" class="dl-win-btn" id="historyExportBtn" aria-haspopup="menu" aria-expanded="false">Export</button>
+            <div class="history-dropdown-menu" id="historyExportMenu" role="menu" hidden>
+              <button type="button" class="history-menu-item" role="menuitem" data-export-format="csv">Export as CSV…</button>
+              <button type="button" class="history-menu-item" role="menuitem" data-export-format="json">Export as JSON…</button>
+            </div>
+          </div>
+
+          <button type="button" class="dl-win-btn danger" id="openClearDialogBtn">Clear…</button>
         </div>
       </div>
     </header>
 
-    <main class="internal-page-scroll">
+    <main class="internal-page-scroll" id="historyScroll">
       <div class="internal-page-content" id="historyContent">
+        <div class="history-filter-chip-row" id="historyFilterRow" hidden>
+          <span class="history-filter-chip" id="historyDomainChip">
+            <span id="historyDomainChipText"></span>
+            <button type="button" class="history-chip-clear" id="historyDomainChipClear" aria-label="Clear site filter">&times;</button>
+          </span>
+        </div>
+
+        <div class="bookmark-bulk-bar history-bulk-bar" id="historyBulkBar" hidden>
+          <div class="bookmark-bulk-left">
+            <span class="bookmark-bulk-count" id="historyBulkCount">0 selected</span>
+            <button type="button" class="dl-win-btn" id="historySelectAllBtn">Select all loaded</button>
+          </div>
+          <div class="bookmark-bulk-actions">
+            <button type="button" class="dl-win-btn" id="historyBulkOpenBtn">Open selected</button>
+            <button type="button" class="dl-win-btn danger" id="historyBulkDeleteBtn">Delete selected</button>
+            <button type="button" class="dl-win-btn" id="historyBulkCancelBtn">Cancel</button>
+          </div>
+        </div>
+
+        <section class="settings-group history-closed-section" id="recentlyClosedSection" hidden>
+          <button type="button" class="history-closed-toggle" id="recentlyClosedToggle" aria-expanded="true">
+            <span class="settings-group-label history-closed-heading">Recently Closed</span>
+            <span class="history-closed-meta" id="recentlyClosedMeta"></span>
+            <svg class="history-closed-chevron" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polyline points="6 9 12 15 18 9"></polyline>
+            </svg>
+          </button>
+          <div class="settings-card" id="recentlyClosedList"></div>
+        </section>
+
         <div id="historyGroups" class="history-groups"></div>
+
+        <div class="history-load-more-wrap" id="historyLoadMoreWrap" hidden>
+          <span class="history-load-status" id="historyLoadStatus"></span>
+          <button type="button" class="dl-win-btn" id="historyLoadMoreBtn">Load more</button>
+        </div>
+        <div id="historySentinel" class="history-sentinel" aria-hidden="true"></div>
+
         <div class="dl-win-empty" id="historyEmpty" hidden>
           <div class="dl-win-empty-title" id="historyEmptyTitle">No browsing history yet</div>
           <div class="dl-win-empty-sub" id="historyEmptySub">Pages you visit will appear here grouped by day.</div>
@@ -54,6 +96,68 @@
       </div>
     </main>
   </div>
+
+  <!-- Right-click context menu -->
+  <div class="history-context-menu" id="historyContextMenu" role="menu" hidden></div>
+
+  <!-- Undo delete floating banner -->
+  <div class="history-undo-bar" id="historyUndoBar" role="status" aria-live="polite" hidden>
+    <span class="history-undo-text" id="historyUndoText"></span>
+    <button type="button" class="history-undo-btn" id="historyUndoBtn">Undo</button>
+    <button type="button" class="history-undo-close" id="historyUndoClose" aria-label="Dismiss">&times;</button>
+  </div>
+
+  <!-- Clear Browsing Data Modal -->
+  <div class="history-modal-backdrop" id="historyClearModal" hidden>
+    <div class="history-modal-card" role="dialog" aria-modal="true" aria-labelledby="historyClearTitle">
+      <div class="history-modal-head">
+        <h2 class="history-modal-title" id="historyClearTitle">Clear Browsing Data</h2>
+        <button type="button" class="history-modal-close" id="historyClearClose" aria-label="Close">&times;</button>
+      </div>
+
+      <div class="history-modal-body">
+        <label class="history-modal-label" for="clearDialogRange">Time range</label>
+        <select class="settings-select history-modal-select" id="clearDialogRange">
+          <option value="hour">Last hour</option>
+          <option value="today">Today</option>
+          <option value="today_and_yesterday">Today and yesterday</option>
+          <option value="all" selected>All time</option>
+        </select>
+
+        <div class="history-modal-checks">
+          <label class="history-modal-check">
+            <input type="checkbox" id="clearOptHistory" checked />
+            <span class="history-modal-check-copy">
+              <span class="history-modal-check-title">Browsing history</span>
+              <span class="history-modal-check-sub">Removes visited pages and URLs from Navigator</span>
+            </span>
+          </label>
+          <label class="history-modal-check">
+            <input type="checkbox" id="clearOptCookies" />
+            <span class="history-modal-check-copy">
+              <span class="history-modal-check-title">Cookies and site data</span>
+              <span class="history-modal-check-sub">Signs you out of most websites and clears local storage</span>
+            </span>
+          </label>
+          <label class="history-modal-check">
+            <input type="checkbox" id="clearOptCache" />
+            <span class="history-modal-check-copy">
+              <span class="history-modal-check-title">Cached images and files</span>
+              <span class="history-modal-check-sub">Frees disk space; sites may reload assets</span>
+            </span>
+          </label>
+        </div>
+
+        <div class="history-modal-confirm-note" id="historyClearConfirmNote" hidden></div>
+      </div>
+
+      <div class="history-modal-foot">
+        <button type="button" class="dl-win-btn" id="historyClearCancel">Cancel</button>
+        <button type="button" class="dl-win-btn danger" id="historyClearSubmit">Clear Data</button>
+      </div>
+    </div>
+  </div>
+
   <script src="history.js"></script>
 </body>
 </html>

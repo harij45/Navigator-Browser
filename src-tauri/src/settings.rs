@@ -9,6 +9,22 @@ const HOME_BG_EXTS: &[&str] = &[
     "png", "jpg", "jpeg", "webp", "gif", "avif", "bmp", "tif", "tiff", "heic", "heif",
 ];
 
+fn default_true() -> bool {
+    true
+}
+
+fn default_autoplay() -> String {
+    "allow".to_string()
+}
+
+fn default_popups() -> String {
+    "block".to_string()
+}
+
+fn default_ask() -> String {
+    "ask".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default, rename_all = "camelCase")]
 pub struct PermissionSettings {
@@ -16,6 +32,14 @@ pub struct PermissionSettings {
     pub microphone: String,    // "ask" | "deny"
     pub location: String,      // "ask" | "deny"
     pub notifications: String, // "ask" | "deny"
+    #[serde(default = "default_autoplay")]
+    pub autoplay: String,      // "allow" | "mute" | "block"
+    #[serde(default = "default_popups")]
+    pub popups: String,        // "block" | "allow"
+    #[serde(default = "default_ask")]
+    pub clipboard: String,     // "ask" | "deny"
+    #[serde(default = "default_ask")]
+    pub screen_capture: String, // "ask" | "deny"
     /// Tracks one-time migration from the legacy "deny" default to "ask".
     #[serde(default)]
     pub default_ask_migrated: bool,
@@ -28,6 +52,10 @@ impl Default for PermissionSettings {
             microphone: "ask".to_string(),
             location: "ask".to_string(),
             notifications: "ask".to_string(),
+            autoplay: "allow".to_string(),
+            popups: "block".to_string(),
+            clipboard: "ask".to_string(),
+            screen_capture: "ask".to_string(),
             default_ask_migrated: true,
         }
     }
@@ -52,7 +80,17 @@ pub struct WebExtensionRecord {
     pub pinned: bool, // only shown on toolbar when explicitly pinned by user
     #[serde(default)]
     pub allowed_in_private: bool, // run content scripts/APIs in private windows (Chrome-style opt-in)
+    #[serde(default = "default_host_access_mode")]
+    pub host_access_mode: String, // "all_sites" | "on_click" | "specific_sites"
+    #[serde(default)]
+    pub allowed_hosts: Vec<String>,
+    #[serde(default)]
+    pub custom_shortcuts: std::collections::HashMap<String, String>,
     pub normalized_notes: Vec<String>,
+}
+
+fn default_host_access_mode() -> String {
+    "all_sites".to_string()
 }
 
 impl Default for WebExtensionRecord {
@@ -73,6 +111,9 @@ impl Default for WebExtensionRecord {
             has_options_page: false,
             pinned: false,
             allowed_in_private: false,
+            host_access_mode: default_host_access_mode(),
+            allowed_hosts: Vec::new(),
+            custom_shortcuts: std::collections::HashMap::new(),
             normalized_notes: Vec::new(),
         }
     }
@@ -105,6 +146,42 @@ impl ExtensionSettings {
                 && !p.contains('\\')
                 && !p.contains("..")
         });
+        for ext in &mut self.web_extensions {
+            ext.host_access_mode = match ext.host_access_mode.trim().to_ascii_lowercase().as_str() {
+                "on_click" => "on_click".to_string(),
+                "specific_sites" => "specific_sites".to_string(),
+                _ => "all_sites".to_string(),
+            };
+            let mut seen = std::collections::HashSet::new();
+            let mut clean_hosts = Vec::new();
+            for raw in &ext.allowed_hosts {
+                let h = raw
+                    .trim()
+                    .trim_start_matches("http://")
+                    .trim_start_matches("https://")
+                    .trim_start_matches("*.")
+                    .split('/')
+                    .next()
+                    .unwrap_or("")
+                    .trim()
+                    .trim_start_matches('.')
+                    .trim_end_matches('.')
+                    .to_ascii_lowercase();
+                if !h.is_empty()
+                    && h.len() <= 253
+                    && h.contains('.')
+                    && h.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.')
+                    && seen.insert(h.clone())
+                {
+                    clean_hosts.push(h);
+                    if clean_hosts.len() >= 200 {
+                        break;
+                    }
+                }
+            }
+            ext.allowed_hosts = clean_hosts;
+            ext.custom_shortcuts.retain(|k, v| !k.trim().is_empty() && v.len() <= 64);
+        }
     }
 }
 
@@ -240,6 +317,8 @@ pub struct BrowserSettings {
     pub tab_sleep_minutes: u32,    // 0 = off, or 1..=240 minutes
     pub suspend_hidden_browser: bool,
     pub pause_media_on_blur: bool,
+    #[serde(default)]
+    pub pause_media_on_blur_default_migrated: bool,
     pub cache_size_limit_mb: u32, // 0 = unlimited
 
     // 5. Downloads
@@ -255,6 +334,10 @@ pub struct BrowserSettings {
     // 7. Privacy & Security
     pub content_blocker_enabled: bool,
     pub content_blocker_allowlist: Vec<String>,
+    #[serde(default)]
+    pub filter_lists: crate::content_filters::FilterListSettings,
+    #[serde(default = "default_true")]
+    pub strip_tracking_params: bool,
     pub https_only_mode: bool,
     pub safe_browsing_enabled: bool,
 
@@ -279,7 +362,8 @@ impl Default for BrowserSettings {
             max_alive_webviews: 5,
             tab_sleep_minutes: 0,
             suspend_hidden_browser: true,
-            pause_media_on_blur: true,
+            pause_media_on_blur: false,
+            pause_media_on_blur_default_migrated: true,
             cache_size_limit_mb: 500,
             downloads: DownloadSettings::default(),
             theme: "dark".to_string(),
@@ -289,6 +373,8 @@ impl Default for BrowserSettings {
             home_widgets: HomeWidgetSettings::default(),
             content_blocker_enabled: true,
             content_blocker_allowlist: Vec::new(),
+            filter_lists: crate::content_filters::FilterListSettings::default(),
+            strip_tracking_params: true,
             https_only_mode: false,
             safe_browsing_enabled: true,
             update_repo: String::new(),
@@ -321,6 +407,19 @@ impl BrowserSettings {
         self.permissions.microphone = norm_perm(&self.permissions.microphone);
         self.permissions.location = norm_perm(&self.permissions.location);
         self.permissions.notifications = norm_perm(&self.permissions.notifications);
+        self.permissions.clipboard = norm_perm(&self.permissions.clipboard);
+        self.permissions.screen_capture = norm_perm(&self.permissions.screen_capture);
+        self.permissions.autoplay = match self.permissions.autoplay.trim().to_ascii_lowercase().as_str() {
+            "mute" => "mute".to_string(),
+            "block" | "deny" => "block".to_string(),
+            _ => "allow".to_string(),
+        };
+        self.permissions.popups = if self.permissions.popups.eq_ignore_ascii_case("allow") {
+            "allow".to_string()
+        } else {
+            "block".to_string()
+        };
+        self.filter_lists.sanitize();
         self.extensions.sanitize();
 
         if self.max_alive_webviews > 12 {
@@ -525,11 +624,17 @@ pub fn load_browser_settings(data_dir: &Path) -> BrowserSettings {
         return BrowserSettings::default();
     };
     let mut parsed: BrowserSettings = serde_json::from_str(&raw).unwrap_or_default();
-    let had_migration_flag = serde_json::from_str::<serde_json::Value>(&raw)
-        .ok()
-        .and_then(|v| v.get("permissions").and_then(|p| p.get("defaultAskMigrated")).cloned())
+    let raw_json = serde_json::from_str::<serde_json::Value>(&raw).ok();
+    let had_migration_flag = raw_json
+        .as_ref()
+        .and_then(|v| v.get("permissions").and_then(|p| p.get("defaultAskMigrated")))
+        .is_some();
+    let had_pause_blur_migration = raw_json
+        .as_ref()
+        .and_then(|v| v.get("pauseMediaOnBlurDefaultMigrated"))
         .is_some();
     parsed.sanitize();
+    let mut needs_save = false;
     if !had_migration_flag {
         if parsed.permissions.camera == "deny"
             && parsed.permissions.microphone == "deny"
@@ -542,6 +647,17 @@ pub fn load_browser_settings(data_dir: &Path) -> BrowserSettings {
             parsed.permissions.notifications = "ask".to_string();
         }
         parsed.permissions.default_ask_migrated = true;
+        needs_save = true;
+    }
+    if !had_pause_blur_migration {
+        // Older versions defaulted `pause_media_on_blur` to `true`, which paused videos
+        // whenever switching to another desktop window or app. Migrate existing configs
+        // once to `false` (matching standard browsers); users can still opt back in via Settings.
+        parsed.pause_media_on_blur = false;
+        parsed.pause_media_on_blur_default_migrated = true;
+        needs_save = true;
+    }
+    if needs_save {
         let _ = save_browser_settings(data_dir, &parsed);
     }
     parsed
@@ -584,7 +700,7 @@ mod tests {
         assert_eq!(s.permissions.notifications, "ask");
         assert_eq!(s.max_alive_webviews, 5);
         assert!(s.suspend_hidden_browser);
-        assert!(s.pause_media_on_blur);
+        assert!(!s.pause_media_on_blur);
 
         s.search_engine = "unknown".to_string();
         s.default_zoom = 4.0;
@@ -757,5 +873,26 @@ mod tests {
         parsed.sanitize();
         assert!(parsed.extensions.experimental_web_extensions);
         assert_eq!(parsed.extensions.web_extensions.len(), 1);
+    }
+
+    #[test]
+    fn web_extension_host_access_sanitizes_hosts_and_mode() {
+        let mut s = BrowserSettings::default();
+        s.extensions.web_extensions.push(WebExtensionRecord {
+            id: "ext-1".into(),
+            path: "ext-1".into(),
+            host_access_mode: "invalid".into(),
+            allowed_hosts: vec![
+                "https://*.GitHub.com/foo".into(),
+                "github.com".into(),
+                "not a host".into(),
+                "docs.rs".into(),
+            ],
+            ..Default::default()
+        });
+        s.sanitize();
+        let ext = &s.extensions.web_extensions[0];
+        assert_eq!(ext.host_access_mode, "all_sites");
+        assert_eq!(ext.allowed_hosts, vec!["github.com", "docs.rs"]);
     }
 }

@@ -117,6 +117,10 @@ pub fn is_webview_in_pip_native_sync(_webview: &tauri::Webview) -> bool {
     false
 }
 
+pub fn is_webview_playing_media_native_sync(_webview: &tauri::Webview) -> bool {
+    false
+}
+
 pub fn register_shift_escape_monitor<F: Fn() -> bool + Send + Sync + 'static>(
     _on_shift_esc: F,
 ) {
@@ -324,6 +328,17 @@ pub fn default_safari_ua() -> &'static str {
 
 pub fn clear_service_worker_registrations_native(_app: &tauri::AppHandle) {}
 
+pub fn clear_browsing_data_native(
+    _app: &tauri::AppHandle,
+    _clear_cookies: bool,
+    _clear_cache: bool,
+    _modified_since_unix: Option<i64>,
+) -> tokio::sync::oneshot::Receiver<bool> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let _ = tx.send(true);
+    rx
+}
+
 pub fn clear_website_data_native(
     _app: &tauri::AppHandle,
     _domains: Option<Vec<String>>,
@@ -489,7 +504,56 @@ pub fn sync_content_blocker_native(
 ) {
 }
 
+pub fn sync_content_blocker_lists_native(
+    _app: &tauri::AppHandle,
+    _enabled: bool,
+    _allowlist: Vec<String>,
+    _ads_enabled: bool,
+    _annoyances_enabled: bool,
+    _custom_rules: Vec<String>,
+    _data_dir: std::path::PathBuf,
+    _webview_labels: Vec<String>,
+) {
+}
+
+pub fn set_strip_tracking_params_native(_enabled: bool) {}
+
+pub fn set_autoplay_policy_native(_policy: &str) {}
+
 pub fn set_https_only_mode_native(_enabled: bool) {}
+
+pub fn authenticate_local_user_native(
+    _reason: String,
+) -> tokio::sync::oneshot::Receiver<Result<(), String>> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let _ = tx.send(Ok(()));
+    rx
+}
+
+pub fn is_passwords_auth_unlocked_native() -> bool {
+    true
+}
+
+pub fn lock_passwords_auth_native() {}
+
+pub fn copy_secret_to_clipboard_native(_text: &str, _ttl_secs: u64) {}
+
+pub fn pick_import_csv_native(
+    _app: &tauri::AppHandle,
+) -> tokio::sync::oneshot::Receiver<Option<std::path::PathBuf>> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let _ = tx.send(None);
+    rx
+}
+
+pub fn pick_export_csv_native(
+    _app: &tauri::AppHandle,
+    _default_name: String,
+) -> tokio::sync::oneshot::Receiver<Option<std::path::PathBuf>> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let _ = tx.send(None);
+    rx
+}
 
 pub fn keychain_list_all_credentials_native() -> Vec<SavedCredentialSummary> {
     Vec::new()
@@ -606,6 +670,10 @@ where
 pub fn install_webview_drag_drop_hook(_webview: &tauri::Webview) {}
 
 pub fn load_file_url_native(_webview: &tauri::Webview, _path: &std::path::Path) {}
+
+pub fn start_file_drag_native(_webview: &tauri::Webview, _path: std::path::PathBuf) -> bool {
+    false
+}
 
 pub fn confirm_close_tabs_native(
     _tab_count: usize,

@@ -858,6 +858,9 @@ pub(crate) fn attach_browser_window_chrome_and_events(
                 "window-focus",
                 is_focused,
             );
+            if is_focused {
+                refresh_native_browser_tabs_menu(&app_handle, &state_handle);
+            }
 
             let is_split = state_handle
                 .inner
@@ -1025,17 +1028,54 @@ pub(crate) fn cleanup_closing_browser_window(
     }
     state_handle.persist_session_for_window(wid_ev);
     crate::webext::notify_window_closed_native(app_handle, wid_ev.to_string());
-    let (removed_tabs, any_windows_left, any_private_left) = {
+    let (removed_tabs, recorded_closed_win, any_windows_left, any_private_left) = {
         let mut guard = state_handle.inner.write().unwrap();
         let rem = guard.remove_window(wid_ev);
-        let tabs = rem
-            .map(|w| w.created_tab_webviews.into_iter().collect::<Vec<_>>())
-            .unwrap_or_default();
-        (tabs, !guard.windows.is_empty(), guard.has_any_private_window())
+        let mut recorded = false;
+        let tabs = if let Some(w) = rem {
+            if !w.is_private {
+                let saved_tabs: Vec<crate::state::ClosedTab> = w
+                    .tabs
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, t)| !t.is_home() && t.is_web())
+                    .map(|(idx, t)| crate::state::ClosedTab {
+                        url: t.url.clone(),
+                        title: t.title.clone(),
+                        favicon: t.favicon.clone(),
+                        index: idx,
+                    })
+                    .collect();
+                if !saved_tabs.is_empty() {
+                    guard.closed_windows.push(crate::state::ClosedWindow {
+                        id: uuid::Uuid::new_v4().to_string(),
+                        tabs: saved_tabs,
+                        closed_at: chrono::Utc::now().to_rfc3339(),
+                    });
+                    if guard.closed_windows.len() > 10 {
+                        guard.closed_windows.remove(0);
+                    }
+                    recorded = true;
+                }
+            }
+            w.created_tab_webviews.into_iter().collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
+        (
+            tabs,
+            recorded,
+            !guard.windows.is_empty(),
+            guard.has_any_private_window(),
+        )
     };
+    if recorded_closed_win {
+        emit_to_all_windows_chrome(app_handle, state_handle, "browser-history", "history-updated", ());
+    }
     crate::native::cleanup_split_dividers_native(app_handle, wid_ev);
     crate::native::cleanup_native_pdf_view(app_handle, wid_ev);
     cleanup_window_overlay_states(wid_ev);
+    refresh_native_browser_tabs_menu(app_handle, state_handle);
     for tid in removed_tabs {
         clear_webview_frame_cache(&tid);
         crate::webext::notify_tab_closed_native(app_handle, tid.clone());

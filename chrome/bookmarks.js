@@ -13,6 +13,8 @@
   const overflowMenu = document.getElementById('bmOverflowMenu');
   const importBtn = document.getElementById('importBookmarksBtn');
   const exportBtn = document.getElementById('exportBookmarksBtn');
+  const findDupBtn = document.getElementById('findDuplicatesBtn');
+  const bmUtils = window.WbBookmarksUtils;
 
   const foldersEl = document.getElementById('bookmarkFolders');
   const folderControlsEl = document.getElementById('bookmarkFolderControls');
@@ -73,11 +75,22 @@
   const confirmBodyEl = document.getElementById('bmConfirmBody');
   const confirmCancelBtn = document.getElementById('bmConfirmCancel');
   const confirmOkBtn = document.getElementById('bmConfirmOk');
+  const dupModalBackdrop = document.getElementById('bmDupModalBackdrop');
+  const dupSummaryEl = document.getElementById('bmDupSummary');
+  const dupListEl = document.getElementById('bmDupList');
+  const dupCloseBtn = document.getElementById('bmDupCloseBtn');
+  const dupRemoveBtn = document.getElementById('bmDupRemoveBtn');
+  const contextMenuEl = document.getElementById('bmContextMenu');
+  const undoBarEl = document.getElementById('bmUndoBar');
+  const undoTextEl = document.getElementById('bmUndoText');
+  const undoBtn = document.getElementById('bmUndoBtn');
+  const undoDismissBtn = document.getElementById('bmUndoDismissBtn');
   const toastEl = document.getElementById('bookmarksToast');
 
   const GLOBE_SVG = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9.5"></circle><line x1="2.5" y1="12" x2="21.5" y2="12"></line><path d="M12 2.5a14.5 14.5 0 0 1 0 19 14.5 14.5 0 0 1 0-19z"></path></svg>';
   const FOLDER_SVG = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg>';
   const ALL_SVG = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path></svg>';
+  const MORE_SVG = '<svg width="13" height="13" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><circle cx="8" cy="3.2" r="1.3"></circle><circle cx="8" cy="8" r="1.3"></circle><circle cx="8" cy="12.8" r="1.3"></circle></svg>';
 
   let allBookmarks = [];
   let allFolders = ['Bookmarks'];
@@ -94,6 +107,10 @@
   let pendingConfirmFn = null;
   let inspDirty = false;
   let inspLoadedId = null;
+  let undoStack = [];
+  let undoTimer = null;
+  let currentDupIds = [];
+  let openMenuRowId = null;
 
   function showToast(msg, isError = false) {
     if (!toastEl) return;
@@ -106,7 +123,191 @@
     }, 2400);
   }
 
+  function showUndoBar(entries, label) {
+    if (!Array.isArray(entries) || !entries.length) return;
+    undoStack = entries;
+    clearTimeout(undoTimer);
+    if (undoTextEl) {
+      undoTextEl.textContent = label || `Deleted ${entries.length} bookmark${entries.length === 1 ? '' : 's'}`;
+    }
+    if (undoBarEl) undoBarEl.hidden = false;
+    undoTimer = setTimeout(() => {
+      if (undoBarEl) undoBarEl.hidden = true;
+      undoStack = [];
+    }, 9000);
+  }
+
+  function hideUndoBar() {
+    clearTimeout(undoTimer);
+    undoStack = [];
+    if (undoBarEl) undoBarEl.hidden = true;
+  }
+
+  async function performUndo() {
+    if (!undoStack.length) return;
+    const toRestore = undoStack;
+    hideUndoBar();
+    try {
+      const res = await invoke('chrome_restore_bookmarks', { entries: toRestore });
+      const n = Number(res?.restored || 0);
+      showToast(n > 0 ? `Restored ${n} bookmark${n === 1 ? '' : 's'}` : 'Nothing to restore');
+      await loadBookmarks();
+    } catch (err) {
+      showToast(String(err), true);
+    }
+  }
+
+  async function deleteSingleBookmarkWithUndo(entry) {
+    if (!entry) return;
+    try {
+      const res = await invoke('chrome_remove_bookmark', { idOrUrl: entry.id });
+      const deleted = Array.isArray(res?.deletedEntries) && res.deletedEntries.length
+        ? res.deletedEntries
+        : [entry];
+      showUndoBar(deleted, `Deleted “${entry.title || formatDisplayHost(entry.url)}”`);
+      await loadBookmarks();
+    } catch (err) {
+      showToast(String(err), true);
+    }
+  }
+
+  function closeContextMenu() {
+    if (!contextMenuEl) return;
+    contextMenuEl.hidden = true;
+    contextMenuEl.replaceChildren();
+    openMenuRowId = null;
+    for (const btn of listEl?.querySelectorAll('.bm-row-more.is-open') || []) {
+      btn.classList.remove('is-open');
+    }
+  }
+
+  function copyLink(url) {
+    void invoke('chrome_copy_text', { text: url })
+      .then(() => showToast('Bookmark link copied'))
+      .catch(() => {
+        void navigator.clipboard?.writeText?.(url)
+          .then(() => showToast('Bookmark link copied'))
+          .catch(() => showToast('Could not copy link', true));
+      });
+  }
+
+  function openContextMenu(entry, x, y, triggerBtn = null) {
+    if (!contextMenuEl || !entry) return;
+    closeOverflowMenu();
+    closeContextMenu();
+    openMenuRowId = entry.id;
+    if (triggerBtn) triggerBtn.classList.add('is-open');
+
+    const items = [
+      { label: 'Open', run: () => void invoke('chrome_open_url', { url: entry.url, newTab: false, background: false }).catch((err) => showToast(String(err), true)) },
+      { label: 'Open in New Tab', run: () => void invoke('chrome_open_url', { url: entry.url, newTab: true, background: true }).catch((err) => showToast(String(err), true)) },
+      { label: 'Open in New Window', run: () => void invoke('chrome_new_window', { url: entry.url }).catch((err) => showToast(String(err), true)) },
+      { label: 'Open in Private Window', run: () => void invoke('chrome_new_private_window', { url: entry.url }).catch((err) => showToast(String(err), true)) },
+      { sep: true },
+      { label: 'Copy Link', run: () => copyLink(entry.url) },
+      {
+        label: 'Edit',
+        run: () => {
+          selectedBookmarkId = entry.id;
+          renderList();
+          renderInspector(true);
+          inspTitleInput?.focus();
+          inspTitleInput?.select();
+        },
+      },
+      { sep: true },
+      { label: 'Delete', danger: true, run: () => void deleteSingleBookmarkWithUndo(entry) },
+    ];
+
+    contextMenuEl.replaceChildren();
+    for (const def of items) {
+      if (def.sep) {
+        const sep = document.createElement('div');
+        sep.className = 'bm-context-sep';
+        contextMenuEl.appendChild(sep);
+        continue;
+      }
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `bm-menu-item${def.danger ? ' is-danger' : ''}`;
+      btn.setAttribute('role', 'menuitem');
+      btn.textContent = def.label;
+      btn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        closeContextMenu();
+        def.run();
+      });
+      contextMenuEl.appendChild(btn);
+    }
+
+    contextMenuEl.hidden = false;
+    const rect = contextMenuEl.getBoundingClientRect();
+    const maxX = Math.max(8, window.innerWidth - rect.width - 8);
+    const maxY = Math.max(8, window.innerHeight - rect.height - 8);
+    contextMenuEl.style.left = `${Math.min(maxX, Math.max(8, x))}px`;
+    contextMenuEl.style.top = `${Math.min(maxY, Math.max(8, y))}px`;
+  }
+
+  function closeDupModal() {
+    if (dupModalBackdrop) dupModalBackdrop.hidden = true;
+    currentDupIds = [];
+  }
+
+  function openDupModal() {
+    closeAddModal();
+    closeFolderModal();
+    closeConfirmModal();
+    closeContextMenu();
+    const groups = bmUtils ? bmUtils.findDuplicateBookmarkGroups(allBookmarks) : [];
+    const dupIds = groups.flatMap((g) => g.duplicates.map((d) => d.id));
+    currentDupIds = dupIds;
+    if (dupListEl) dupListEl.replaceChildren();
+
+    if (!groups.length) {
+      if (dupSummaryEl) dupSummaryEl.textContent = 'No duplicate bookmarks found. Your library is clean.';
+      if (dupRemoveBtn) dupRemoveBtn.hidden = true;
+    } else {
+      if (dupSummaryEl) {
+        dupSummaryEl.textContent = `Found ${dupIds.length} duplicate bookmark${dupIds.length === 1 ? '' : 's'} across ${groups.length} URL${groups.length === 1 ? '' : 's'}. The oldest copy in each group will be kept.`;
+      }
+      if (dupRemoveBtn) {
+        dupRemoveBtn.hidden = false;
+        dupRemoveBtn.textContent = `Remove ${dupIds.length} Duplicate${dupIds.length === 1 ? '' : 's'}`;
+      }
+      for (const g of groups) {
+        const groupEl = document.createElement('div');
+        groupEl.className = 'bm-dup-group';
+
+        const hdr = document.createElement('div');
+        hdr.className = 'bm-dup-group-head';
+        hdr.textContent = g.keep.title || g.displayUrl;
+        const urlEl = document.createElement('div');
+        urlEl.className = 'bm-dup-group-url';
+        urlEl.textContent = g.displayUrl;
+        hdr.appendChild(urlEl);
+        groupEl.appendChild(hdr);
+
+        for (const item of g.items) {
+          const isKeep = item.id === g.keep.id;
+          const row = document.createElement('div');
+          row.className = `bm-dup-item${isKeep ? ' is-keep' : ' is-remove'}`;
+          const name = document.createElement('span');
+          name.className = 'bm-dup-item-folder';
+          name.textContent = `${formatFolderLabel(item.folder)} · ${item.title || g.displayUrl}`;
+          const tag = document.createElement('span');
+          tag.className = `bm-dup-tag${isKeep ? ' is-keep' : ' is-remove'}`;
+          tag.textContent = isKeep ? 'Keep' : 'Remove';
+          row.append(name, tag);
+          groupEl.appendChild(row);
+        }
+        dupListEl?.appendChild(groupEl);
+      }
+    }
+    if (dupModalBackdrop) dupModalBackdrop.hidden = false;
+  }
+
   function formatDisplayHost(rawUrl) {
+    if (bmUtils) return bmUtils.formatBookmarkDisplayUrl(rawUrl);
     try {
       const u = new URL(rawUrl);
       const host = u.hostname.replace(/^www\./i, '');
@@ -118,6 +319,7 @@
   }
 
   function formatFolderLabel(f) {
+    if (bmUtils) return bmUtils.formatFolderLabel(f);
     if (!f || f === 'Bookmarks') return 'Bookmarks Bar';
     return f.replace(/\//g, ' / ');
   }
@@ -144,6 +346,7 @@
     let idx = 0;
     const tryNext = () => {
       if (idx >= candidates.length) {
+        wrap.classList.remove('has-favicon');
         img.remove();
         return;
       }
@@ -151,6 +354,7 @@
     };
     img.addEventListener('load', () => {
       if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+        wrap.classList.add('has-favicon');
         wrap.replaceChildren(img);
       } else {
         tryNext();
@@ -359,6 +563,14 @@
   }
 
   function getFilteredAndSorted() {
+    if (bmUtils) {
+      return bmUtils.filterAndSortBookmarks(allBookmarks, {
+        folder: activeFolder,
+        query: searchInput?.value || '',
+        sortCol,
+        sortDir,
+      });
+    }
     const q = String(searchInput?.value || '').trim().toLowerCase();
     const folderPrefix = activeFolder !== 'ALL' ? `${activeFolder}/` : '';
     const filtered = allBookmarks.filter((b) => {
@@ -505,7 +717,35 @@
       folderCell.className = 'bm-row-folder';
       folderCell.textContent = formatFolderLabel(entry.folder);
 
-      row.append(nameCell, urlCell, folderCell);
+      const moreCell = document.createElement('div');
+      moreCell.className = 'bm-row-actions';
+      const moreBtn = document.createElement('button');
+      moreBtn.type = 'button';
+      moreBtn.className = `bm-row-more${openMenuRowId === entry.id ? ' is-open' : ''}`;
+      moreBtn.title = 'More actions';
+      moreBtn.setAttribute('aria-label', `Actions for ${entry.title || entry.url}`);
+      moreBtn.setAttribute('aria-haspopup', 'menu');
+      moreBtn.innerHTML = MORE_SVG;
+      moreBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (openMenuRowId === entry.id) {
+          closeContextMenu();
+          return;
+        }
+        const rect = moreBtn.getBoundingClientRect();
+        openContextMenu(entry, rect.left - 140, rect.bottom + 4, moreBtn);
+      });
+      moreCell.appendChild(moreBtn);
+
+      row.append(nameCell, urlCell, folderCell, moreCell);
+      row.addEventListener('contextmenu', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        selectedBookmarkId = entry.id;
+        renderList();
+        renderInspector(true);
+        openContextMenu(entry, e.clientX, e.clientY);
+      });
       row.addEventListener('click', (e) => {
         if (selectMode) {
           if (e.shiftKey && lastClickedId && lastVisibleIds.includes(lastClickedId)) {
@@ -580,7 +820,40 @@
     if (!overflowMenu.hidden && !e.target.closest('.bm-overflow-wrap')) {
       closeOverflowMenu();
     }
+    if (contextMenuEl && !contextMenuEl.hidden && !e.target.closest('.bm-context-menu') && !e.target.closest('.bm-row-more')) {
+      closeContextMenu();
+    }
   });
+
+  findDupBtn?.addEventListener('click', () => {
+    closeOverflowMenu();
+    openDupModal();
+  });
+
+  dupCloseBtn?.addEventListener('click', closeDupModal);
+  dupModalBackdrop?.addEventListener('click', (e) => {
+    if (e.target === dupModalBackdrop) closeDupModal();
+  });
+  dupRemoveBtn?.addEventListener('click', () => {
+    const ids = [...currentDupIds];
+    if (!ids.length) return;
+    closeDupModal();
+    void invoke('chrome_bulk_bookmarks_action', { action: 'delete', ids, folder: null })
+      .then((res) => {
+        const deleted = Array.isArray(res?.deletedEntries) ? res.deletedEntries : [];
+        const n = Number(res?.affected || deleted.length);
+        if (deleted.length) {
+          showUndoBar(deleted, `Removed ${n} duplicate bookmark${n === 1 ? '' : 's'}`);
+        } else {
+          showToast(`Removed ${n} duplicate bookmark${n === 1 ? '' : 's'}`);
+        }
+        return loadBookmarks();
+      })
+      .catch((err) => showToast(String(err), true));
+  });
+
+  undoBtn?.addEventListener('click', () => void performUndo());
+  undoDismissBtn?.addEventListener('click', hideUndoBar);
 
   importBtn?.addEventListener('click', () => {
     closeOverflowMenu();
@@ -636,8 +909,17 @@
     })
       .then((res) => {
         const n = Number(res?.affected || 0);
-        if (action === 'delete') selectedIds.clear();
-        showToast(label(n, formatFolderLabel(targetFolder)));
+        if (action === 'delete') {
+          selectedIds.clear();
+          const deleted = Array.isArray(res?.deletedEntries) ? res.deletedEntries : [];
+          if (deleted.length) {
+            showUndoBar(deleted, `Deleted ${n} bookmark${n === 1 ? '' : 's'}`);
+          } else {
+            showToast(label(n, formatFolderLabel(targetFolder)));
+          }
+        } else {
+          showToast(label(n, formatFolderLabel(targetFolder)));
+        }
         return loadBookmarks();
       })
       .catch((err) => showToast(String(err), true));
@@ -716,24 +998,13 @@
   inspCopyBtn?.addEventListener('click', () => {
     const entry = allBookmarks.find((b) => b.id === selectedBookmarkId);
     if (!entry) return;
-    void navigator.clipboard?.writeText?.(entry.url)
-      .then(() => showToast('Bookmark link copied'))
-      .catch(() => showToast('Could not copy link', true));
+    copyLink(entry.url);
   });
 
   inspDeleteBtn?.addEventListener('click', () => {
     const entry = allBookmarks.find((b) => b.id === selectedBookmarkId);
     if (!entry) return;
-    openConfirmModal(
-      `Delete “${entry.title || formatDisplayHost(entry.url)}”?`,
-      'This bookmark will be removed permanently.',
-      'Delete',
-      async () => {
-        await invoke('chrome_remove_bookmark', { idOrUrl: entry.id });
-        showToast('Bookmark removed');
-        await loadBookmarks();
-      }
-    );
+    void deleteSingleBookmarkWithUndo(entry);
   });
 
   inspTitleInput?.addEventListener('input', syncInspectorButtons);
@@ -892,6 +1163,23 @@
       return;
     }
 
+    if (dupModalBackdrop && !dupModalBackdrop.hidden) {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        closeDupModal();
+      }
+      return;
+    }
+
+    if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === 'z') {
+      const tag = document.activeElement?.tagName;
+      if (tag !== 'INPUT' && tag !== 'TEXTAREA' && undoStack.length > 0) {
+        e.preventDefault();
+        void performUndo();
+        return;
+      }
+    }
+
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'f') {
       e.preventDefault();
       searchInput?.focus();
@@ -900,7 +1188,9 @@
     }
 
     if (e.key === 'Escape') {
-      if (!overflowMenu.hidden) {
+      if (contextMenuEl && !contextMenuEl.hidden) {
+        closeContextMenu();
+      } else if (!overflowMenu.hidden) {
         closeOverflowMenu();
       } else if (selectMode) {
         e.preventDefault();
@@ -943,16 +1233,7 @@
       }).catch((err) => showToast(String(err), true));
     } else if (e.key === 'Delete' || e.key === 'Backspace') {
       e.preventDefault();
-      openConfirmModal(
-        `Delete “${entry.title || formatDisplayHost(entry.url)}”?`,
-        'This bookmark will be removed permanently.',
-        'Delete',
-        async () => {
-          await invoke('chrome_remove_bookmark', { idOrUrl: entry.id });
-          showToast('Bookmark removed');
-          await loadBookmarks();
-        }
-      );
+      void deleteSingleBookmarkWithUndo(entry);
     }
   });
 

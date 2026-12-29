@@ -215,8 +215,19 @@ impl DownloadManager {
         let (item, snapshot) = {
             let mut items = self.items.lock().unwrap();
             let it = items.iter_mut().find(|i| i.id == id)?;
-            if it.state != DownloadState::Paused {
+            let part_bytes = it
+                .part_path
+                .as_deref()
+                .and_then(|p| std::fs::metadata(p).ok())
+                .filter(|m| m.is_file())
+                .map(|m| m.len());
+            let can_resume = it.state == DownloadState::Paused
+                || (it.state == DownloadState::Failed && part_bytes.is_some());
+            if !can_resume {
                 return None;
+            }
+            if let Some(len) = part_bytes {
+                it.downloaded_bytes = len;
             }
             it.state = DownloadState::Downloading;
             it.error = None;
@@ -825,5 +836,65 @@ mod tests {
         let (txt_bytes, txt_mime) = decode_data_url("data:text/plain,hello%20world").unwrap();
         assert_eq!(txt_mime.as_deref(), Some("text/plain"));
         assert_eq!(txt_bytes, b"hello world");
+    }
+
+    #[test]
+    fn prepare_resume_supports_paused_and_failed_with_part_file() {
+        let dir = std::env::temp_dir().join(format!("wb-dl-resume-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let part_file = dir.join("movie.mp4.part");
+        std::fs::write(&part_file, vec![0u8; 4096]).unwrap();
+
+        let make_item = |id: &str, state: DownloadState, part_path: Option<String>| DownloadItem {
+            id: id.to_string(),
+            is_private: false,
+            url: format!("https://example.com/{id}.mp4"),
+            filename: format!("{id}.mp4"),
+            path: dir.join(format!("{id}.mp4")).to_string_lossy().to_string(),
+            host: "example.com".to_string(),
+            total_bytes: Some(16_384),
+            downloaded_bytes: 512,
+            speed_bps: 0.0,
+            eta_seconds: None,
+            state,
+            error: if state == DownloadState::Failed {
+                Some("Network error: reset".to_string())
+            } else {
+                None
+            },
+            started_at: chrono::Utc::now().to_rfc3339(),
+            finished_at: None,
+            accepts_ranges: part_path.is_some(),
+            part_path,
+        };
+
+        let mgr = DownloadManager::new_with_persistence(&dir, false);
+        mgr.insert_item(make_item("paused-ok", DownloadState::Paused, Some(part_file.to_string_lossy().to_string())));
+        mgr.insert_item(make_item("failed-with-part", DownloadState::Failed, Some(part_file.to_string_lossy().to_string())));
+        mgr.insert_item(make_item("failed-no-part", DownloadState::Failed, None));
+
+        let (paused_res, _, _) = mgr.prepare_resume("paused-ok").expect("paused item should resume");
+        assert_eq!(paused_res.state, DownloadState::Downloading);
+        assert_eq!(paused_res.downloaded_bytes, 4096);
+
+        let (failed_res, _, _) = mgr.prepare_resume("failed-with-part").expect("failed item with .part should resume");
+        assert_eq!(failed_res.state, DownloadState::Downloading);
+        assert_eq!(failed_res.downloaded_bytes, 4096);
+        assert!(failed_res.error.is_none());
+
+        assert!(mgr.prepare_resume("failed-no-part").is_none());
+
+        // Verify persisted interrupted Downloading with .part file reloads as Paused.
+        let pdir = std::env::temp_dir().join(format!("wb-dl-reload-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&pdir).unwrap();
+        let ppart = pdir.join("archive.zip.part");
+        std::fs::write(&ppart, b"partial").unwrap();
+        let initial = vec![make_item("interrupted", DownloadState::Downloading, Some(ppart.to_string_lossy().to_string()))];
+        save_history(&pdir.join("downloads-history.json"), &initial);
+        let reloaded = DownloadManager::new_with_persistence(&pdir, true);
+        let list = reloaded.items.lock().unwrap();
+        assert_eq!(list[0].state, DownloadState::Paused);
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&pdir);
     }
 }

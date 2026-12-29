@@ -2,11 +2,13 @@ use crate::state::{BrowserTab, SplitGroup};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+#[cfg(not(target_os = "macos"))]
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, RwLock};
 use std::time::Duration;
 use url::Url;
 
+#[cfg(not(target_os = "macos"))]
 const MAX_HISTORY_ENTRIES: usize = 5000;
 
 fn unique_tmp_path(path: &Path) -> PathBuf {
@@ -40,6 +42,7 @@ fn write_json_atomic<T: Serialize>(path: &Path, value: &T) -> Result<(), String>
     write_json_bytes_atomic(path, &json)
 }
 
+#[cfg(not(target_os = "macos"))]
 fn write_json_atomic_compact<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
     let json = serde_json::to_string(value).map_err(|e| e.to_string())?;
     write_json_bytes_atomic(path, &json)
@@ -86,6 +89,118 @@ pub struct HistoryEntry {
     pub visit_count: u32,
 }
 
+pub fn history_clear_cutoff_utc(range: Option<&str>) -> Option<chrono::DateTime<chrono::Utc>> {
+    use chrono::{Local, TimeZone, Utc};
+    match range.unwrap_or("all") {
+        "hour" => Some(Utc::now() - chrono::Duration::hours(1)),
+        "today" => {
+            let today = Local::now().date_naive();
+            let naive = today.and_hms_opt(0, 0, 0)?;
+            Local
+                .from_local_datetime(&naive)
+                .earliest()
+                .map(|dt| dt.with_timezone(&Utc))
+                .or_else(|| Some(Utc::now() - chrono::Duration::days(1)))
+        }
+        "today_and_yesterday" => {
+            let yesterday = Local::now().date_naive() - chrono::Duration::days(1);
+            let naive = yesterday.and_hms_opt(0, 0, 0)?;
+            Local
+                .from_local_datetime(&naive)
+                .earliest()
+                .map(|dt| dt.with_timezone(&Utc))
+                .or_else(|| Some(Utc::now() - chrono::Duration::days(2)))
+        }
+        "day" => Some(Utc::now() - chrono::Duration::days(1)),
+        "week" => Some(Utc::now() - chrono::Duration::days(7)),
+        _ => None,
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub struct HistoryStore {
+    inner: crate::history_db::SqliteHistoryStore,
+}
+
+#[cfg(target_os = "macos")]
+impl HistoryStore {
+    pub fn new(data_dir: &Path) -> Self {
+        Self {
+            inner: crate::history_db::SqliteHistoryStore::new(data_dir),
+        }
+    }
+
+    pub fn flush_now(&self) {
+        self.inner.flush_now();
+    }
+
+    pub fn record_visit(&self, raw_url: &str, raw_title: &str, favicon: Option<String>) -> bool {
+        self.inner.record_visit(raw_url, raw_title, favicon)
+    }
+
+    pub fn record_visit_for_tab(
+        &self,
+        tab_id: Option<&str>,
+        raw_url: &str,
+        raw_title: &str,
+        favicon: Option<String>,
+    ) -> bool {
+        self.inner
+            .record_visit_for_tab(tab_id, raw_url, raw_title, favicon)
+    }
+
+    pub fn all_entries(&self) -> Vec<HistoryEntry> {
+        self.inner.all_entries()
+    }
+
+    pub fn query(&self, search: Option<&str>, limit: usize) -> Vec<HistoryEntry> {
+        self.inner.query(search, limit)
+    }
+
+    pub fn query_page(
+        &self,
+        search: Option<&str>,
+        domain: Option<&str>,
+        offset: usize,
+        limit: usize,
+    ) -> (Vec<HistoryEntry>, usize) {
+        self.inner.query_page(search, domain, offset, limit)
+    }
+
+    pub fn export_entries(&self, search: Option<&str>, domain: Option<&str>) -> Vec<HistoryEntry> {
+        self.inner.export_entries(search, domain)
+    }
+
+    pub fn delete(&self, id: &str) -> bool {
+        self.inner.delete(id)
+    }
+
+    pub fn delete_many(&self, ids: &[String]) -> Vec<HistoryEntry> {
+        self.inner.delete_many(ids)
+    }
+
+    pub fn delete_domain(&self, domain: &str) -> usize {
+        self.inner.delete_domain(domain)
+    }
+
+    pub fn delete_domain_returning(&self, domain: &str) -> Vec<HistoryEntry> {
+        self.inner.delete_domain_returning(domain)
+    }
+
+    pub fn restore_entries(&self, entries: &[HistoryEntry]) -> usize {
+        self.inner.restore_entries(entries)
+    }
+
+    pub fn clear(&self, range: Option<&str>) {
+        self.inner.clear(range);
+    }
+
+    pub fn import_entries(&self, items: Vec<(String, String, u32, String)>) -> usize {
+        self.inner.import_entries(items)
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
 struct HistoryStoreInner {
     path: PathBuf,
     entries: RwLock<Vec<HistoryEntry>>,
@@ -95,6 +210,7 @@ struct HistoryStoreInner {
     notify_cv: Condvar,
 }
 
+#[cfg(not(target_os = "macos"))]
 impl HistoryStoreInner {
     fn flush_if_dirty(&self) {
         if !self.dirty.swap(false, Ordering::AcqRel) {
@@ -105,10 +221,12 @@ impl HistoryStoreInner {
     }
 }
 
+#[cfg(not(target_os = "macos"))]
 pub struct HistoryStore {
     inner: Arc<HistoryStoreInner>,
 }
 
+#[cfg(not(target_os = "macos"))]
 impl Drop for HistoryStore {
     fn drop(&mut self) {
         self.inner.shutdown.store(true, Ordering::Release);
@@ -120,6 +238,7 @@ impl Drop for HistoryStore {
     }
 }
 
+#[cfg(not(target_os = "macos"))]
 impl HistoryStore {
     pub fn new(data_dir: &Path) -> Self {
         let path = data_dir.join("history.json");
@@ -168,6 +287,16 @@ impl HistoryStore {
     }
 
     pub fn record_visit(&self, raw_url: &str, raw_title: &str, favicon: Option<String>) -> bool {
+        self.record_visit_for_tab(None, raw_url, raw_title, favicon)
+    }
+
+    pub fn record_visit_for_tab(
+        &self,
+        _tab_id: Option<&str>,
+        raw_url: &str,
+        raw_title: &str,
+        favicon: Option<String>,
+    ) -> bool {
         let Ok(parsed) = Url::parse(raw_url.trim()) else {
             return false;
         };
@@ -281,68 +410,138 @@ impl HistoryStore {
     }
 
     pub fn query(&self, search: Option<&str>, limit: usize) -> Vec<HistoryEntry> {
+        self.query_page(search, None, 0, limit).0
+    }
+
+    pub fn export_entries(&self, search: Option<&str>, domain: Option<&str>) -> Vec<HistoryEntry> {
+        self.query_page(search, domain, 0, MAX_HISTORY_ENTRIES).0
+    }
+
+    pub fn query_page(
+        &self,
+        search: Option<&str>,
+        domain: Option<&str>,
+        offset: usize,
+        limit: usize,
+    ) -> (Vec<HistoryEntry>, usize) {
         let q = search.unwrap_or("").trim().to_ascii_lowercase();
+        let dom = domain
+            .unwrap_or("")
+            .trim()
+            .trim_start_matches('.')
+            .to_ascii_lowercase();
         let cap = limit.clamp(1, MAX_HISTORY_ENTRIES);
         let entries = self.inner.entries.read().unwrap();
-        entries
+        let matched: Vec<HistoryEntry> = entries
             .iter()
             .filter(|e| {
-                q.is_empty()
+                let q_ok = q.is_empty()
                     || e.title.to_ascii_lowercase().contains(&q)
-                    || e.url.to_ascii_lowercase().contains(&q)
+                    || e.url.to_ascii_lowercase().contains(&q);
+                let d_ok = dom.is_empty()
+                    || Url::parse(&e.url)
+                        .ok()
+                        .and_then(|u| u.host_str().map(|h| h.to_ascii_lowercase()))
+                        .is_some_and(|h| h == dom || h.ends_with(&format!(".{dom}")));
+                q_ok && d_ok
             })
-            .take(cap)
             .cloned()
-            .collect()
+            .collect();
+        let total = matched.len();
+        let page = matched.into_iter().skip(offset).take(cap).collect();
+        (page, total)
     }
 
     pub fn delete(&self, id: &str) -> bool {
-        {
-            let mut entries = self.inner.entries.write().unwrap();
-            let before = entries.len();
-            entries.retain(|e| e.id != id);
-            if entries.len() == before {
-                return false;
-            }
-        }
-        self.inner.dirty.store(true, Ordering::Release);
-        self.flush_now();
-        true
+        !self.delete_many(&[id.to_string()]).is_empty()
     }
 
-    pub fn delete_domain(&self, domain: &str) -> usize {
-        let target = domain.trim().trim_start_matches('.').to_ascii_lowercase();
-        if target.is_empty() {
-            return 0;
+    pub fn delete_many(&self, ids: &[String]) -> Vec<HistoryEntry> {
+        if ids.is_empty() {
+            return Vec::new();
         }
+        let id_set: std::collections::HashSet<&str> = ids.iter().map(|s| s.trim()).collect();
         let removed = {
             let mut entries = self.inner.entries.write().unwrap();
-            let before = entries.len();
-            entries.retain(|e| {
-                let Some(host) = Url::parse(&e.url)
-                    .ok()
-                    .and_then(|u| u.host_str().map(|h| h.to_ascii_lowercase()))
-                else {
-                    return true;
-                };
-                !(host == target || host.ends_with(&format!(".{target}")))
-            });
-            before.saturating_sub(entries.len())
+            let mut deleted = Vec::new();
+            let mut kept = Vec::with_capacity(entries.len());
+            for e in entries.drain(..) {
+                if id_set.contains(e.id.as_str()) {
+                    deleted.push(e);
+                } else {
+                    kept.push(e);
+                }
+            }
+            *entries = kept;
+            deleted
         };
-        if removed > 0 {
+        if !removed.is_empty() {
             self.inner.dirty.store(true, Ordering::Release);
             self.flush_now();
         }
         removed
     }
 
-    pub fn clear(&self, range: Option<&str>) {
-        let cutoff = match range.unwrap_or("all") {
-            "hour" => Some(chrono::Utc::now() - chrono::Duration::hours(1)),
-            "day" => Some(chrono::Utc::now() - chrono::Duration::days(1)),
-            "week" => Some(chrono::Utc::now() - chrono::Duration::days(7)),
-            _ => None,
+    pub fn delete_domain(&self, domain: &str) -> usize {
+        self.delete_domain_returning(domain).len()
+    }
+
+    pub fn delete_domain_returning(&self, domain: &str) -> Vec<HistoryEntry> {
+        let target = domain.trim().trim_start_matches('.').to_ascii_lowercase();
+        if target.is_empty() {
+            return Vec::new();
+        }
+        let removed = {
+            let mut entries = self.inner.entries.write().unwrap();
+            let mut deleted = Vec::new();
+            let mut kept = Vec::with_capacity(entries.len());
+            for e in entries.drain(..) {
+                let matches = Url::parse(&e.url)
+                    .ok()
+                    .and_then(|u| u.host_str().map(|h| h.to_ascii_lowercase()))
+                    .is_some_and(|h| h == target || h.ends_with(&format!(".{target}")));
+                if matches {
+                    deleted.push(e);
+                } else {
+                    kept.push(e);
+                }
+            }
+            *entries = kept;
+            deleted
         };
+        if !removed.is_empty() {
+            self.inner.dirty.store(true, Ordering::Release);
+            self.flush_now();
+        }
+        removed
+    }
+
+    pub fn restore_entries(&self, restored_items: &[HistoryEntry]) -> usize {
+        if restored_items.is_empty() {
+            return 0;
+        }
+        let mut count = 0usize;
+        {
+            let mut entries = self.inner.entries.write().unwrap();
+            let mut existing: std::collections::HashSet<String> =
+                entries.iter().map(|e| e.id.clone()).collect();
+            for item in restored_items {
+                if existing.insert(item.id.clone()) {
+                    entries.push(item.clone());
+                    count += 1;
+                }
+            }
+            entries.sort_by(|a, b| b.visited_at.cmp(&a.visited_at));
+        }
+        if count > 0 {
+            self.inner.dirty.store(true, Ordering::Release);
+            self.flush_now();
+        }
+        count
+    }
+
+    pub fn clear(&self, range: Option<&str>) {
+        let cutoff = history_clear_cutoff_utc(range);
         {
             let mut entries = self.inner.entries.write().unwrap();
             if let Some(since) = cutoff {
@@ -904,7 +1103,12 @@ impl BookmarkStore {
         let snapshot = {
             let mut entries = self.entries.write().unwrap();
             let before = entries.len();
-            entries.retain(|b| b.id != needle && normalize_bookmark_url(&b.url) != norm);
+            let match_by_id = entries.iter().any(|b| b.id == needle);
+            if match_by_id {
+                entries.retain(|b| b.id != needle);
+            } else {
+                entries.retain(|b| normalize_bookmark_url(&b.url) != norm);
+            }
             if entries.len() == before {
                 return false;
             }
@@ -912,6 +1116,82 @@ impl BookmarkStore {
         };
         let _ = write_json_atomic(&self.path, &snapshot);
         true
+    }
+
+    pub fn remove_returning(&self, ids_or_urls: &[String]) -> Vec<BookmarkEntry> {
+        if ids_or_urls.is_empty() {
+            return Vec::new();
+        }
+        let needles: Vec<String> = ids_or_urls
+            .iter()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        if needles.is_empty() {
+            return Vec::new();
+        }
+        let id_set: std::collections::HashSet<&str> = needles.iter().map(String::as_str).collect();
+        let url_norms: std::collections::HashSet<String> = needles
+            .iter()
+            .filter(|n| !self.entries.read().unwrap().iter().any(|b| b.id == n.as_str()))
+            .map(|n| normalize_bookmark_url(n))
+            .collect();
+        let (removed, snapshot) = {
+            let mut entries = self.entries.write().unwrap();
+            let mut removed = Vec::new();
+            let mut kept = Vec::with_capacity(entries.len());
+            for item in entries.drain(..) {
+                let norm = normalize_bookmark_url(&item.url);
+                if id_set.contains(item.id.as_str()) || url_norms.contains(&norm) {
+                    removed.push(item);
+                } else {
+                    kept.push(item);
+                }
+            }
+            *entries = kept;
+            (removed, entries.clone())
+        };
+        if !removed.is_empty() {
+            let _ = write_json_atomic(&self.path, &snapshot);
+        }
+        removed
+    }
+
+    pub fn restore_entries(&self, to_restore: &[BookmarkEntry]) -> usize {
+        if to_restore.is_empty() {
+            return 0;
+        }
+        let (restored, snapshot, folders_snap) = {
+            let mut entries = self.entries.write().unwrap();
+            let mut folders = self.folders.write().unwrap();
+            let existing_ids: std::collections::HashSet<String> =
+                entries.iter().map(|b| b.id.clone()).collect();
+            let mut restored = 0usize;
+            for raw in to_restore {
+                let mut item = raw.clone();
+                if item.url.trim().is_empty() {
+                    continue;
+                }
+                if item.id.trim().is_empty() || existing_ids.contains(&item.id) {
+                    continue;
+                }
+                item.folder = normalize_bookmark_folder(&item.folder);
+                if item.folder != "Bookmarks" && !folders.iter().any(|f| f == &item.folder) {
+                    folders.push(item.folder.clone());
+                }
+                entries.push(item);
+                restored += 1;
+            }
+            if restored == 0 {
+                return 0;
+            }
+            let merged = Self::merge_folder_list(&folders, &entries);
+            *folders = merged.clone();
+            (restored, entries.clone(), merged)
+        };
+        let _ = write_json_atomic(&self.path, &snapshot);
+        let _ = write_json_atomic(&self.folders_path, &folders_snap);
+        restored
     }
 
     pub fn toggle(
@@ -1427,6 +1707,69 @@ pub fn clear_session(data_dir: &Path) {
     let _ = std::fs::remove_file(session_file_path(data_dir));
 }
 
+// ── Crash-Recovery Lifecycle Marker ──────────────────────────────────────────
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SessionLifecycleState {
+    pub clean_shutdown: bool,
+    pub crash_streak: u32,
+    pub last_started_at: String,
+}
+
+impl Default for SessionLifecycleState {
+    fn default() -> Self {
+        Self {
+            clean_shutdown: true,
+            crash_streak: 0,
+            last_started_at: String::new(),
+        }
+    }
+}
+
+pub fn session_lifecycle_path(data_dir: &Path) -> PathBuf {
+    data_dir.join("session-lifecycle.json")
+}
+
+/// Marks the start of a normal browser session.
+/// Returns `true` if the previous run did NOT shut down cleanly AND a saved
+/// session with at least one real web tab exists (so startup can offer recovery
+/// instead of blindly reopening crashing pages).
+pub fn mark_session_started(data_dir: &Path) -> bool {
+    let path = session_lifecycle_path(data_dir);
+    let prev = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<SessionLifecycleState>(&raw).ok())
+        .unwrap_or_default();
+    let has_saved_web_tab = load_session(data_dir)
+        .map(|s| s.tabs.iter().any(|t| {
+            let u = t.url.trim();
+            u.starts_with("http://") || u.starts_with("https://")
+        }))
+        .unwrap_or(false);
+    let crashed = !prev.clean_shutdown && has_saved_web_tab;
+    let next = SessionLifecycleState {
+        clean_shutdown: false,
+        crash_streak: if !prev.clean_shutdown {
+            prev.crash_streak.saturating_add(1)
+        } else {
+            0
+        },
+        last_started_at: chrono::Utc::now().to_rfc3339(),
+    };
+    let _ = write_json_atomic(&path, &next);
+    crashed
+}
+
+pub fn mark_session_clean_shutdown(data_dir: &Path) {
+    let next = SessionLifecycleState {
+        clean_shutdown: true,
+        crash_streak: 0,
+        last_started_at: String::new(),
+    };
+    let _ = write_json_atomic(&session_lifecycle_path(data_dir), &next);
+}
+
 // ── Per-Origin Site Permissions ──────────────────────────────────────────────
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -1481,13 +1824,22 @@ impl SitePermissionStore {
         let norm_perm = permission.trim().to_ascii_lowercase();
         let norm_dec = if decision.eq_ignore_ascii_case("allow") {
             "allow".to_string()
+        } else if norm_perm == "autoplay" && decision.eq_ignore_ascii_case("mute") {
+            "mute".to_string()
         } else {
             "deny".to_string()
         };
         if norm_origin.is_empty()
             || !matches!(
                 norm_perm.as_str(),
-                "camera" | "microphone" | "location" | "notifications"
+                "camera"
+                    | "microphone"
+                    | "location"
+                    | "notifications"
+                    | "autoplay"
+                    | "popups"
+                    | "clipboard"
+                    | "screen_capture"
             )
         {
             return;
@@ -1566,6 +1918,115 @@ impl SitePermissionStore {
 
     pub fn list(&self) -> Vec<SitePermissionRule> {
         self.rules.read().unwrap().clone()
+    }
+}
+
+// ── Contact & Address Autofill Profiles ──────────────────────────────────────
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AutofillProfile {
+    pub id: String,
+    pub label: String,
+    pub full_name: String,
+    pub email: String,
+    pub phone: String,
+    pub street: String,
+    pub city: String,
+    pub state: String,
+    pub postal_code: String,
+    pub country: String,
+}
+
+impl Default for AutofillProfile {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            label: String::new(),
+            full_name: String::new(),
+            email: String::new(),
+            phone: String::new(),
+            street: String::new(),
+            city: String::new(),
+            state: String::new(),
+            postal_code: String::new(),
+            country: String::new(),
+        }
+    }
+}
+
+pub struct AutofillStore {
+    path: PathBuf,
+    profiles: RwLock<Vec<AutofillProfile>>,
+}
+
+impl AutofillStore {
+    pub fn new(data_dir: &Path) -> Self {
+        let path = data_dir.join("autofill.json");
+        let loaded = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<Vec<AutofillProfile>>(&raw).ok())
+            .unwrap_or_default();
+        Self {
+            path,
+            profiles: RwLock::new(loaded),
+        }
+    }
+
+    pub fn list(&self) -> Vec<AutofillProfile> {
+        self.profiles.read().unwrap().clone()
+    }
+
+    pub fn save(&self, mut profile: AutofillProfile) -> AutofillProfile {
+        let trim_cap = |s: &str, max: usize| -> String { s.trim().chars().take(max).collect() };
+        profile.id = trim_cap(&profile.id, 64);
+        if profile.id.is_empty() {
+            profile.id = format!("af-{}", uuid::Uuid::new_v4().simple());
+        }
+        profile.label = trim_cap(&profile.label, 64);
+        profile.full_name = trim_cap(&profile.full_name, 120);
+        profile.email = trim_cap(&profile.email, 160);
+        profile.phone = trim_cap(&profile.phone, 40);
+        profile.street = trim_cap(&profile.street, 200);
+        profile.city = trim_cap(&profile.city, 100);
+        profile.state = trim_cap(&profile.state, 80);
+        profile.postal_code = trim_cap(&profile.postal_code, 30);
+        profile.country = trim_cap(&profile.country, 80);
+        if profile.label.is_empty() {
+            profile.label = if !profile.full_name.is_empty() {
+                profile.full_name.clone()
+            } else if !profile.email.is_empty() {
+                profile.email.clone()
+            } else {
+                "Profile".to_string()
+            };
+        }
+
+        let snap = {
+            let mut list = self.profiles.write().unwrap();
+            if let Some(pos) = list.iter().position(|p| p.id == profile.id) {
+                list[pos] = profile.clone();
+            } else {
+                list.push(profile.clone());
+            }
+            list.clone()
+        };
+        let _ = write_json_atomic(&self.path, &snap);
+        profile
+    }
+
+    pub fn delete(&self, id: &str) -> bool {
+        let snap = {
+            let mut list = self.profiles.write().unwrap();
+            let before = list.len();
+            list.retain(|p| p.id != id);
+            if list.len() == before {
+                return false;
+            }
+            list.clone()
+        };
+        let _ = write_json_atomic(&self.path, &snap);
+        true
     }
 }
 
@@ -1895,6 +2356,43 @@ mod tests {
         assert_eq!(p2.page, 3);
         assert_eq!(p2.zoom_mode, "fit-width");
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn crash_recovery_lifecycle_transitions() {
+        let dir = temp_dir("wb-crash-lifecycle");
+        assert!(!mark_session_started(&dir));
+        save_session(
+            &dir,
+            &[BrowserTab::for_url("t1".into(), "https://example.com")],
+            Some("t1"),
+            &[],
+        );
+        assert!(mark_session_started(&dir));
+        mark_session_clean_shutdown(&dir);
+        assert!(!mark_session_started(&dir));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn autofill_store_crud_and_persistence() {
+        let dir = temp_dir("wb-autofill");
+        let store = AutofillStore::new(&dir);
+        let saved = store.save(AutofillProfile {
+            full_name: "Ada Lovelace".into(),
+            email: "ada@example.org".into(),
+            city: "London".into(),
+            ..Default::default()
+        });
+        assert!(!saved.id.is_empty());
+        assert_eq!(saved.label, "Ada Lovelace");
+
+        let reloaded = AutofillStore::new(&dir);
+        assert_eq!(reloaded.list().len(), 1);
+        assert_eq!(reloaded.list()[0].email, "ada@example.org");
+        assert!(reloaded.delete(&saved.id));
+        assert!(AutofillStore::new(&dir).list().is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

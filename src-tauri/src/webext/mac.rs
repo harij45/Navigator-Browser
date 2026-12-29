@@ -1,7 +1,7 @@
 use super::{
     encode_native_message, ensure_extension_compat_files, native_messaging_search_dirs,
     read_native_message, resolve_extension_resource_dir, resolve_native_host_for_candidates,
-    tab_props, ExtensionDiagnosticEntry, MenuExtensionItem, CHROME_EXT_COMPAT_JS,
+    tab_props, ExtensionCommandInfo, ExtensionDiagnosticEntry, MenuExtensionItem, CHROME_EXT_COMPAT_JS,
 };
 use crate::native::WebExtensionRuntimeStatus;
 use crate::settings::WebExtensionRecord;
@@ -2971,8 +2971,14 @@ pub fn pick_web_extension_source_native(
     rx
 }
 
-unsafe fn grant_extension_context_permissions(ext_obj: &AnyObject, ctx_obj: &AnyObject) {
+unsafe fn grant_extension_context_permissions(
+    ext_obj: &AnyObject,
+    ctx_obj: &AnyObject,
+    host_access_mode: &str,
+    allowed_hosts: &[String],
+) {
     const GRANTED_EXPLICITLY: isize = 3;
+    const UNKNOWN: isize = 0;
 
     let req_perms: Option<Retained<AnyObject>> = msg_send![ext_obj, requestedPermissions];
     if let Some(perms_set) = req_perms {
@@ -2991,19 +2997,256 @@ unsafe fn grant_extension_context_permissions(ext_obj: &AnyObject, ctx_obj: &Any
 
     let req_patterns: Option<Retained<AnyObject>> =
         msg_send![ext_obj, allRequestedMatchPatterns];
-    if let Some(pat_set) = req_patterns {
-        let arr: Option<Retained<NSArray<AnyObject>>> = msg_send![&*pat_set, allObjects];
-        if let Some(arr) = arr {
-            for i in 0..arr.count() {
-                let pat = arr.objectAtIndex(i);
-                let _: () = msg_send![
-                    ctx_obj,
-                    setPermissionStatus: GRANTED_EXPLICITLY,
-                    forMatchPattern: &*pat
-                ];
+    match host_access_mode {
+        "on_click" => {
+            if let Some(pat_set) = req_patterns {
+                let arr: Option<Retained<NSArray<AnyObject>>> = msg_send![&*pat_set, allObjects];
+                if let Some(arr) = arr {
+                    for i in 0..arr.count() {
+                        let pat = arr.objectAtIndex(i);
+                        let _: () = msg_send![
+                            ctx_obj,
+                            setPermissionStatus: UNKNOWN,
+                            forMatchPattern: &*pat
+                        ];
+                    }
+                }
+            }
+        }
+        "specific_sites" => {
+            if let Some(pat_set) = req_patterns {
+                let arr: Option<Retained<NSArray<AnyObject>>> = msg_send![&*pat_set, allObjects];
+                if let Some(arr) = arr {
+                    for i in 0..arr.count() {
+                        let pat = arr.objectAtIndex(i);
+                        let _: () = msg_send![
+                            ctx_obj,
+                            setPermissionStatus: UNKNOWN,
+                            forMatchPattern: &*pat
+                        ];
+                    }
+                }
+            }
+            if let Some(pat_cls) = AnyClass::get(c"WKWebExtensionMatchPattern") {
+                for host in allowed_hosts {
+                    for template in [
+                        format!("https://*.{host}/*"),
+                        format!("http://*.{host}/*"),
+                        format!("https://{host}/*"),
+                        format!("http://{host}/*"),
+                    ] {
+                        let ns = NSString::from_str(&template);
+                        let mut err: *mut NSError = std::ptr::null_mut();
+                        let pat_opt: Option<Retained<AnyObject>> = msg_send![
+                            pat_cls,
+                            matchPatternWithString: &*ns,
+                            error: &mut err
+                        ];
+                        if let Some(pat) = pat_opt {
+                            let _: () = msg_send![
+                                ctx_obj,
+                                setPermissionStatus: GRANTED_EXPLICITLY,
+                                forMatchPattern: &*pat
+                            ];
+                        }
+                    }
+                }
+            }
+        }
+        _ => {
+            if let Some(pat_set) = req_patterns {
+                let arr: Option<Retained<NSArray<AnyObject>>> = msg_send![&*pat_set, allObjects];
+                if let Some(arr) = arr {
+                    for i in 0..arr.count() {
+                        let pat = arr.objectAtIndex(i);
+                        let _: () = msg_send![
+                            ctx_obj,
+                            setPermissionStatus: GRANTED_EXPLICITLY,
+                            forMatchPattern: &*pat
+                        ];
+                    }
+                }
             }
         }
     }
+}
+
+pub fn format_shortcut_spec(key: &str, flags: usize) -> String {
+    let clean_key = key.trim().to_ascii_uppercase();
+    if clean_key.is_empty() {
+        return String::new();
+    }
+    let mut parts = Vec::new();
+    if (flags & (1 << 18)) != 0 {
+        parts.push("Ctrl");
+    }
+    if (flags & (1 << 19)) != 0 {
+        parts.push("Option");
+    }
+    if (flags & (1 << 17)) != 0 {
+        parts.push("Shift");
+    }
+    if (flags & (1 << 20)) != 0 {
+        parts.push("Cmd");
+    }
+    parts.push(&clean_key);
+    parts.join("+")
+}
+
+pub fn parse_shortcut_spec(spec: &str) -> Option<(String, usize)> {
+    let trimmed = spec.trim();
+    if trimmed.is_empty() {
+        return Some((String::new(), 0));
+    }
+    let mut flags: usize = 0;
+    let mut key: Option<String> = None;
+    for raw in trimmed.split('+') {
+        let part = raw.trim();
+        match part.to_ascii_lowercase().as_str() {
+            "cmd" | "command" | "meta" | "⌘" => flags |= 1 << 20,
+            "shift" | "⇧" => flags |= 1 << 17,
+            "alt" | "option" | "opt" | "⌥" => flags |= 1 << 19,
+            "ctrl" | "control" | "⌃" => flags |= 1 << 18,
+            "" => {}
+            other => key = Some(other.to_ascii_lowercase()),
+        }
+    }
+    key.map(|k| (k, flags))
+}
+
+unsafe fn apply_extension_custom_shortcuts_on_main(
+    ctx_obj: &AnyObject,
+    custom_shortcuts: &HashMap<String, String>,
+) {
+    if custom_shortcuts.is_empty() {
+        return;
+    }
+    let cmds_opt: Option<Retained<NSArray<AnyObject>>> = msg_send![ctx_obj, commands];
+    let Some(cmds) = cmds_opt else {
+        return;
+    };
+    for i in 0..cmds.count() {
+        let cmd = cmds.objectAtIndex(i);
+        let ident_ns: Option<Retained<NSString>> = msg_send![&*cmd, identifier];
+        let Some(ident) = ident_ns.map(|s| s.to_string()) else {
+            continue;
+        };
+        let Some(spec) = custom_shortcuts.get(&ident) else {
+            continue;
+        };
+        let Some((key, flags)) = parse_shortcut_spec(spec) else {
+            continue;
+        };
+        let can_key: Bool = msg_send![&*cmd, respondsToSelector: sel!(setActivationKey:)];
+        let can_mod: Bool = msg_send![&*cmd, respondsToSelector: sel!(setModifierFlags:)];
+        if can_key.as_bool() {
+            if key.is_empty() {
+                let _: () = msg_send![&*cmd, setActivationKey: std::ptr::null::<NSString>()];
+            } else {
+                let ns_key = NSString::from_str(&key);
+                let _: () = msg_send![&*cmd, setActivationKey: &*ns_key];
+            }
+        }
+        if can_mod.as_bool() {
+            let _: () = msg_send![&*cmd, setModifierFlags: flags];
+        }
+    }
+}
+
+pub fn list_extension_commands_native(app: &AppHandle, ext_id: &str) -> Vec<ExtensionCommandInfo> {
+    let target_id = ext_id.to_string();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let _ = app.run_on_main_thread(move || unsafe {
+        let mut out = Vec::new();
+        let ctx_opt = LOADED_CONTEXTS.with(|m| m.borrow().get(&target_id).cloned());
+        if let Some(ctx) = ctx_opt {
+            let cmds_opt: Option<Retained<NSArray<AnyObject>>> = msg_send![&*ctx, commands];
+            if let Some(cmds) = cmds_opt {
+                for i in 0..cmds.count() {
+                    let cmd = cmds.objectAtIndex(i);
+                    let ident: String = {
+                        let s: Option<Retained<NSString>> = msg_send![&*cmd, identifier];
+                        s.map(|v| v.to_string()).unwrap_or_default()
+                    };
+                    if ident.is_empty() {
+                        continue;
+                    }
+                    let desc: String = {
+                        let s: Option<Retained<NSString>> = msg_send![&*cmd, title];
+                        s.map(|v| v.to_string()).unwrap_or_else(|| ident.clone())
+                    };
+                    let key: String = {
+                        let s: Option<Retained<NSString>> = msg_send![&*cmd, activationKey];
+                        s.map(|v| v.to_string()).unwrap_or_default()
+                    };
+                    let flags: usize = msg_send![&*cmd, modifierFlags];
+                    out.push(ExtensionCommandInfo {
+                        identifier: ident,
+                        description: desc,
+                        shortcut: format_shortcut_spec(&key, flags),
+                    });
+                }
+            }
+        }
+        let _ = tx.send(out);
+    });
+    rx.recv_timeout(std::time::Duration::from_secs(2))
+        .unwrap_or_default()
+}
+
+pub fn set_extension_command_shortcut_native(
+    app: &AppHandle,
+    ext_id: &str,
+    command_id: &str,
+    shortcut: &str,
+) -> Result<(), String> {
+    let Some((key, flags)) = parse_shortcut_spec(shortcut) else {
+        return Err("Invalid shortcut format.".to_string());
+    };
+    let target_id = ext_id.to_string();
+    let cmd_id = command_id.to_string();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let _ = app.run_on_main_thread(move || unsafe {
+        let ctx_opt = LOADED_CONTEXTS.with(|m| m.borrow().get(&target_id).cloned());
+        let Some(ctx) = ctx_opt else {
+            let _ = tx.send(Err("Extension is not loaded.".to_string()));
+            return;
+        };
+        let cmds_opt: Option<Retained<NSArray<AnyObject>>> = msg_send![&*ctx, commands];
+        let Some(cmds) = cmds_opt else {
+            let _ = tx.send(Err("Extension has no declared commands.".to_string()));
+            return;
+        };
+        let mut found = false;
+        for i in 0..cmds.count() {
+            let cmd = cmds.objectAtIndex(i);
+            let ident_ns: Option<Retained<NSString>> = msg_send![&*cmd, identifier];
+            if ident_ns.map(|s| s.to_string()).as_deref() == Some(cmd_id.as_str()) {
+                let can_key: Bool = msg_send![&*cmd, respondsToSelector: sel!(setActivationKey:)];
+                let can_mod: Bool = msg_send![&*cmd, respondsToSelector: sel!(setModifierFlags:)];
+                if can_key.as_bool() {
+                    if key.is_empty() {
+                        let _: () = msg_send![&*cmd, setActivationKey: std::ptr::null::<NSString>()];
+                    } else {
+                        let ns_key = NSString::from_str(&key);
+                        let _: () = msg_send![&*cmd, setActivationKey: &*ns_key];
+                    }
+                }
+                if can_mod.as_bool() {
+                    let _: () = msg_send![&*cmd, setModifierFlags: flags];
+                }
+                found = true;
+                break;
+            }
+        }
+        if found {
+            let _ = tx.send(Ok(()));
+        } else {
+            let _ = tx.send(Err("Command not found.".to_string()));
+        }
+    });
+    rx.recv_timeout(std::time::Duration::from_secs(2))
+        .unwrap_or_else(|_| Err("Timed out updating extension shortcut.".to_string()))
 }
 
 unsafe fn collect_ns_error_messages(obj: &AnyObject) -> Vec<String> {
@@ -4390,6 +4633,9 @@ pub fn sync_web_extensions_native(
             let file_url = NSURL::fileURLWithPath_isDirectory(&path_ns, true);
             let rec_id = rec.id.clone();
             let rec_allowed_in_private = rec.allowed_in_private;
+            let rec_host_mode = rec.host_access_mode.clone();
+            let rec_allowed_hosts = rec.allowed_hosts.clone();
+            let rec_custom_shortcuts = rec.custom_shortcuts.clone();
             let ctrl_clone = controller.clone();
             let rem_clone = remaining.clone();
             let err_clone = errors.clone();
@@ -4428,7 +4674,16 @@ pub fn sync_web_extensions_native(
                                         &*ctx,
                                         setHasAccessToPrivateData: rec_allowed_in_private
                                     ];
-                                    grant_extension_context_permissions(&ext_retained, &ctx);
+                                    grant_extension_context_permissions(
+                                        &ext_retained,
+                                        &ctx,
+                                        &rec_host_mode,
+                                        &rec_allowed_hosts,
+                                    );
+                                    apply_extension_custom_shortcuts_on_main(
+                                        &ctx,
+                                        &rec_custom_shortcuts,
+                                    );
 
                                     let mut load_err: *mut NSError = std::ptr::null_mut();
                                     let ok: Bool = msg_send![
@@ -4554,4 +4809,20 @@ pub fn sync_web_extensions_native(
         }
     }
     rx
+}
+
+#[cfg(test)]
+mod shortcut_tests {
+    use super::*;
+
+    #[test]
+    fn shortcut_format_and_parse_roundtrip() {
+        let flags = (1 << 20) | (1 << 17); // Cmd + Shift
+        let formatted = format_shortcut_spec("u", flags);
+        assert_eq!(formatted, "Shift+Cmd+U");
+        let parsed = parse_shortcut_spec(&formatted).unwrap();
+        assert_eq!(parsed, ("u".to_string(), flags));
+        assert_eq!(parse_shortcut_spec(""), Some((String::new(), 0)));
+        assert_eq!(parse_shortcut_spec("Cmd+Shift+"), None);
+    }
 }

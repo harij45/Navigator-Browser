@@ -3,6 +3,13 @@
 
   const searchInput = document.getElementById('pwSearchInput');
   const toggleAddBtn = document.getElementById('toggleAddPwBtn');
+  const importCsvBtn = document.getElementById('importCsvBtn');
+  const exportCsvBtn = document.getElementById('exportCsvBtn');
+  const lockPwBtn = document.getElementById('lockPwBtn');
+  const toggleAddAfBtn = document.getElementById('toggleAddAfBtn');
+  const afForm = document.getElementById('afForm');
+  const afCancelBtn = document.getElementById('afCancelBtn');
+  const afList = document.getElementById('afList');
   const formEl = document.getElementById('pwForm');
   const formTitleEl = document.getElementById('pwFormTitle');
   const hostInput = document.getElementById('pwHostInput');
@@ -183,14 +190,12 @@
       copyPwBtn.className = 'dl-win-btn';
       copyPwBtn.textContent = 'Copy password';
       copyPwBtn.addEventListener('click', () => {
-        const cached = revealedMap.get(key);
-        if (cached) {
-          copyText(cached, 'Password');
-        } else {
-          invoke('chrome_reveal_credential', { host: c.host, username: c.username })
-            .then(pw => copyText(String(pw || ''), 'Password'))
-            .catch(err => showToast(String(err || 'Could not copy password')));
-        }
+        invoke('chrome_copy_credential_password', { host: c.host, username: c.username })
+          .then(res => {
+            const secs = Number(res?.clearAfterSecs || 45);
+            showToast(`Password copied (clears in ${secs}s)`);
+          })
+          .catch(err => showToast(String(err || 'Could not copy password')));
       });
 
       const editBtn = document.createElement('button');
@@ -279,5 +284,110 @@
       .catch(err => showToast(String(err || 'Could not save password')));
   });
 
+  importCsvBtn?.addEventListener('click', () => {
+    invoke('chrome_import_credentials_csv')
+      .then(res => {
+        if (res?.canceled) return;
+        showToast(`Imported ${res?.imported || 0} passwords (${res?.skipped || 0} skipped)`);
+        loadCredentials();
+      })
+      .catch(err => showToast(String(err || 'Import failed')));
+  });
+
+  exportCsvBtn?.addEventListener('click', () => {
+    if (!window.confirm('Export all saved passwords to an unencrypted CSV file? Keep this file secure and delete it after importing elsewhere.')) {
+      return;
+    }
+    invoke('chrome_export_credentials_csv')
+      .then(res => {
+        if (res?.canceled) return;
+        showToast(`Exported ${res?.exported || 0} passwords`);
+      })
+      .catch(err => showToast(String(err || 'Export failed')));
+  });
+
+  lockPwBtn?.addEventListener('click', () => {
+    revealedMap.clear();
+    render();
+    invoke('chrome_lock_passwords')
+      .then(() => showToast('Passwords locked'))
+      .catch(() => {});
+  });
+
+  function loadAutofillProfiles() {
+    if (!afList) return;
+    invoke('chrome_get_autofill_profiles')
+      .then(items => {
+        const list = Array.isArray(items) ? items : [];
+        afList.replaceChildren();
+        if (!list.length) {
+          const empty = document.createElement('div');
+          empty.className = 'settings-session-empty';
+          empty.textContent = 'No contact profiles saved yet.';
+          afList.appendChild(empty);
+          return;
+        }
+        for (const p of list) {
+          const row = document.createElement('div');
+          row.className = 'settings-row';
+          const copy = document.createElement('div');
+          copy.className = 'settings-row-copy';
+          const title = document.createElement('div');
+          title.className = 'settings-row-title';
+          title.textContent = p.label || p.fullName || p.email || 'Profile';
+          const desc = document.createElement('div');
+          desc.className = 'settings-row-desc';
+          desc.textContent = [p.fullName, p.email, p.phone, [p.street, p.city, p.postalCode].filter(Boolean).join(', ')].filter(Boolean).join(' · ') || 'Empty profile';
+          copy.append(title, desc);
+          const actions = document.createElement('div');
+          actions.className = 'settings-row-actions';
+          const delBtn = document.createElement('button');
+          delBtn.type = 'button';
+          delBtn.className = 'dl-win-btn danger';
+          delBtn.textContent = 'Delete';
+          delBtn.addEventListener('click', () => {
+            invoke('chrome_delete_autofill_profile', { id: p.id })
+              .then(() => { showToast('Profile deleted'); loadAutofillProfiles(); })
+              .catch(() => {});
+          });
+          actions.appendChild(delBtn);
+          row.append(copy, actions);
+          afList.appendChild(row);
+        }
+      })
+      .catch(() => {});
+  }
+
+  toggleAddAfBtn?.addEventListener('click', () => {
+    if (afForm) afForm.hidden = !afForm.hidden;
+  });
+  afCancelBtn?.addEventListener('click', () => {
+    if (afForm) afForm.hidden = true;
+  });
+  afForm?.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const profile = {
+      id: '',
+      label: document.getElementById('afLabelInput')?.value || '',
+      fullName: document.getElementById('afNameInput')?.value || '',
+      email: document.getElementById('afEmailInput')?.value || '',
+      phone: document.getElementById('afPhoneInput')?.value || '',
+      street: document.getElementById('afStreetInput')?.value || '',
+      city: document.getElementById('afCityInput')?.value || '',
+      state: document.getElementById('afStateInput')?.value || '',
+      postalCode: document.getElementById('afPostalInput')?.value || '',
+      country: document.getElementById('afCountryInput')?.value || '',
+    };
+    invoke('chrome_save_autofill_profile', { profile })
+      .then(() => {
+        afForm.reset();
+        afForm.hidden = true;
+        showToast('Profile saved');
+        loadAutofillProfiles();
+      })
+      .catch(err => showToast(String(err || 'Could not save profile')));
+  });
+
   loadCredentials();
+  loadAutofillProfiles();
 })();

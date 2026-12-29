@@ -18,6 +18,11 @@
   <img class="launcher-bg-img" id="launcherBgImg" alt="" aria-hidden="true" hidden />
   <div class="launcher-bg-scrim" id="launcherBgScrim" aria-hidden="true" hidden></div>
   <main class="launcher-shell" id="launcherShell">
+    <div id="crashRecoveryBanner" class="crash-recovery-banner" hidden>
+      <span id="crashRecoveryText">Navigator closed unexpectedly. Restore your previous session?</span>
+      <button type="button" id="crashRestoreBtn" class="crash-recovery-btn is-primary">Restore Session</button>
+      <button type="button" id="crashDismissBtn" class="crash-recovery-btn">Dismiss</button>
+    </div>
     <div class="launcher-group" id="launcherGroup">
       <div class="launcher-clock" id="launcherClock" hidden aria-live="off"></div>
       <h1 class="launcher-greeting" id="launcherGreeting">Hello</h1>

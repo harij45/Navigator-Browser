@@ -416,6 +416,10 @@
           }
         );
       });
+    } else if (item.state === 'failed' && item.acceptsRanges && item.partPath && item.downloadedBytes > 0) {
+      addBtn('Resume', 'is-primary', () => void invoke('chrome_resume_download', { id: item.id }).catch((e) => showToast(String(e), true)));
+      addBtn('Restart', '', () => void invoke('chrome_retry_download', { id: item.id }).catch((e) => showToast(String(e), true)));
+      addBtn('Remove from list', '', () => void invoke('chrome_remove_download', { id: item.id }).catch(() => {}));
     } else {
       addBtn('Retry', 'is-primary', () => void invoke('chrome_retry_download', { id: item.id }).catch((e) => showToast(String(e), true)));
       addBtn('Remove from list', '', () => void invoke('chrome_remove_download', { id: item.id }).catch(() => {}));
@@ -429,6 +433,7 @@
       });
     }
 
+    const isResumableFailed = item.state === 'failed' && item.acceptsRanges && item.partPath && item.downloadedBytes > 0;
     inspStatusEl.textContent = item.state === 'downloading'
       ? 'Downloading'
       : item.state === 'paused'
@@ -437,7 +442,7 @@
           ? 'Completed'
           : item.state === 'canceled'
             ? 'Canceled'
-            : 'Failed';
+            : (isResumableFailed ? 'Failed · Resumable' : 'Failed');
 
     inspSizeEl.textContent = hasTotal && (item.state === 'downloading' || item.state === 'paused')
       ? `${formatBytes(item.downloadedBytes)} / ${formatBytes(item.totalBytes)}`
@@ -505,9 +510,12 @@
       const pct = hasTotal ? Math.min(100, Math.max(0, (item.downloadedBytes / item.totalBytes) * 100)) : 0;
 
       const row = document.createElement('div');
-      row.className = `dl-row${isSelected ? ' is-selected' : ''}`;
+      row.className = `dl-row${isSelected ? ' is-selected' : ''}${item.state === 'completed' ? ' is-draggable' : ''}`;
       row.setAttribute('role', 'row');
       row.dataset.dlId = item.id;
+      if (item.state === 'completed') {
+        row.title = 'Drag out to Finder or another app';
+      }
 
       // 1. Name + Thumbnail/Icon
       const nameCell = document.createElement('div');
@@ -570,10 +578,34 @@
         selectedId = item.id;
         render(lastSnap);
       });
+      if (item.state === 'completed') {
+        row.addEventListener('mousedown', (downEv) => {
+          if (downEv.button !== 0) return;
+          if (downEv.target.closest('button, a, input')) return;
+          const startX = downEv.clientX;
+          const startY = downEv.clientY;
+          let triggered = false;
+          const onMove = (moveEv) => {
+            if (triggered) return;
+            if (Math.hypot(moveEv.clientX - startX, moveEv.clientY - startY) >= 6) {
+              triggered = true;
+              cleanup();
+              void invoke('chrome_start_download_drag', { id: item.id }).catch(() => {});
+            }
+          };
+          const cleanup = () => {
+            window.removeEventListener('mousemove', onMove);
+            window.removeEventListener('mouseup', cleanup);
+          };
+          window.addEventListener('mousemove', onMove);
+          window.addEventListener('mouseup', cleanup);
+        });
+      }
       row.addEventListener('dblclick', () => {
+        const resumableFail = item.state === 'failed' && item.acceptsRanges && item.partPath && item.downloadedBytes > 0;
         if (item.state === 'completed') {
           void invoke('chrome_open_downloaded_file', { id: item.id }).catch((e) => showToast(String(e), true));
-        } else if (item.state === 'paused') {
+        } else if (item.state === 'paused' || resumableFail) {
           void invoke('chrome_resume_download', { id: item.id }).catch(() => {});
         } else if (item.state === 'failed' || item.state === 'canceled') {
           void invoke('chrome_retry_download', { id: item.id }).catch(() => {});
@@ -720,9 +752,10 @@
 
     if (e.key === 'Enter') {
       e.preventDefault();
+      const resumableFail = item.state === 'failed' && item.acceptsRanges && item.partPath && item.downloadedBytes > 0;
       if (item.state === 'completed') {
         void invoke('chrome_open_downloaded_file', { id: item.id }).catch((err) => showToast(String(err), true));
-      } else if (item.state === 'paused') {
+      } else if (item.state === 'paused' || resumableFail) {
         void invoke('chrome_resume_download', { id: item.id }).catch(() => {});
       } else if (item.state === 'failed' || item.state === 'canceled') {
         void invoke('chrome_retry_download', { id: item.id }).catch(() => {});

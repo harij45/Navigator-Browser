@@ -1,7 +1,7 @@
 use super::WK_LABELS;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, Bool, Imp, Sel};
-use objc2::{msg_send, sel};
+use objc2::{msg_send, sel, ClassType};
 use objc2_foundation::{NSString, NSURL};
 use objc2_web_kit::WKWebView;
 use std::collections::HashMap;
@@ -303,4 +303,92 @@ pub fn load_file_url_native(webview: &tauri::Webview, path: &Path) {
         let dir_url = NSURL::fileURLWithPath_isDirectory(&dir_ns, true);
         let _ = (&*wk).loadFileURL_allowingReadAccessToURL(&file_url, &dir_url);
     });
+}
+
+objc2::define_class!(
+    #[unsafe(super(objc2::runtime::NSObject))]
+    #[name = "WbFileDragSource"]
+    struct WbFileDragSource;
+
+    impl WbFileDragSource {
+        #[unsafe(method(draggingSession:sourceOperationMaskForDraggingContext:))]
+        fn dragging_session_source_operation_mask(
+            &self,
+            _session: *mut AnyObject,
+            _context: isize,
+        ) -> usize {
+            // NSDragOperationCopy = 1
+            1
+        }
+    }
+);
+
+static FILE_DRAG_SOURCE: OnceLock<usize> = OnceLock::new();
+
+pub fn start_file_drag_native(webview: &tauri::Webview, path: PathBuf) -> bool {
+    if !path.exists() {
+        return false;
+    }
+    let started = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let started_cb = started.clone();
+    let ok = webview.with_webview(move |pv| unsafe {
+        let wk = pv.inner() as *const AnyObject;
+        if wk.is_null() {
+            return;
+        }
+        let Some(ns_app_cls) = AnyClass::get(c"NSApplication") else {
+            return;
+        };
+        let ns_app: *mut AnyObject = msg_send![ns_app_cls, sharedApplication];
+        if ns_app.is_null() {
+            return;
+        }
+        let event: *mut AnyObject = msg_send![ns_app, currentEvent];
+        if event.is_null() {
+            return;
+        }
+        let Some(drag_item_cls) = AnyClass::get(c"NSDraggingItem") else {
+            return;
+        };
+        let Some(array_cls) = AnyClass::get(c"NSArray") else {
+            return;
+        };
+        let file_ns = NSString::from_str(&path.to_string_lossy());
+        let file_url = NSURL::fileURLWithPath_isDirectory(&file_ns, false);
+
+        let alloc: *mut AnyObject = msg_send![drag_item_cls, alloc];
+        let drag_item: *mut AnyObject = msg_send![alloc, initWithPasteboardWriter: &*file_url];
+        if drag_item.is_null() {
+            return;
+        }
+
+        let ws = objc2_app_kit::NSWorkspace::sharedWorkspace();
+        let icon = ws.iconForFile(&file_ns);
+        let win_pt: objc2_foundation::NSPoint = msg_send![event, locationInWindow];
+        let view_pt: objc2_foundation::NSPoint =
+            msg_send![wk, convertPoint: win_pt, fromView: std::ptr::null::<AnyObject>()];
+        let frame = objc2_foundation::NSRect::new(
+            objc2_foundation::NSPoint::new(view_pt.x - 20.0, view_pt.y - 20.0),
+            objc2_foundation::NSSize::new(40.0, 40.0),
+        );
+        let _: () = msg_send![drag_item, setDraggingFrame: frame, contents: &*icon];
+
+        let items: *mut AnyObject = msg_send![array_cls, arrayWithObject: drag_item];
+        let source = *FILE_DRAG_SOURCE.get_or_init(|| {
+            let source_alloc: *mut WbFileDragSource = msg_send![WbFileDragSource::class(), alloc];
+            let s: *mut WbFileDragSource = msg_send![source_alloc, init];
+            s as usize
+        }) as *mut WbFileDragSource;
+        if !source.is_null() {
+            let _: *mut AnyObject = msg_send![
+                wk,
+                beginDraggingSessionWithItems: items,
+                event: event,
+                source: source
+            ];
+            started_cb.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        let _: () = msg_send![drag_item, release];
+    });
+    ok.is_ok() && started.load(std::sync::atomic::Ordering::SeqCst)
 }

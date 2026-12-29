@@ -229,6 +229,35 @@
                   <button type="button" class="settings-seg-btn" role="radio" aria-checked="false" data-val="deny">Deny</button>
                 </div>
               </div>
+              <div class="settings-perm-item">
+                <span class="settings-perm-name">Autoplay</span>
+                <div class="settings-seg" role="radiogroup" aria-label="Autoplay permission" data-setting-radio="permissions.autoplay">
+                  <button type="button" class="settings-seg-btn" role="radio" aria-checked="true" data-val="allow">Allow</button>
+                  <button type="button" class="settings-seg-btn" role="radio" aria-checked="false" data-val="mute">Mute</button>
+                  <button type="button" class="settings-seg-btn" role="radio" aria-checked="false" data-val="block">Block</button>
+                </div>
+              </div>
+              <div class="settings-perm-item">
+                <span class="settings-perm-name">Pop-ups</span>
+                <div class="settings-seg" role="radiogroup" aria-label="Pop-ups permission" data-setting-radio="permissions.popups">
+                  <button type="button" class="settings-seg-btn" role="radio" aria-checked="true" data-val="block">Block</button>
+                  <button type="button" class="settings-seg-btn" role="radio" aria-checked="false" data-val="allow">Allow</button>
+                </div>
+              </div>
+              <div class="settings-perm-item">
+                <span class="settings-perm-name">Clipboard</span>
+                <div class="settings-seg" role="radiogroup" aria-label="Clipboard permission" data-setting-radio="permissions.clipboard">
+                  <button type="button" class="settings-seg-btn" role="radio" aria-checked="true" data-val="ask">Ask</button>
+                  <button type="button" class="settings-seg-btn" role="radio" aria-checked="false" data-val="deny">Deny</button>
+                </div>
+              </div>
+              <div class="settings-perm-item">
+                <span class="settings-perm-name">Screen Sharing</span>
+                <div class="settings-seg" role="radiogroup" aria-label="Screen Sharing permission" data-setting-radio="permissions.screenCapture">
+                  <button type="button" class="settings-seg-btn" role="radio" aria-checked="true" data-val="ask">Ask</button>
+                  <button type="button" class="settings-seg-btn" role="radio" aria-checked="false" data-val="deny">Deny</button>
+                </div>
+              </div>
             </div>
             <div class="settings-saved-perms" id="savedPermissionsWrap" hidden>
               <div class="settings-sub-label">Saved site permissions</div>
@@ -249,9 +278,43 @@
           <div class="settings-row settings-row-switch" data-search="ad blocker tracker native webkit content rule list privacy shields">
             <div class="settings-row-copy">
               <div class="settings-row-title" id="lblContentBlocker">Built-in Ad &amp; Tracker Blocker</div>
-              <div class="settings-row-desc">Blocks third-party ads and trackers natively inside WebKit.</div>
+              <div class="settings-row-desc" id="filterListsStatusDesc">Blocks third-party ads, trackers, and cookie banners natively inside WebKit.</div>
             </div>
-            <button type="button" class="settings-switch-btn" role="switch" aria-checked="true" aria-labelledby="lblContentBlocker" data-setting-switch="contentBlockerEnabled"></button>
+            <div class="settings-row-actions">
+              <button type="button" class="dl-win-btn" id="refreshFilterListsBtn">Update lists</button>
+              <button type="button" class="settings-switch-btn" role="switch" aria-checked="true" aria-labelledby="lblContentBlocker" data-setting-switch="contentBlockerEnabled"></button>
+            </div>
+          </div>
+          <div class="settings-row settings-row-switch" data-search="filter list easylist ads trackers peter lowe">
+            <div class="settings-row-copy">
+              <div class="settings-row-title" id="lblFilterAds">Ads &amp; Trackers list</div>
+              <div class="settings-row-desc">Built-in and auto-updated network blocking rules for advertising and tracking domains.</div>
+            </div>
+            <button type="button" class="settings-switch-btn" role="switch" aria-checked="true" aria-labelledby="lblFilterAds" data-setting-switch="filterLists.adsAndTrackers"></button>
+          </div>
+          <div class="settings-row settings-row-switch" data-search="cookie banners annoyances cosmetic hiding gdpr">
+            <div class="settings-row-copy">
+              <div class="settings-row-title" id="lblFilterAnnoyances">Cookie Banners &amp; Annoyances</div>
+              <div class="settings-row-desc">Cosmetically hides common cookie consent dialogs and overlay banners.</div>
+            </div>
+            <button type="button" class="settings-switch-btn" role="switch" aria-checked="true" aria-labelledby="lblFilterAnnoyances" data-setting-switch="filterLists.cookieAnnoyances"></button>
+          </div>
+          <div class="settings-row settings-row-block" data-search="custom filter rules adblock cosmetic selector">
+            <div class="settings-row-copy">
+              <div class="settings-row-title">Custom filter rules</div>
+              <div class="settings-row-desc">One rule per line (e.g. <code>||ads.example.com^</code>, <code>@@||allow.com^</code>, or <code>##.promo-banner</code>).</div>
+            </div>
+            <textarea id="customFilterRulesInput" class="settings-text-input" rows="3" spellcheck="false" placeholder="||ads.example.com^&#10;##.promo-banner" style="width:100%;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11.5px;resize:vertical;"></textarea>
+            <div class="settings-row-actions" style="justify-content:flex-end;">
+              <button type="button" class="dl-win-btn" id="saveCustomFilterRulesBtn">Save rules</button>
+            </div>
+          </div>
+          <div class="settings-row settings-row-switch" data-search="strip tracking query parameters utm fbclid gclid privacy clean url">
+            <div class="settings-row-copy">
+              <div class="settings-row-title" id="lblStripTracking">Strip tracking parameters</div>
+              <div class="settings-row-desc">Automatically remove <code>utm_*</code>, <code>fbclid</code>, <code>gclid</code>, and similar tracking params from navigated URLs (OAuth logins excluded).</div>
+            </div>
+            <button type="button" class="settings-switch-btn" role="switch" aria-checked="true" aria-labelledby="lblStripTracking" data-setting-switch="stripTrackingParams"></button>
           </div>
           <div class="settings-row settings-row-block" id="contentBlockerAllowlistWrap" hidden>
             <div class="settings-sub-label">Sites with blocking paused</div>
@@ -425,7 +488,7 @@
               <div class="settings-row-title" id="lblPauseBlur">Pause media when app loses focus</div>
               <div class="settings-row-desc">Automatically pause playing audio and video when switching away or hiding the app.</div>
             </div>
-            <button type="button" class="settings-switch-btn" role="switch" aria-checked="true" aria-labelledby="lblPauseBlur" data-setting-switch="pauseMediaOnBlur"></button>
+            <button type="button" class="settings-switch-btn" role="switch" aria-checked="false" aria-labelledby="lblPauseBlur" data-setting-switch="pauseMediaOnBlur"></button>
           </div>
 
           <div class="settings-row" data-search="cache size limit clear browser cache disk memory">
@@ -511,7 +574,7 @@
           <div class="settings-row settings-row-block" data-search="import migrate safari chrome brave arc bookmarks history">
             <div class="settings-row-copy">
               <div class="settings-row-title">Import from another browser</div>
-              <div class="settings-row-desc">Bring bookmarks and browsing history from Safari, Chrome, Brave, or Arc.</div>
+              <div class="settings-row-desc">Bring bookmarks and browsing history from Safari, Chrome, Brave, Arc, Firefox, or Edge. To import passwords via CSV, open <code>navigator://passwords</code>.</div>
             </div>
             <div class="settings-domain-bar" style="flex-wrap:wrap;gap:8px;align-items:center;">
               <select class="settings-select" id="importBrowserSel" aria-label="Browser to import from"></select>
@@ -562,7 +625,7 @@
               <span class="settings-row-title">About Navigator</span>
               <span class="settings-update-pill" id="settingsAboutUpdatePill">Check for updates</span>
             </div>
-            <div class="settings-row-desc" id="settingsAboutDesc">Version 0.1.3 · App info &amp; software updates</div>
+            <div class="settings-row-desc" id="settingsAboutDesc">Version 0.1.4 · App info &amp; software updates</div>
           </div>
           <svg class="settings-about-chevron" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <polyline points="9 18 15 12 9 6"></polyline>

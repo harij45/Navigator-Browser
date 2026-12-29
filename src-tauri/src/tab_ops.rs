@@ -592,7 +592,7 @@ pub(crate) fn close_tab_by_id_internal(
     tab_id: &str,
     record_closed: bool,
 ) -> Result<ChromeStateSnapshot, String> {
-    let (win_id, closed_id, was_active, was_in_split, same_home_view, next_active_url) = {
+    let (win_id, closed_id, was_active, was_in_split, same_home_view, next_active_url, did_record_closed) = {
         let mut guard = state.inner.write().unwrap();
         let Some(wid) = guard.window_id_for_tab(tab_id) else {
             return Ok(state.snapshot());
@@ -621,7 +621,8 @@ pub(crate) fn close_tab_by_id_internal(
         };
         let removed = win.tabs.remove(pos);
         let closed_was_home = removed.is_home();
-        if record_closed && !win.is_private {
+        let did_record_closed = record_closed && !win.is_private && !closed_was_home;
+        if did_record_closed {
             win.push_closed_tab(&removed, pos);
         }
         win.created_tab_webviews.remove(&removed.id);
@@ -651,6 +652,7 @@ pub(crate) fn close_tab_by_id_internal(
             was_in_split,
             closed_was_home && next_is_home,
             next_url,
+            did_record_closed,
         )
     };
 
@@ -658,6 +660,9 @@ pub(crate) fn close_tab_by_id_internal(
     hide_omnibox_popover_now(app, &win_id);
     if was_active {
         hide_find_bar_now(app, state, &win_id);
+    }
+    if did_record_closed {
+        emit_to_all_windows_chrome(app, state, "browser-history", "history-updated", ());
     }
     clear_webview_frame_cache(&closed_id);
     state.remove_tab_bridge_token(&closed_id);

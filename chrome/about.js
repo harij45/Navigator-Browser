@@ -80,7 +80,7 @@
   }
 
   function buildCopySummary(snap) {
-    const ver = snap?.currentVersion || '0.1.3';
+    const ver = snap?.currentVersion || '0.1.4';
     const arch = compactArch(snap?.arch);
     const engine = snap?.webkitVersion ? `WebKit ${snap.webkitVersion}` : 'WebKit';
     const os = snap?.osLabel || 'macOS';
@@ -91,7 +91,7 @@
     if (!snap) return;
     currentSnap = snap;
 
-    const ver = snap.currentVersion || '0.1.3';
+    const ver = snap.currentVersion || '0.1.4';
     const arch = compactArch(snap.arch);
     if (versionLine) {
       versionLine.textContent = `Version ${ver}`;
@@ -192,7 +192,9 @@
       titleText = snap.latestVersion
         ? `Navigator ${snap.latestVersion} is ready`
         : 'Update is ready to install';
-      subText = 'Restart Navigator to finish updating';
+      subText = snap.verifiedMethod
+        ? `Verified (${snap.verifiedMethod}) · Restart to finish updating`
+        : 'Restart Navigator to finish updating';
       if (actionBtn) {
         actionBtn.textContent = 'Restart to Update';
         actionBtn.classList.add('is-restart');

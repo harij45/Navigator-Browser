@@ -2,8 +2,8 @@ use crate::downloads::{effective_download_dir, DownloadManager, DownloadsSnapsho
 use crate::media_remux::MediaRemuxServer;
 use crate::settings::{load_browser_settings, BrowserSettings};
 use crate::storage::{
-    load_session, BookmarkStore, HistoryStore, PdfViewPrefsStore, SitePermissionStore,
-    SiteZoomStore,
+    load_session, mark_session_started, AutofillStore, BookmarkStore, HistoryStore,
+    PdfViewPrefsStore, SavedSession, SitePermissionStore, SiteZoomStore,
 };
 use crate::suggestions::SuggestionManager;
 use serde::{Deserialize, Serialize};
@@ -170,6 +170,8 @@ pub struct BrowserTab {
     #[serde(default)]
     pub sleeping: bool,
     #[serde(default)]
+    pub screen_sharing: bool,
+    #[serde(default)]
     pub can_go_back: bool,
     #[serde(default)]
     pub can_go_forward: bool,
@@ -192,6 +194,7 @@ impl BrowserTab {
             zoom: 1.0,
             reader_mode: false,
             sleeping: false,
+            screen_sharing: false,
             can_go_back: false,
             can_go_forward: false,
             last_active_at: Some(Instant::now()),
@@ -212,6 +215,7 @@ impl BrowserTab {
             zoom: 1.0,
             reader_mode: false,
             sleeping: false,
+            screen_sharing: false,
             can_go_back: false,
             can_go_forward: false,
             last_active_at: Some(Instant::now()),
@@ -237,6 +241,7 @@ impl BrowserTab {
             zoom: 1.0,
             reader_mode: false,
             sleeping: false,
+            screen_sharing: false,
             can_go_back: false,
             can_go_forward: false,
             last_active_at: Some(Instant::now()),
@@ -260,12 +265,21 @@ impl BrowserTab {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ClosedTab {
     pub url: String,
     pub title: String,
     pub favicon: Option<String>,
     pub index: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClosedWindow {
+    pub id: String,
+    pub tabs: Vec<ClosedTab>,
+    pub closed_at: String,
 }
 
 pub fn win_wv_label(win_id: &str, base: &str) -> String {
@@ -858,6 +872,7 @@ pub struct InnerState {
     pub focused_window_id: String,
     pub next_tab_seq: u64,
     pub next_window_seq: u64,
+    pub closed_windows: Vec<ClosedWindow>,
 }
 
 impl InnerState {
@@ -1049,12 +1064,16 @@ pub struct AppState {
     pub private_site_permissions: SitePermissionStore,
     pub site_zoom: SiteZoomStore,
     pub pdf_prefs: PdfViewPrefsStore,
+    pub autofill: AutofillStore,
     pub suggestions: SuggestionManager,
     pub inner: RwLock<InnerState>,
     pub pending_callbacks: Mutex<HashMap<String, oneshot::Sender<serde_json::Value>>>,
     pub chrome_state_seq: AtomicU64,
     pub last_context_menu_target: Mutex<Option<ContextMenuTarget>>,
     pub view_source_entries: Mutex<HashMap<String, (String, String)>>,
+    pub pending_crash_recovery: Mutex<Option<SavedSession>>,
+    pub blocked_counts: Mutex<HashMap<String, u32>>,
+    pub extension_updates: Mutex<HashMap<String, crate::webext::ExtensionUpdateCandidate>>,
     pub updater: crate::updater::UpdaterState,
 }
 
@@ -1097,6 +1116,7 @@ impl AppState {
         let private_site_permissions = SitePermissionStore::new_with_persistence(&data_dir, false);
         let site_zoom = SiteZoomStore::new(&data_dir);
         let pdf_prefs = PdfViewPrefsStore::new(&data_dir);
+        let autofill = AutofillStore::new(&data_dir);
 
         let initial_target = initial_url
             .map(str::trim)
@@ -1108,6 +1128,15 @@ impl AppState {
             })
             .map(str::to_string);
 
+        let mut pending_crash_recovery: Option<SavedSession> = None;
+        let should_check_crash =
+            !is_private_window && !skip_session_restore && initial_target.is_none();
+        let previous_unclean_exit = if should_check_crash {
+            mark_session_started(&data_dir)
+        } else {
+            false
+        };
+
         let (tabs, active_tab_id, split_groups, next_tab_seq) = if let Some(url) = initial_target {
             let initial_id = "tab-1".to_string();
             (
@@ -1118,6 +1147,17 @@ impl AppState {
             )
         } else if !is_private_window && !skip_session_restore && browser_settings.restore_session {
             if let Some(saved) = load_session(&data_dir) {
+                if previous_unclean_exit {
+                    // Defer restoring potentially crashing pages until the user confirms.
+                    pending_crash_recovery = Some(saved);
+                    let initial_id = "tab-1".to_string();
+                    (
+                        vec![BrowserTab::new_home(initial_id.clone())],
+                        Some(initial_id),
+                        Vec::new(),
+                        1,
+                    )
+                } else {
                 let mut restored = Vec::with_capacity(saved.tabs.len());
                 let mut seq: u64 = 0;
                 for st in saved.tabs {
@@ -1182,6 +1222,7 @@ impl AppState {
                         })
                         .collect();
                     (restored, Some(active_id), restored_splits, seq)
+                }
                 }
             } else {
                 let initial_id = "tab-1".to_string();
@@ -1250,6 +1291,7 @@ impl AppState {
             private_site_permissions,
             site_zoom,
             pdf_prefs,
+            autofill,
             suggestions: SuggestionManager::new(),
             inner: RwLock::new(InnerState {
                 browser_settings,
@@ -1258,11 +1300,15 @@ impl AppState {
                 focused_window_id: "main".to_string(),
                 next_tab_seq,
                 next_window_seq: 1,
+                closed_windows: Vec::new(),
             }),
             pending_callbacks: Mutex::new(HashMap::new()),
             chrome_state_seq: AtomicU64::new(0),
             last_context_menu_target: Mutex::new(None),
             view_source_entries: Mutex::new(HashMap::new()),
+            pending_crash_recovery: Mutex::new(pending_crash_recovery),
+            blocked_counts: Mutex::new(HashMap::new()),
+            extension_updates: Mutex::new(HashMap::new()),
             updater,
         }
     }
@@ -1372,11 +1418,18 @@ impl AppState {
             "microphone" => "microphone",
             "location" | "geolocation" => "location",
             "notifications" | "notification" => "notifications",
+            "autoplay" => "autoplay",
+            "popups" | "popup" => "popups",
+            "clipboard" => "clipboard",
+            "screen_capture" | "screencapture" | "display" => "screen_capture",
             _ => return "denied",
         };
         if let Some(saved) = self.get_site_permission(win_id, origin, norm_perm) {
             if saved == "allow" {
                 return "granted";
+            }
+            if saved == "mute" && norm_perm == "autoplay" {
+                return "mute";
             }
             if saved == "deny" {
                 return "denied";
@@ -1387,17 +1440,26 @@ impl AppState {
         }
         let guard = self.inner.read().expect("inner lock poisoned");
         let p = &guard.browser_settings.permissions;
-        let global_ask = match norm_perm {
-            "camera" => p.camera == "ask",
-            "microphone" => p.microphone == "ask",
-            "location" => p.location == "ask",
-            "notifications" => p.notifications == "ask",
-            _ => false,
-        };
-        if global_ask {
-            "prompt"
-        } else {
-            "denied"
+        match norm_perm {
+            "autoplay" => match p.autoplay.as_str() {
+                "mute" => "mute",
+                "block" => "denied",
+                _ => "granted",
+            },
+            "popups" => {
+                if p.popups == "allow" {
+                    "granted"
+                } else {
+                    "denied"
+                }
+            }
+            "camera" => if p.camera == "ask" { "prompt" } else { "denied" },
+            "microphone" => if p.microphone == "ask" { "prompt" } else { "denied" },
+            "location" => if p.location == "ask" { "prompt" } else { "denied" },
+            "notifications" => if p.notifications == "ask" { "prompt" } else { "denied" },
+            "clipboard" => if p.clipboard == "ask" { "prompt" } else { "denied" },
+            "screen_capture" => if p.screen_capture == "ask" { "prompt" } else { "denied" },
+            _ => "denied",
         }
     }
 
@@ -1488,9 +1550,10 @@ impl AppState {
         self.snapshot_for_window(&wid)
     }
 
-    pub fn record_history_visit_for_window(
+    pub fn record_history_visit_for_tab(
         &self,
         win_id: &str,
+        tab_id: Option<&str>,
         raw_url: &str,
         title: &str,
         favicon: Option<String>,
@@ -1498,7 +1561,18 @@ impl AppState {
         if self.is_window_private(win_id) {
             return false;
         }
-        self.history.record_visit(raw_url, title, favicon)
+        self.history
+            .record_visit_for_tab(tab_id, raw_url, title, favicon)
+    }
+
+    pub fn record_history_visit_for_window(
+        &self,
+        win_id: &str,
+        raw_url: &str,
+        title: &str,
+        favicon: Option<String>,
+    ) -> bool {
+        self.record_history_visit_for_tab(win_id, None, raw_url, title, favicon)
     }
 
     pub fn record_history_visit(
@@ -1835,6 +1909,7 @@ mod tests {
             let win = guard.window("main").unwrap();
             crate::storage::save_session(&dir, &win.tabs, win.active_tab_id.as_deref(), &win.split_groups);
         }
+        crate::storage::mark_session_clean_shutdown(&dir);
         let reloaded = AppState::new_with_options(dir.clone(), false, false, None);
         let rsnap = reloaded.snapshot();
         assert_eq!(rsnap.split_groups.len(), 1);
